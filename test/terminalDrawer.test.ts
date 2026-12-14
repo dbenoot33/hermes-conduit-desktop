@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { settle } from './hookHarness'
 
+const focus = vi.fn()
 const http = vi.fn()
 vi.mock('../src/renderer/src/gateway', () => ({
   gateway: { http: (...args: unknown[]) => http(...args) },
@@ -17,7 +18,7 @@ vi.mock('@xterm/xterm', () => ({
     loadAddon() {}
     open() {}
     write() {}
-    focus() {}
+    focus() { focus() }
     dispose() {}
     onData() {
       return { dispose() {} }
@@ -32,6 +33,7 @@ vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }))
 let opened: string[] = []
 let closed: string[] = []
 beforeEach(() => {
+  focus.mockClear()
   http.mockReset()
   opened = []
   closed = []
@@ -53,18 +55,79 @@ beforeEach(() => {
 const row = (id: string) => ({ id, root: '/r', title: id, end: 0 })
 const list = (...ids: string[]) => ({ available: true, terminals: ids.map(row) })
 
-async function mount() {
+async function mount(code = false) {
   const path = '../src/renderer/src/components/TerminalDrawer.tsx'
   const { TerminalDrawer } = (await import(/* @vite-ignore */ path)) as { TerminalDrawer: (props: unknown) => null }
+  const panePath = '../src/renderer/src/components/KeptPane.tsx'
+  const { KeptPane } = (await import(/* @vite-ignore */ panePath)) as { KeptPane: (props: { away: boolean; children: React.ReactNode }) => null }
   const host = document.createElement('div')
   const root = createRoot(host)
-  act(() => root.render(createElement(TerminalDrawer as never, { root: '/r', onFold: () => {}, folded: false, shells: true, steps: [], at: null, botTurn: 0 })))
+  const render = (code: boolean, folded = false, away = false) => {
+    const children = createElement(TerminalDrawer as never, { root: '/r', profile: 'dev', code, onFold: () => {}, folded, shells: true, steps: [], at: null, botTurn: 0 })
+    act(() => root.render(createElement(KeptPane, { away, children })))
+  }
+  render(code)
   await settle()
-  return { host, root }
+  return { host, root, render }
 }
 
 const tabs = (host: HTMLElement) => host.querySelectorAll('.xterm-host, [data-terminal]').length
 const buttons = (host: HTMLElement, label: string) => [...host.querySelectorAll('button')].filter(b => b.textContent === label)
+
+describe('Code and the Workbench share the terminal drawer', () => {
+  it('only starts a shell on request in the selected folder and profile, and keeps its client when changing views', async () => {
+    http.mockResolvedValueOnce(list()).mockResolvedValueOnce({ terminal: row('dev-shell') })
+    const { host, root, render } = await mount(true)
+    expect(http.mock.calls).toEqual([['GET', '/api/plugins/conduit_push/terminals?root=%2Fr&profile=dev']])
+    expect(host.textContent).not.toContain('Bot’s Commands')
+    expect(host.querySelector('.git-icon')).toBeNull()
+    act(() => buttons(host, 'New Terminal')[0]!.click())
+    await settle()
+    expect(http.mock.calls[1]).toEqual(['POST', '/api/plugins/conduit_push/terminals?profile=dev', { root: '/r', cols: 100, rows: 24 }])
+    expect(opened).toEqual([{ id: 'dev-shell', profile: 'dev', since: '0' }])
+    const client = host.querySelector('.bench-terminal')
+    expect(client).not.toBeNull()
+    render(false, true)
+    expect(host.textContent).toContain('Bot’s Commands')
+    expect(host.querySelector('.bench-drawer-body')?.hasAttribute('hidden')).toBe(true)
+    render(true)
+    expect(host.querySelector('.bench-terminal:not([hidden])')).toBe(client)
+    expect(closed).toEqual([])
+    expect(opened).toHaveLength(1)
+    act(() => root.unmount())
+    expect(closed).toEqual(['socket-1'])
+    expect(http).toHaveBeenCalledTimes(2)
+  })
+
+  it('focuses the shell again on return from another section without reopening the socket', async () => {
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
+    try {
+      http.mockResolvedValue(list('one'))
+      const { root, render } = await mount(true)
+      vi.advanceTimersByTime(32)
+      expect(focus).toHaveBeenCalledTimes(1)
+      render(true, false, true)
+      vi.advanceTimersByTime(32)
+      expect(focus).toHaveBeenCalledTimes(1)
+      render(true)
+      vi.advanceTimersByTime(32)
+      expect(focus).toHaveBeenCalledTimes(2)
+      expect(opened).toHaveLength(1)
+      act(() => root.unmount())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows the host refusal without a start button or a connection', async () => {
+    http.mockResolvedValue({ available: false, reason: 'Terminals disabled', terminals: [] })
+    const { host, root } = await mount(true)
+    expect(host.textContent).toContain('Terminals disabled')
+    expect(host.querySelector('button')).toBeNull()
+    expect(opened).toEqual([])
+    act(() => root.unmount())
+  })
+})
 
 describe('the terminal drawer when a list read fails (issue 681)', () => {
   it('keeps the terminals it has, says so, and reads again on Try Again', async () => {

@@ -47939,6 +47939,36 @@
     "zh-Hans": "这里的终端是 Hermes 主机上的 shell，位于此聊天的文件夹中。Conduit 关闭时它仍会继续运行。",
     "zh-Hant": "這裡的終端機是 Hermes 主機上的 shell，位於此聊天的資料夾中。Conduit 關閉時它仍會繼續執行。"
   },
+  "Code": {
+    "de": "Code",
+    "es": "Código",
+    "fr": "Code",
+    "id": "Kode",
+    "it": "Codice",
+    "ja": "コード",
+    "ko": "코드",
+    "pl": "Kod",
+    "pt-BR": "Código",
+    "ru": "Код",
+    "tr": "Kod",
+    "zh-Hans": "代码",
+    "zh-Hant": "程式碼"
+  },
+  "Open a chat with a folder on this Hermes host to use the terminal.": {
+    "de": "Öffne einen Chat mit einem Ordner auf diesem Hermes-Host, um das Terminal zu verwenden.",
+    "es": "Abre un chat con una carpeta en este host de Hermes para usar la terminal.",
+    "fr": "Pour utiliser le terminal, ouvrez une discussion avec un dossier sur cet hôte Hermes.",
+    "id": "Buka obrolan dengan folder di host Hermes ini untuk menggunakan terminal.",
+    "it": "Per usare il terminale, apri una chat con una cartella su questo host Hermes.",
+    "ja": "ターミナルを使うには、この Hermes ホストにフォルダがあるチャットを開いてください。",
+    "ko": "터미널을 사용하려면 이 Hermes 호스트에 폴더가 있는 채팅을 여세요.",
+    "pl": "Aby użyć terminala, otwórz czat z folderem na tym hoście Hermes.",
+    "pt-BR": "Para usar o terminal, abra uma conversa com uma pasta neste host do Hermes.",
+    "ru": "Чтобы использовать терминал, откройте чат с папкой на этом хосте Hermes.",
+    "tr": "Terminali kullanmak için bu Hermes sunucusunda klasörü olan bir sohbet açın.",
+    "zh-Hans": "要使用终端，请打开一个在此 Hermes 主机上有文件夹的聊天。",
+    "zh-Hant": "若要使用終端機，請開啟在此 Hermes 主機上有資料夾的聊天。"
+  },
   "Allow terminals": {
     "de": "Terminals erlauben",
     "es": "Permitir terminales",

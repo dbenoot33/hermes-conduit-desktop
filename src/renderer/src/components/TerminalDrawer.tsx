@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
@@ -23,6 +23,7 @@ import {
 } from '../state/terminals'
 import type { TimelineStep } from '../state/benchTimeline'
 import { BotCommands } from './BenchTimeline'
+import { PaneAway } from './KeptPane'
 import { TabStrip } from './TabStrip'
 import { Icon } from './icons'
 
@@ -48,6 +49,7 @@ export function TerminalDrawer({
   profile,
   onFold,
   folded,
+  code = false,
   shells,
   steps,
   at,
@@ -58,6 +60,8 @@ export function TerminalDrawer({
   /** Folds the drawer to its tab row (its terminals keep running). */
   onFold: () => void
   folded: boolean
+  /** Code shows just the shells, without the bot transcript or folding. */
+  code?: boolean
   /** Whether the plugin serves terminals; without it the drawer has the bot's commands alone. */
   shells: boolean
   /** The chat's steps, and the timeline's command (null while it follows the chat, '' on a step before any command). */
@@ -143,14 +147,14 @@ export function TerminalDrawer({
     setListed(current => (current !== 'loading' && !('error' in current) ? { ...current, terminals: current.terminals.filter(r => r.id !== id) } : current))
 
   const terminals = listed !== 'loading' && !('error' in listed) ? listed.terminals : []
-  const shownId = active === BOT_TAB || terminals.some(r => r.id === active) ? active : (terminals.at(-1)?.id ?? BOT_TAB)
+  const shownId = (!code && active === BOT_TAB) || terminals.some(r => r.id === active) ? active : (terminals.at(-1)?.id ?? (code ? null : BOT_TAB))
   const available = listed !== 'loading' && !('error' in listed) && listed.available
   const onBot = shownId === BOT_TAB
 
   return (
     <section className={`bench-drawer${folded ? ' folded' : ''}`} aria-label={t('Terminals')}>
-      <TabStrip<typeof BOT_TAB | TerminalRow>
-        tabs={[BOT_TAB, ...terminals]}
+      {code && !terminals.length ? null : <TabStrip<typeof BOT_TAB | TerminalRow>
+        tabs={code ? terminals : [BOT_TAB, ...terminals]}
         keyOf={row => (row === BOT_TAB ? BOT_TAB : row.id)}
         active={shownId}
         label={row =>
@@ -165,19 +169,19 @@ export function TerminalDrawer({
         onClose={row => {
           if (row !== BOT_TAB) void close(row)
         }}
-        onNewTab={available ? () => void start() : undefined}
+        onNewTab={available && (!code || !starting) ? () => void start() : undefined}
         newTabLabel={t('New Terminal')}
         ariaLabel={t('Terminals')}
         className="bench-drawer-tabs"
-        trailing={
+        trailing={code ? null : (
           <button className="git-icon" title={folded ? t('Show Terminals') : t('Hide Terminals')} aria-label={folded ? t('Show Terminals') : t('Hide Terminals')} onClick={onFold}>
             <Icon name={folded ? 'chevronUp' : 'chevronDown'} />
           </button>
-        }
-      />
+        )}
+      />}
       {/* Folded, the views stay mounted, so their shells keep their sockets and screens. */}
       <div className="bench-drawer-body" hidden={folded}>
-        <BotCommands steps={steps} at={at} shown={onBot && !folded} />
+        {code ? null : <BotCommands steps={steps} at={at} shown={onBot && !folded} />}
         {/* A failed read with no terminals yet says so on the Bot's Commands tab too, the only one there is. */}
         {onBot && !(listed !== 'loading' && 'error' in listed && !terminals.length) ? null : listed === 'loading' ? (
           <div className="bench-note">{t('Loading…')}</div>
@@ -210,7 +214,7 @@ export function TerminalDrawer({
           </div>
         ) : null}
         {terminals.map(row => (
-          <TerminalView key={row.id} row={row} profile={profile} shown={row.id === shownId && !folded} onEnded={code => ended(row.id, code)} onGone={() => gone(row.id)} />
+          <TerminalView code={code} key={row.id} row={row} profile={profile} shown={row.id === shownId && !folded} onEnded={exitCode => ended(row.id, exitCode)} onGone={() => gone(row.id)} />
         ))}
       </div>
     </section>
@@ -231,18 +235,22 @@ function theme(): Record<string, string> {
 }
 
 function TerminalView({
+  code,
   row,
   profile,
   shown,
   onEnded,
   onGone
 }: {
+  code: boolean
   row: TerminalRow
   profile?: string
   shown: boolean
   onEnded: (code: number | null) => void
   onGone: () => void
 }) {
+  const paneAway = useContext(PaneAway)
+  const away = code && paneAway
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<{ term: Terminal; fit: FitAddon } | null>(null)
   const callbacks = useRef({ onEnded, onGone })
@@ -333,9 +341,9 @@ function TerminalView({
   }, [row.id, profile])
 
   useEffect(() => {
-    if (!shown || !view.current) return
+    if (!shown || away || !view.current) return
     const { term, fit } = view.current
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       try {
         fit.fit()
       } catch {
@@ -343,7 +351,8 @@ function TerminalView({
       }
       term.focus()
     })
-  }, [shown])
+    return () => cancelAnimationFrame(frame)
+  }, [shown, code, away])
 
   return <div className="bench-terminal" ref={host} hidden={!shown} />
 }

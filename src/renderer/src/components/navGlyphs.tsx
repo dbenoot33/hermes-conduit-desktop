@@ -11,7 +11,7 @@ import { useId, type ReactNode } from 'react'
  * Masks: white keeps, black cuts. Each glyph gets its own mask ids, so two
  * copies on screen never share (or fight over) a mask.
  */
-export type NavGlyphName = 'bots' | 'chats' | 'tasks' | 'pulse' | 'artifacts' | 'inbox' | 'pages' | 'needs' | 'studio' | 'settings'
+export type NavGlyphName = 'bots' | 'chats' | 'tasks' | 'pulse' | 'artifacts' | 'inbox' | 'pages' | 'needs' | 'studio' | 'code' | 'settings'
 
 const W = { fill: '#fff' }
 const K = { fill: '#000' }
@@ -131,6 +131,13 @@ function glyph(name: NavGlyphName, mask: Mask): ReactNode {
               <circle cx={9.6} cy={7} r={1.1} {...K} />
             </>
           )}
+        </>
+      )
+    case 'code':
+      return mask(
+        <>
+          <rect x={1.5} y={3} width={21} height={18} rx={3.5} {...W} />
+          <path d="m6 8 4 4-4 4m7 0h5" stroke="#000" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" fill="none" />
         </>
       )
     case 'studio':

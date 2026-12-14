@@ -1,5 +1,8 @@
-import { useRef, type ReactNode } from 'react'
+import { createContext, useRef, type ReactNode } from 'react'
 import { useShownAgain } from '../state/keptScroll'
+
+/** Kept children can still react to being hidden or shown again. */
+export const PaneAway = createContext(false)
 
 /**
  * A pane kept mounted while another section shows. Away, it renders what it
@@ -13,7 +16,7 @@ export function KeptPane({ away, onShown, children }: { away: boolean; onShown?:
   useShownAgain(away, onShown)
   return (
     <div className={`chats-section${away ? ' away' : ''}`} inert={away}>
-      {shown.current}
+      <PaneAway value={away}>{shown.current}</PaneAway>
     </div>
   )
 }

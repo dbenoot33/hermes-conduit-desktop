@@ -17489,6 +17489,22 @@ button.rail-brand-button:hover {
 
 /* The workbench beside a chat with a folder (Eric, 2026-11-26, "B · Project mode"; issues 450 to 453):
    the chat's folder as a project, its views on the chat tabs' strip, its terminals in a drawer below. */
+/* Code gives the existing drawer the whole chat pane. Keep its siblings mounted and out of the tab order. */
+.code-open .chats-section > :not(.panel-motion:has(> .bench-code)),
+.bench-code > :not(.bench-head, .bench-drawer-frame, .bench-note),
+.body:not(.code-open) .bench-code {
+  display: none;
+}
+
+.bench.bench-code {
+  flex: 1;
+  margin-left: var(--shell-gap);
+}
+
+.bench-code .bench-drawer-frame {
+  flex: 1;
+}
+
 .bench {
   width: var(--bench-width, 640px);
   flex: none;

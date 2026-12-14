@@ -682,9 +682,9 @@ export interface ConduitApi {
 }
 
 /** The sections in the window's leading rail. */
-export type RailSection = 'bots' | 'chats' | 'tasks' | 'pulse' | 'artifacts' | 'inbox' | 'pages' | 'needs' | 'studio'
+export type RailSection = 'bots' | 'chats' | 'tasks' | 'pulse' | 'artifacts' | 'inbox' | 'pages' | 'needs' | 'studio' | 'code'
 
-export const DEFAULT_RAIL_SECTIONS: readonly RailSection[] = ['bots', 'chats', 'tasks', 'pulse', 'artifacts', 'inbox', 'needs', 'pages', 'studio']
+export const DEFAULT_RAIL_SECTIONS: readonly RailSection[] = ['bots', 'chats', 'tasks', 'pulse', 'artifacts', 'inbox', 'needs', 'pages', 'studio', 'code']
 
 /** Commands the menu bar sends the window. */
 export type MenuAction =

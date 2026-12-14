@@ -66,8 +66,15 @@ describe('SectionRail context menu and customization', () => {
       'Needs you ⌘7',
       // The eighth section and on have no number: ⌘1–⌘7 stay where they were.
       'Live Pages null',
-      'Studio null'
+      'Studio null',
+      'Code null'
     ])
+
+    nav.querySelector<HTMLButtonElement>('[aria-label="Code"]')!.click()
+    expect(onSelect).toHaveBeenCalledWith('code')
+    render(latest, 'code')
+    expect(nav.querySelector('[aria-current="page"]')?.getAttribute('aria-label')).toBe('Code')
+    render(latest)
 
     const trigger = nav.querySelector<HTMLButtonElement>('[title="Chats"]')!
     trigger.focus()
@@ -104,6 +111,7 @@ describe('SectionRail context menu and customization', () => {
       ['Needs you', 'true', false],
       ['Live Pages', 'true', false],
       ['Studio', 'true', false],
+      ['Code', 'true', false],
       ['Settings', 'true', true]
     ])
     expect(menu.textContent).not.toContain('Reset Sections')
@@ -114,7 +122,7 @@ describe('SectionRail context menu and customization', () => {
       pulseItem.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
     expect(onChangeLayout).toHaveBeenCalledTimes(1)
-    expect(pinnedSections(latest)).toEqual(['bots', 'chats', 'tasks', 'artifacts', 'inbox', 'needs', 'pages', 'studio'])
+    expect(pinnedSections(latest)).toEqual(['bots', 'chats', 'tasks', 'artifacts', 'inbox', 'needs', 'pages', 'studio', 'code'])
 
     // Re-render with updated layout -> Pulse icon hidden, Inbox becomes ⌘5, Needs you becomes ⌘6.
     render(latest)
@@ -126,7 +134,8 @@ describe('SectionRail context menu and customization', () => {
       'Inbox ⌘5',
       'Needs you ⌘6',
       'Live Pages ⌘7',
-      'Studio null'
+      'Studio null',
+      'Code null'
     ])
     // Each section and Settings draw their own sculpted glyph.
     expect([...host.querySelectorAll('.rail .railbtn svg')].map(svg => svg.getAttribute('data-glyph'))).toEqual([
@@ -138,6 +147,7 @@ describe('SectionRail context menu and customization', () => {
       'needs',
       'pages',
       'studio',
+      'code',
       'settings'
     ])
 
@@ -191,7 +201,7 @@ describe('SectionRail context menu and customization', () => {
     act(() => {
       moveUp.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
-    expect(latest.order).toEqual(['bots', 'chats', 'pulse', 'tasks', 'artifacts', 'needs', 'inbox', 'pages', 'studio'])
+    expect(latest.order).toEqual(['bots', 'chats', 'pulse', 'tasks', 'artifacts', 'needs', 'inbox', 'pages', 'studio', 'code'])
     expect(host.querySelector('[role="menu"]')).toBeNull()
     act(() => {
       pulseBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 120 }))
@@ -202,7 +212,7 @@ describe('SectionRail context menu and customization', () => {
     act(() => {
       resetBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
-    expect(pinnedSections(latest)).toEqual(['bots', 'chats', 'tasks', 'pulse', 'artifacts', 'inbox', 'needs', 'pages', 'studio'])
+    expect(pinnedSections(latest)).toEqual(['bots', 'chats', 'tasks', 'pulse', 'artifacts', 'inbox', 'needs', 'pages', 'studio', 'code'])
 
     act(() => root.unmount())
   })
@@ -239,7 +249,7 @@ describe('SectionRail context menu and customization', () => {
     buttons.forEach((button, at) => place(button, { left: 0, top: 10 + at * 54, width: 44, height: 44 }))
     // Chats (the second) dragged up over Bots (the first) takes its place.
     await drag(buttons[1]!, 22, 20)
-    expect(serializeRailLayout(latest)).toEqual(['chats', 'bots', 'tasks', 'pulse', 'artifacts', 'inbox', 'needs', 'pages', 'studio'])
+    expect(serializeRailLayout(latest)).toEqual(['chats', 'bots', 'tasks', 'pulse', 'artifacts', 'inbox', 'needs', 'pages', 'studio', 'code'])
     act(() => root.unmount())
   })
 

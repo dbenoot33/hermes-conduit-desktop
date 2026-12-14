@@ -31,6 +31,7 @@ import { Icon } from './icons'
  */
 export function Workbench({
   root,
+  codeHost,
   profile,
   refreshKey,
   reveal,
@@ -41,6 +42,8 @@ export function Workbench({
   waiting = false
 }: {
   root: string
+  /** In Code, the same drawer takes the whole pane. Name the host above the shell. */
+  codeHost?: string
   /** Another chat is opening and its folder isn't known yet: the bench keeps its place, its contents faded. */
   waiting?: boolean
   profile?: string
@@ -54,6 +57,10 @@ export function Workbench({
   onInsertPath: (path: string) => void
   onClose: () => void
 }) {
+  const code = codeHost !== undefined
+  // Don't load browser pages or files just to use Code. Keep already-open views mounted.
+  const [viewsMounted, setViewsMounted] = useState(!code)
+  if (!code && !viewsMounted) setViewsMounted(true)
   // 'changes', 'files', or a Browser tab's key (pageKey).
   const [view, setView] = useState<string>('changes')
   const [git, setGit] = useState<GitStatus | null>(null)
@@ -135,10 +142,11 @@ export function Workbench({
     setView(current => (current.startsWith('page:') ? 'changes' : current))
   }, [root])
   useEffect(() => {
-    if (pagesRoot.current === root) writePages(root, pages)
-  }, [root, pages])
+    if (!code && pagesRoot.current === root) writePages(root, pages)
+  }, [root, pages, code])
   // The key host pages name the dashboard on screen by.
   useEffect(() => {
+    if (!viewsMounted) return
     let live = true
     // Another folder may be on another dashboard: its tabs wait for that one's key.
     setHostKey(null)
@@ -149,7 +157,7 @@ export function Workbench({
     return () => {
       live = false
     }
-  }, [root, profile])
+  }, [root, profile, viewsMounted])
   const newPage = (url: string | null = null) => {
     if (pagesNow.current.length >= MAX_PAGES) return
     const page: BenchPage = { id: crypto.randomUUID(), url, nav: url ? 1 : 0 }
@@ -170,7 +178,7 @@ export function Workbench({
   const pagesNow = useRef(pages)
   pagesNow.current = pages
   const opensHere = useRef({ preview: false, hostKey: null as string | null })
-  opensHere.current = { preview: plugin?.preview === true, hostKey }
+  opensHere.current = { preview: !code && plugin?.preview === true, hostKey }
   useEffect(() => {
     const onClick = (e: MouseEvent) => {
       if (e.defaultPrevented || e.button !== 0) return
@@ -212,6 +220,7 @@ export function Workbench({
 
   // Ctrl+` (⌘` on a Mac) shows or folds the terminals, as an editor's does.
   useEffect(() => {
+    if (code) return
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === '`') {
         e.preventDefault()
@@ -221,7 +230,7 @@ export function Workbench({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [code])
 
   // The drawer's height, dragged by the line above it, and kept once the drag ends.
   const dragEnd = useRef<(() => void) | null>(null)
@@ -259,13 +268,14 @@ export function Workbench({
   const changed = repo ? new Set([...lists(repo.files).staged, ...lists(repo.files).unstaged].map(f => f.path)).size : 0
 
   return (
-    <aside className={`bench${waiting ? ' waiting' : ''}`} aria-label={t('Workbench')} aria-busy={waiting || undefined} inert={waiting || undefined} ref={bench}>
+    <aside className={`bench${code ? ' bench-code' : ''}${waiting ? ' waiting' : ''}`} aria-label={code ? t('Code') : t('Workbench')} aria-busy={waiting || undefined} inert={waiting || undefined} ref={bench}>
       <div className="bench-head">
+        {code ? <span className="meta">{codeHost} · {profile || 'default'}</span> : null}
         <Icon name="folder" />
         <span className="bench-title" title={root}>
-          {baseName(root) || root}
+          {code ? root : baseName(root) || root}
         </span>
-        {repo?.branch.head ? (
+        {!code && repo?.branch.head ? (
           <span className="bench-branch" title={repo.branch.upstream ?? undefined}>
             <Icon name="branch" />
             {repo.branch.head}
@@ -273,10 +283,11 @@ export function Workbench({
           </span>
         ) : null}
         <span className="spacer" />
-        <button className="staged-remove" aria-label={t('Close Workbench')} title={t('Close Workbench')} data-tip-keys={glyphs('toggle-workbench', window.conduit.platform === 'darwin')} onClick={onClose}>
+        {code ? null : <button className="staged-remove" aria-label={t('Close Workbench')} title={t('Close Workbench')} data-tip-keys={glyphs('toggle-workbench', window.conduit.platform === 'darwin')} onClick={onClose}>
           <Icon name="close" />
-        </button>
+        </button>}
       </div>
+      {viewsMounted ? <>
       <TabStrip<BenchView | BenchPage>
         tabs={[...BENCH_VIEWS, ...pages]}
         keyOf={tab => (typeof tab === 'string' ? tab : pageKey(tab))}
@@ -307,29 +318,33 @@ export function Workbench({
           {plugin === null ? (
             <div className="bench-note">{t('Loading…')}</div>
           ) : plugin.git ? (
-            <ChangesView key={`${profile ?? ''}\t${root}`} root={root} profile={profile} refreshKey={refreshKey} shown={shown === 'changes'} onStatus={onStatus} onOpenFile={openFile} />
+            <ChangesView key={`${profile ?? ''}\t${root}`} root={root} profile={profile} refreshKey={refreshKey} shown={!code && shown === 'changes'} onStatus={onStatus} onOpenFile={openFile} />
           ) : (
             <div className="bench-note">{t('Update the Conduit plugin on this host to see what changed here.')}</div>
           )}
         </div>
         <div className="bench-view" hidden={shown !== 'files'}>
-          <FilesPanel root={root} profile={profile} refreshKey={refreshKey} reveal={opened} onInsertPath={onInsertPath} onClose={onClose} embedded shown={shown === 'files'} />
+          <FilesPanel root={root} profile={profile} refreshKey={refreshKey} reveal={opened} onInsertPath={onInsertPath} onClose={onClose} embedded shown={!code && shown === 'files'} />
         </div>
         {pages.map(page => (
           <div key={page.id} className="bench-view" hidden={shown !== pageKey(page)}>
-            <BrowserView page={page} hostKey={hostKey} hostPages={plugin?.preview === true} shown={shown === pageKey(page)} onChange={changePage} />
+            <BrowserView page={page} hostKey={hostKey} hostPages={plugin?.preview === true} shown={!code && shown === pageKey(page)} onChange={changePage} />
           </div>
         ))}
       </div>
-      {plugin ? (
+      </> : null}
+      {code && !plugin ? <div className="bench-note">{t('Loading…')}</div> : null}
+      {code && plugin && !plugin.terminals ? <div className="bench-note">{t('Update the Conduit plugin on this host to open terminals here.')}</div> : null}
+      {plugin && (!code || plugin.terminals) ? (
         <>
-          {drawer.folded ? null : <div className="bench-drawer-line" role="separator" aria-orientation="horizontal" aria-label={t('Terminal height')} onPointerDown={startDrag} />}
-          <div className="bench-drawer-frame" style={drawer.folded ? undefined : { height: drawer.height }}>
+          {code || drawer.folded ? null : <div className="bench-drawer-line" role="separator" aria-orientation="horizontal" aria-label={t('Terminal height')} onPointerDown={startDrag} />}
+          <div className="bench-drawer-frame" style={code || drawer.folded ? undefined : { height: drawer.height }}>
             <TerminalDrawer
               key={`${profile ?? ''}\t${root}`}
               root={root}
               profile={profile}
-              folded={drawer.folded}
+              code={code}
+              folded={!code && drawer.folded}
               onFold={() => changeDrawer({ ...drawer, folded: !drawer.folded })}
               shells={plugin.terminals}
               steps={steps}

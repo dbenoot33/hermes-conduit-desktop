@@ -537,7 +537,7 @@ export function App() {
   )
 }
 
-type Section = 'bots' | 'room' | 'chats' | 'tasks' | 'pulse' | 'artifacts' | 'inbox' | 'pages' | 'needs' | 'settings' | 'plugin'
+type Section = 'bots' | 'room' | 'chats' | 'tasks' | 'pulse' | 'artifacts' | 'inbox' | 'pages' | 'needs' | 'code' | 'settings' | 'plugin'
 
 const REOPEN_SECTION = 'conduit.reopen-section'
 
@@ -1156,6 +1156,9 @@ function Shell({
   const lastBenchRoot = useRef<string | null>(null)
   const { root: benchRoot, waiting: benchWaiting } = benchPlace(chatFolder, loading, lastBenchRoot.current)
   const benchShown = section === 'chats' && !!benchRoot && benchOpen && !dockedChat
+  // Code shares the drawer, but never the faded placeholder from a previous chat or a docked host.
+  const codeRoot = section === 'code' && !dockedChat && !loading ? chat.cwd : null
+  const workspaceRoot = codeRoot || (benchShown ? benchRoot : null)
   // Held through the open, even off the Chats screen, so coming back mid-open still finds the bench's place (benchHold).
   lastBenchRoot.current = benchHold(benchRoot, benchShown, loading, lastBenchRoot.current)
   const showBench = useCallback((open: boolean) => {
@@ -4002,7 +4005,7 @@ function Shell({
       ) : null}
       <CrashReportBanner />
       <div
-        className="body"
+        className={codeRoot ? 'body code-open' : 'body'}
         style={
           {
             ...(listWidth !== null ? { '--list-width': `${listWidth}px` } : {}),
@@ -4073,8 +4076,8 @@ function Shell({
           }
         />
         {/* Chats stays mounted once shown, hidden while another section is open, so coming back doesn't rebuild every row and the open transcript. */}
-        {chatsShown ? (
-          <KeptPane away={section !== 'chats'} onShown={() => botSideScroll.opened()}>
+        {chatsShown || codeRoot ? (
+          <KeptPane away={section !== 'chats' && !codeRoot} onShown={() => botSideScroll.opened()}>
             {/* The side pane's Bots list opens at the spot it shares with a group chat page's, which may have moved it meanwhile (desktop#256). */}
             {/* Hidden, the list stays mounted, so its search and an open project are there when it comes back. */}
             <div className="list-keeper" ref={chatsListMotion.holder} hidden={!chatsListMotion.present} inert={chatsListMotion.leaving || undefined}>
@@ -4466,9 +4469,10 @@ function Shell({
             ) : null}
             {/* The Workbench and the side panels slide in and out (PanelMotion.tsx). */}
             <PanelPresence edge="end">
-              {benchShown && benchRoot ? (
+              {workspaceRoot ? (
                 <Workbench
-                  root={benchRoot}
+                  root={workspaceRoot}
+                  codeHost={codeRoot ? hostName(status.url ?? '') : undefined}
                   waiting={benchWaiting}
                   profile={selected.profile}
                   refreshKey={turnsDone}
@@ -4592,7 +4596,15 @@ function Shell({
             />
           </div>
         ) : null}
-        {section === 'chats' ? null : section === 'bots' && newBot ? (
+        {section === 'code' ? (
+          codeRoot ? null : (
+            <main className="bench-empty" aria-label={t('Code')}>
+              <Icon name="terminal" />
+              <p className="meta">{loading ? t('Loading…') : t('Open a chat with a folder on this Hermes host to use the terminal.')}</p>
+              <button className="secondary" onClick={() => selectRailSection('chats')}>{t('Chats')}</button>
+            </main>
+          )
+        ) : section === 'chats' ? null : section === 'bots' && newBot ? (
           <NewBot
             bots={[...(roster.bots ?? []), ...roster.hidden]}
             protocol={roster.protocol}
