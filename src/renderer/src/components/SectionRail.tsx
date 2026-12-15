@@ -36,6 +36,10 @@ export interface SectionRailProps {
   pagesAvailable?: boolean
   /** Conduit Studio's opt-in: off, Studio leaves the rail and its line in this menu points to Settings. */
   studioOn?: boolean
+  /** The Workbench's switch: off, Code leaves the rail and its line in this menu points to Settings. */
+  workbenchOn?: boolean
+  /** Opens Settings on the Workbench's switch, from Code's line while it is off. */
+  onWorkbenchSettings?: () => void
   needsCount: number
   onSelect: (section: RailSection) => void
   onSettings: () => void
@@ -77,6 +81,8 @@ export function SectionRail({
   inboxAvailable = true,
   pagesAvailable = true,
   studioOn = true,
+  workbenchOn = true,
+  onWorkbenchSettings,
   needsCount,
   onSelect,
   onSettings,
@@ -89,7 +95,8 @@ export function SectionRail({
   faces
 }: SectionRailProps) {
   const mac = window.conduit.platform === 'darwin'
-  const offered = (section: RailSection) => (section === 'inbox' ? inboxAvailable : section === 'pages' ? pagesAvailable : section === 'studio' ? studioOn : true)
+  const offered = (section: RailSection) =>
+    section === 'inbox' ? inboxAvailable : section === 'pages' ? pagesAvailable : section === 'studio' ? studioOn : section === 'code' ? workbenchOn : true
   const pinned = pinnedSections(layout).filter(offered)
   const shown = shownRailSections(layout, activeSection).filter(section => offered(section) || activeSection === section)
   // Plugin pages sort among themselves under the sections, and pin and unpin like them (plugins/railOrder.ts).
@@ -356,15 +363,16 @@ export function SectionRail({
             : null}
           {menu.target ? <div className="rail-menu-sep" role="separator" /> : null}
           {layout.order.map(section => {
-            // Studio while its mode is off: the line says so and opens Settings on its switch
-            if (section === 'studio' && !studioOn)
+            // Studio or Code while its switch is off: the line says so and opens Settings on that switch
+            if ((section === 'studio' && !studioOn) || (section === 'code' && !workbenchOn))
               return (
                 <button
                   key={section}
                   role="menuitem"
                   className="rail-menu-item"
                   onClick={() => {
-                    onSelect('studio')
+                    if (section === 'studio') onSelect('studio')
+                    else onWorkbenchSettings?.()
                     finishMenu()
                   }}
                 >

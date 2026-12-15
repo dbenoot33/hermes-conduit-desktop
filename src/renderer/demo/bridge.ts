@@ -102,6 +102,9 @@ export function createDemoBridge(): ConduitApi {
     // Conduit Studio runs on a computer, not in a web page: its switch shows, and stays off
     studioOn: async () => false,
     setStudioOn: async () => false,
+    // The Workbench stays on, as before its switch: the demo shows Code and the bench button
+    workbenchOn: async () => true,
+    setWorkbenchOn: async on => on,
     rpcOutcome: (method, params) => outcome(() => hermes.rpc(method, params ?? {})),
     httpOutcome: (method, path, body) => outcome(() => hermes.http(method, path, body)),
     keptRpc: () => Promise.resolve({ ok: false, error: 'Not in the demo', code: 404 }),

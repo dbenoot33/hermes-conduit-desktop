@@ -283,4 +283,48 @@ describe('SectionRail context menu and customization', () => {
     expect(titles(false, 'pages')).toContain('Live Pages')
     act(() => root.unmount())
   })
+
+  it('leaves Code out of the rail with the Workbench off, its menu line opening Settings on the switch', async () => {
+    const SectionRail = await loadComponent()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const onSelect = vi.fn()
+    const onWorkbenchSettings = vi.fn()
+    const render = (workbenchOn: boolean) => {
+      act(() => {
+        root.render(
+          createElement(SectionRail as never, {
+            layout: parseRailLayout(undefined),
+            activeSection: 'chats',
+            settingsSelected: false,
+            showSidebarButton: false,
+            onShowSidebar: () => {},
+            pulseUnseen: 0,
+            needsCount: 0,
+            workbenchOn,
+            onWorkbenchSettings,
+            onSelect,
+            onSettings: () => {},
+            onChangeLayout: () => {}
+          } as never)
+        )
+      })
+      return [...host.querySelectorAll('.rail-sections .railbtn')].map(b => b.getAttribute('title'))
+    }
+    expect(render(true)).toContain('Code')
+    expect(render(false)).not.toContain('Code')
+    const nav = host.querySelector('nav.rail') as HTMLElement
+    act(() => {
+      nav.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 24, clientY: 300 }))
+    })
+    const line = [...host.querySelectorAll<HTMLButtonElement>('[role="menu"] .rail-menu-item')].find(b => b.textContent?.includes('Code'))!
+    expect(line.getAttribute('role')).toBe('menuitem')
+    expect(line.textContent).toContain('Off · Settings')
+    act(() => line.click())
+    expect(onWorkbenchSettings).toHaveBeenCalledTimes(1)
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(host.querySelector('[role="menu"]')).toBeNull()
+    act(() => root.unmount())
+  })
 })

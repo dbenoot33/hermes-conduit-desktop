@@ -805,7 +805,8 @@ function Shell({
   // Conduit Studio's mode (on unless turned off), and an ask to show its switch in Settings (Studio asked for while off)
   // starts on, as the setting does, so the rail doesn't drop Studio while the answer comes
   const [studioOn, setStudioOn] = useState(true)
-  const [studioRequest, setStudioRequest] = useState<number | null>(null)
+  /** Settings asked for on an opt-in's switch (Studio's, the Workbench's) while it is off: the switch's settings id. */
+  const [switchRequest, setSwitchRequest] = useState<{ id: string; n: number } | null>(null)
   useEffect(() => {
     void window.conduit.studioOn?.().then(setStudioOn, () => undefined)
   }, [])
@@ -924,7 +925,7 @@ function Shell({
     else if (action === 'settings') setSection('settings')
     else if (action === 'studio-settings') {
       setSection('settings')
-      setStudioRequest(Date.now())
+      setSwitchRequest({ id: 'browser.studio', n: Date.now() })
     }
     else if (action === 'shortcuts') setShortcutsOpen(open => !open)
     else if (action === 'record') {
@@ -4037,6 +4038,11 @@ function Shell({
           inboxAvailable={inboxOffered}
           pagesAvailable={pagesAvailable}
           studioOn={studioOn}
+          workbenchOn={workbenchOn}
+          onWorkbenchSettings={() => {
+            setSection('settings')
+            setSwitchRequest({ id: 'browser.workbench', n: Date.now() })
+          }}
           needsCount={needsCount}
           onSelect={selectRailSection}
           onSettings={() => setSection('settings')}
@@ -4871,8 +4877,8 @@ function Shell({
             onStudioOn={setStudioOn}
             workbenchOn={workbenchOn}
             onWorkbenchOn={setWorkbenchOn}
-            studioRequest={studioRequest}
-            onStudioRequestTaken={() => setStudioRequest(null)}
+            switchRequest={switchRequest}
+            onSwitchRequestTaken={() => setSwitchRequest(null)}
             usageRequest={usageRequest}
             onUsageRequestTaken={() => setUsageRequest(null)}
             connectionRequest={connectionRequest}
@@ -5058,8 +5064,8 @@ function Settings({
   onStudioOn,
   workbenchOn,
   onWorkbenchOn,
-  studioRequest,
-  onStudioRequestTaken,
+  switchRequest,
+  onSwitchRequestTaken,
   usageRequest,
   onUsageRequestTaken,
   connectionRequest,
@@ -5105,8 +5111,8 @@ function Settings({
   onStudioOn: (on: boolean) => void
   workbenchOn: boolean
   onWorkbenchOn: (on: boolean) => void
-  studioRequest: number | null
-  onStudioRequestTaken: () => void
+  switchRequest: { id: string; n: number } | null
+  onSwitchRequestTaken: () => void
   /** The Context panel's All usage asked for Usage (hermes-conduit issue 3847). */
   usageRequest: number | null
   onUsageRequestTaken: () => void
@@ -5262,15 +5268,15 @@ function Settings({
     setPage('capabilities')
     onAppsRequestTaken()
   }, [appsRequest, onAppsRequestTaken])
-  // Studio asked for while it is off: Browser & this computer, on its switch.
+  // Studio or Code asked for while its switch is off: Browser & this computer, on that switch.
   useEffect(() => {
-    if (studioRequest === null) return
+    if (switchRequest === null) return
     setPluginPage(null)
-    opened.current = 'browser.studio'
+    opened.current = switchRequest.id
     setPage('browser')
-    setFound({ ids: ['browser.studio'], n: Date.now() })
-    onStudioRequestTaken()
-  }, [studioRequest, onStudioRequestTaken])
+    setFound({ ids: [switchRequest.id], n: Date.now() })
+    onSwitchRequestTaken()
+  }, [switchRequest, onSwitchRequestTaken])
   useEffect(() => {
     if (appearanceRequest === null) return
     setPluginPage(null)
