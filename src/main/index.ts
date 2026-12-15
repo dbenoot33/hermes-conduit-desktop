@@ -1157,7 +1157,17 @@ function registerIpc(): void {
   })
   ipcMain.handle(IPC.studioOn, () => studioOn())
   ipcMain.handle(IPC.workbenchOn, () => workbenchOn())
-  ipcMain.handle(IPC.setWorkbenchOn, (_event, on: unknown) => (typeof on === 'boolean' && chooseWorkbench(on) ? on : workbenchOn()))
+  ipcMain.handle(IPC.setWorkbenchOn, (event, on: unknown) => {
+    const was = workbenchOn()
+    const now = typeof on === 'boolean' && chooseWorkbench(on) ? on : was
+    // Every window's rail and Workbench follow, not only the one whose Settings changed it.
+    if (now !== was) {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (!window.isDestroyed() && window.webContents !== event.sender) window.webContents.send(IPC.workbenchChanged, now)
+      }
+    }
+    return now
+  })
   ipcMain.handle(IPC.setStudioOn, async (_event, on: unknown) => {
     if (typeof on !== 'boolean' || !chooseStudio(on)) return studioOn()
     if (on) await startStudio().catch(e => console.error('Conduit Studio did not start:', e))

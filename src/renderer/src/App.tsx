@@ -815,6 +815,8 @@ function Shell({
   const [workbenchOn, setWorkbenchOn] = useState(true)
   useEffect(() => {
     void window.conduit.workbenchOn?.().then(setWorkbenchOn, () => undefined)
+    // Turned in another window's Settings: this window's rail and Workbench follow at once.
+    return window.conduit.onWorkbenchChanged?.(setWorkbenchOn)
   }, [])
   // The Context panel's All usage: Settings opens on Usage.
   const [usageRequest, setUsageRequest] = useState<number | null>(null)

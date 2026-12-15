@@ -94,6 +94,7 @@ const api: ConduitApi = {
   setStudioOn: on => ipcRenderer.invoke(IPC.setStudioOn, on),
   workbenchOn: () => ipcRenderer.invoke(IPC.workbenchOn),
   setWorkbenchOn: on => ipcRenderer.invoke(IPC.setWorkbenchOn, on),
+  onWorkbenchChanged: listener => listen<boolean>(IPC.workbenchChanged, listener),
   hideDock: () => ipcRenderer.invoke(IPC.hideDock),
   setHideDock: on => ipcRenderer.invoke(IPC.setHideDock, on),
   graphics: () => ipcRenderer.invoke(IPC.graphics),

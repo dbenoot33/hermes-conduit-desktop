@@ -105,6 +105,7 @@ export function createDemoBridge(): ConduitApi {
     // The Workbench stays on, as before its switch: the demo shows Code and the bench button
     workbenchOn: async () => true,
     setWorkbenchOn: async on => on,
+    onWorkbenchChanged: () => () => {},
     rpcOutcome: (method, params) => outcome(() => hermes.rpc(method, params ?? {})),
     httpOutcome: (method, path, body) => outcome(() => hermes.http(method, path, body)),
     keptRpc: () => Promise.resolve({ ok: false, error: 'Not in the demo', code: 404 }),

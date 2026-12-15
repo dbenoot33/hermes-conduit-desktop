@@ -289,6 +289,8 @@ export interface ConduitApi {
   /** The coding Workbench's opt-in (Settings › Browser & this computer): off, the Workbench and the rail's Code are gone. */
   workbenchOn(): Promise<boolean>
   setWorkbenchOn(on: boolean): Promise<boolean>
+  /** The switch turned in another window's Settings. */
+  onWorkbenchChanged(listener: (on: boolean) => void): () => void
   /** The Mac's Hide from the Dock while every window is closed (main/dockPresence.ts); null off the Mac. */
   hideDock(): Promise<boolean | null>
   setHideDock(on: boolean): Promise<boolean | null>
@@ -938,6 +940,7 @@ export const IPC = {
   setStudioOn: 'conduit:set-studio-on',
   workbenchOn: 'conduit:workbench-on',
   setWorkbenchOn: 'conduit:set-workbench-on',
+  workbenchChanged: 'conduit:workbench-changed',
   linksOpenIn: 'conduit:links-open-in',
   setLinksOpenIn: 'conduit:set-links-open-in',
   hideDock: 'conduit:hide-dock',
