@@ -14,6 +14,7 @@ import {
   initialInboxState,
   isMissingInboxRpc,
   isRunningInboxSession,
+  isStaleInboxList,
   rollbackOptimisticInboxRead
 } from '../src/renderer/src/state/inbox'
 import { useInbox, type InboxHandle } from '../src/renderer/src/state/useInbox'
@@ -94,16 +95,74 @@ describe('Hermes scheduled-job Inbox state', () => {
     expect(state.items[0]?.unread).toBe(false)
 
     // Failure rolls back cleanly.
-    state = rollbackOptimisticInboxRead(state, 's1', true, scope)
+    state = rollbackOptimisticInboxRead(state, 's1', scope, opt.token)
     expect(state.unreadCount).toBe(2)
     expect(state.items[0]?.unread).toBe(true)
 
     // Confirm clears pending write and adopts serverUnread even if it differs from requested.
-    state = beginOptimisticInboxRead(state, 's1', true, scope).state
-    state = confirmOptimisticInboxRead(state, 's1', true, scope)
+    const again = beginOptimisticInboxRead(state, 's1', true, scope)
+    state = confirmOptimisticInboxRead(again.state, 's1', true, scope, again.token)
     expect(state.pendingWrites).toEqual({})
     expect(state.items[0]?.unread).toBe(true)
     expect(state.unreadCount).toBe(2)
+  })
+
+  it("settles overlapping toggles by their own writes: an older confirm can't strand a newer failure (issue 1826)", () => {
+    const scope = inboxScopeKey('https://hermes.local', 'default')
+    const list = {
+      items: [{ sessionId: 's1', jobId: 'j1', jobName: 'Brief', deliveredAt: 100, preview: 'Hi', unread: true, running: false }],
+      unreadCount: 1
+    }
+    let state = applyInboxList(enterInboxScope(initialInboxState(), scope, true), list, scope)
+    const first = beginOptimisticInboxRead(state, 's1', true, scope) // read
+    const second = beginOptimisticInboxRead(first.state, 's1', false, scope) // unread again
+    state = second.state
+    expect(state.items[0]?.unread).toBe(true)
+
+    // The older write lands: the server now holds read, and the newer write still shows.
+    state = confirmOptimisticInboxRead(state, 's1', false, scope, first.token)
+    expect(state.items[0]?.unread).toBe(true)
+    expect(state.pendingWrites).toEqual({ s1: true })
+
+    // The newer write fails: the row goes back to what the server holds.
+    state = rollbackOptimisticInboxRead(state, 's1', scope, second.token)
+    expect(state.items[0]?.unread).toBe(false)
+    expect(state.unreadCount).toBe(0)
+    expect(state.pendingWrites).toEqual({})
+  })
+
+  it('leaves the row to the newest write when an older answer comes after it', () => {
+    const scope = inboxScopeKey('https://hermes.local', 'default')
+    const list = {
+      items: [{ sessionId: 's1', jobId: 'j1', jobName: 'Brief', deliveredAt: 100, preview: 'Hi', unread: true, running: false }],
+      unreadCount: 1
+    }
+    let state = applyInboxList(enterInboxScope(initialInboxState(), scope, true), list, scope)
+    const first = beginOptimisticInboxRead(state, 's1', true, scope) // read
+    const second = beginOptimisticInboxRead(first.state, 's1', false, scope) // unread again
+    // The newer answer comes first and settles the row; the older one comes late.
+    state = confirmOptimisticInboxRead(second.state, 's1', true, scope, second.token)
+    const settled = state.readEpoch
+    state = confirmOptimisticInboxRead(state, 's1', false, scope, first.token)
+    expect(state.items[0]?.unread).toBe(true)
+    expect(state.unreadCount).toBe(1)
+    expect(state.readEpoch).toBe(settled + 1)
+  })
+
+  it('drops a list asked for before a write settled', () => {
+    const scope = inboxScopeKey('https://hermes.local', 'default')
+    const list = {
+      items: [{ sessionId: 's1', jobId: 'j1', jobName: 'Brief', deliveredAt: 100, preview: 'Hi', unread: true, running: false }],
+      unreadCount: 1
+    }
+    let state = applyInboxList(enterInboxScope(initialInboxState(), scope, true), list, scope)
+    const asked = state.readEpoch
+    const write = beginOptimisticInboxRead(state, 's1', true, scope)
+    state = confirmOptimisticInboxRead(write.state, 's1', false, scope, write.token)
+    expect(isStaleInboxList(state, asked)).toBe(true)
+    state = applyInboxList(state, list, scope, asked)
+    expect(state.items[0]?.unread).toBe(false)
+    expect(isStaleInboxList(state, state.readEpoch)).toBe(false)
   })
 
   it('isolates scopes, keeps items on transient errors, and marks unsupported on -32601', () => {

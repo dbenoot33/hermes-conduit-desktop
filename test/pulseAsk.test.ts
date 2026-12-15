@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { askBody, inputMoment, localInput, refusalText, tomorrowMorning } from '../src/renderer/src/state/pulse'
+import { askBody, askUndoNote, inputMoment, localInput, refusalText, tomorrowMorning } from '../src/renderer/src/state/pulse'
 
 describe('Add to Pulse (notifier issue 1274)', () => {
   it('starts at tomorrow 9:00, as "@pulse" with no time does', () => {
@@ -21,5 +21,17 @@ describe('Add to Pulse (notifier issue 1274)', () => {
     expect(refusalText(new Error('409 {"code":"past"}'))).toBe('That time has already passed.')
     expect(refusalText(new Error('409 {"code":"too_far"}'))).toBe('Pick a time within a year.')
     expect(refusalText(new Error('409 {"code":"pulse_off"}'))).toBe('Turn on Pulse first.')
+  })
+})
+
+describe('askUndoNote (issue 1825)', () => {
+  it('says nothing was taken back when Pulse already brought it up', () => {
+    expect(askUndoNote({ forgotten: false })).toBe("Pulse already brought that up, so there's nothing to undo.")
+  })
+
+  it('says nothing for an Undo that worked, or an answer that names neither', () => {
+    expect(askUndoNote({ forgotten: true })).toBeNull()
+    expect(askUndoNote({})).toBeNull()
+    expect(askUndoNote(undefined)).toBeNull()
   })
 })

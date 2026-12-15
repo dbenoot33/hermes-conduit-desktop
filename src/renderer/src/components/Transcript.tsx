@@ -2212,7 +2212,7 @@ export function Transcript({
               <ExpiredClarifyCard key={drawKey(`expired-${e.request.id}`)} expired={e} onAnswer={onQuote ? text => onQuote(quoteRequest({ text })) : undefined} />
             ))}
           {requests.map(request => (
-            <RequestCard key={drawKey(`request-${request.id}`)} request={request} />
+            <RequestCard key={drawKey(`request-${request.id}`)} request={request} arrives />
           ))}
           {state.running && (state.status || !replyStreams(state.items)) ? (
             // The turn's line, there until its words stream, as the phone's working line: Hermes' own status,

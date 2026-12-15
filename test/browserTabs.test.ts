@@ -154,6 +154,14 @@ describe('where a Browser tab goes', () => {
     expect(hostPageRequest(`${ORIGIN}/x`, from)).toBeNull()
   })
 
+  it('cancels a host page’s request for another Hermes’ host page, and leaves a whole page to browserGoes', () => {
+    const other = 'conduit-host-page://5173.ffffffffffff/data.json'
+    expect(hostPageRequest(other, from)).toEqual({ cancel: true })
+    expect(hostPageRequest(other, undefined)).toEqual({ cancel: true })
+    expect(hostPageRequest(other, from, true)).toBeNull()
+    expect(hostPageRequest(`conduit-host-page://8000.${KEY}/api`, from)).toBeNull()
+  })
+
   it('never takes a web page to a host page or this computer’s localhost', () => {
     expect(browserGoes('web', 'https://example.com/next', 'https://example.com/', false)).toBe('stay')
     expect(browserGoes('web', `${ORIGIN}/`, 'https://example.com/', false)).toBe('refuse')

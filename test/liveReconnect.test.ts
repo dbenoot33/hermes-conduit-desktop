@@ -31,4 +31,13 @@ describe("a live call's connection replaced (the phone's live sessions)", () => 
     expect(prompt).toContain("Say in a few words that you're back.")
     expect(rejoinPrompt([])).toContain('this is a new session.')
   })
+
+  it('asks a session that took over from stalled thinking to run what was asked (issue 4588)', () => {
+    const prompt = rejoinPrompt([{ role: 'user', text: 'Check the traffic' }], 'thinkingStalled')
+    expect(prompt).toContain('User: Check the traffic')
+    expect(prompt).toContain('never called a tool')
+    expect(prompt).toContain('call it now')
+    expect(prompt).not.toContain("you're back")
+    expect(rejoinPrompt([], 'thinkingStalled')).toContain('call it now')
+  })
 })

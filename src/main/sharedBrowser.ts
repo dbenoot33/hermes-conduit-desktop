@@ -627,6 +627,7 @@ export class SharedBrowser {
       this.activate(key, had.id)
       // Another page of the site loads in its tab, which is the bot's from then on (its close takes it, as it takes
       // the tabs the bot opened); one whose page didn't open is tried again: the bot asked for the page, not for what's left of it.
+      // That retry leaves the tab whose it was: it's still the page the user had open there, not a page the bot brought.
       if (!found.same) had.byBot = true
       if (!found.same || had.error) this.load(space, had, url)
       return { tabId: had.id, url: had.url }

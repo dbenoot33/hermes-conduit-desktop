@@ -760,3 +760,14 @@ export function askBody(what: string, when: string): { what: string; at: number 
 
 /** Rewritten at least a second after it came (0.150.0). */
 export const wasUpdated = (card: PulseCard) => card.updatedAt !== undefined && card.createdAt !== undefined && card.updatedAt - card.createdAt >= 1000
+
+/**
+ * What an added ask's Undo says once Pulse answered it: nothing when the item
+ * was forgotten, a note when it was no longer open (`forgotten: false`: Pulse
+ * already brought it up), so a no-op doesn't read as done (issue 1825).
+ */
+export function askUndoNote(answer: unknown): string | null {
+  return answer && typeof answer === 'object' && (answer as { forgotten?: unknown }).forgotten === false
+    ? t("Pulse already brought that up, so there's nothing to undo.")
+    : null
+}

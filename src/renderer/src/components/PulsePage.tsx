@@ -61,7 +61,7 @@ import { PulseLearnedView, PulseLeftOutView } from './PulseLearned'
 import { PulseSettings } from './PulseSettings'
 import { ask } from '../state/dialogs'
 import { PulseAsk } from './PulseAsk'
-import { ASKS_CAPABILITY, PULSE } from '../state/pulse'
+import { ASKS_CAPABILITY, PULSE, askUndoNote } from '../state/pulse'
 import { gateway } from '../gateway'
 import { STATUS_PATH, askPluginStatus, usePulseCapabilities } from '../state/plugin'
 import { useFittedMenu } from '../state/menuFit'
@@ -145,8 +145,10 @@ export function PulsePage({ pulse, onOpenChat, onOpenBoard, chips = [], onPickHo
     undoing.current = id
     setNote(null)
     try {
-      await gateway.http('POST', `${PULSE}/memory/forget`, { id })
+      const answer = await gateway.http('POST', `${PULSE}/memory/forget`, { id })
       setAsked(current => (current?.id === id ? null : current))
+      const said = askUndoNote(answer)
+      if (said) setNote(said)
     } catch (e) {
       setNote(refusalText(e))
     } finally {

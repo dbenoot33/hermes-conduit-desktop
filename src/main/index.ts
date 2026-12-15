@@ -48,7 +48,7 @@ import { openedPageUrl, pageServed, pageUrl, registerPageScheme, servePages } fr
 import { browserKey } from '../shared/sharedBrowser'
 import type { KeptHost, LinksOpenIn } from '../shared/ipc'
 import { passkeysCantOpen } from '../preload/passkeyPage'
-import { HOST_PAGE_PRIVILEGES, attachedBrowserKind, browserFrameKind, confineBrowserPage, hostPageKey, serveHostPages } from './hostPages'
+import { HOST_PAGE_PRIVILEGES, attachedBrowserKind, browserFrameKind, confineBrowserPage, hostPageHost, hostPageKey, serveHostPages, type ShownDashboard } from './hostPages'
 import { chooseWallpaper, copyWallpaper, hasWallpaper, pruneWallpapers, removeWallpaper } from './wallpaper'
 import { FILE_SCHEME_PRIVILEGES, openPageInBrowser, pageTextForTab, serveViewedFiles, viewHostFile, viewStagedFile } from './viewFiles'
 import { isPagePath, pageDownloadDecision, type PageRead } from '../shared/viewFileRules'
@@ -759,6 +759,17 @@ function closeStrandedChatWindows(): void {
     return !!host && !open.includes(host)
   })
 }
+/**
+ * The dashboard a host page's key names, among those a window shows: the one on screen, or a window's own Hermes
+ * (a dashboard window's, a chat window's), through its kept connection (issue 1823).
+ */
+function hostPageDashboard(key: string): ShownDashboard | null {
+  const url = hostPageHost(key, shownHost, new Set([...dashboardBrowsers.keys(), ...windowHosts.values()]))
+  if (!url) return null
+  const through = url === shownHost ? connection : keptHosts.connection(url)
+  return through ? { url, pageRequest: (path, method, headers, body, signal) => through.pageRequest(path, method, headers, body, signal) } : null
+}
+
 /** The connection a window's calls go through: a kept host's for a chat window on it, else the one on screen. */
 function connectionOf(contentsId: number): Connection | null {
   const far = farHost(contentsId)
@@ -2190,7 +2201,11 @@ function registerIpc(): void {
     }
   })
   ipcMain.handle(IPC.pageUrl, (_event, html: unknown, storage: unknown) => pageUrl(html, storage))
-  ipcMain.handle(IPC.hostPageKey, () => (shownHost ? hostPageKey(shownHost) : null))
+  // The asking window's own Hermes: a dashboard window's or a far chat window's, else the one on screen (issue 1823).
+  ipcMain.handle(IPC.hostPageKey, event => {
+    const host = farHost(event.sender.id) ?? shownHost
+    return host ? hostPageKey(host) : null
+  })
   ipcMain.handle(IPC.pageServed, (_event, url: unknown) => pageServed(url))
   // From the window that asks: a call's screenshot steps the main window aside, Quick ask's steps itself aside.
   ipcMain.handle(IPC.screenshot, event => captureScreen(BrowserWindow.fromWebContents(event.sender) ?? mainWindow))
@@ -2300,8 +2315,8 @@ if (!app.requestSingleInstanceLock()) {
   void app.whenReady().then(() => {
     servePages()
     serveViewedFiles()
-    // The workbench's host pages go to the dashboard on screen, the one its chat is on.
-    serveHostPages(() => (shownHost ? { url: shownHost, pageRequest: (path, method, headers, body, signal) => connection.pageRequest(path, method, headers, body, signal) } : null))
+    // The workbench's host pages go to the Hermes their tab was opened on: the one on screen, or a window's own.
+    serveHostPages(key => hostPageDashboard(key))
     setLanguage(resolvedLanguage())
     chooseTheme(themeChoice(), false)
     watchNewWindows()

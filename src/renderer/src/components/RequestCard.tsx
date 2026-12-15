@@ -1,21 +1,57 @@
-import { useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import type { PendingRequest } from '@shared/ipc'
 import { approvalView, clarifyQuestions, lockedAnswers, type ClarifyQuestion } from '../state/needsYou'
 import { inputAnswer, inputPromptView, type InputPromptView } from '../state/inputPrompts'
 import { answeredOnHermesCard, lockAnswer } from '../state/lockAnswer'
 import { answering, markExpired, noteLocked, type ExpiredQuestion } from '../state/expiredQuestions'
 import { useScrollReach } from '../state/scrollReach'
+import { useRequestArrival } from '../state/requestArrival'
 import { Icon } from './icons'
 import { t } from '@shared/i18n'
 
-/** An approval or a question Hermes is waiting on, answered here. */
-export function RequestCard({ request, chatTitle }: { request: PendingRequest; chatTitle?: string }) {
-  const input = inputPromptView(request)
-  if (input) return <InputPromptCard request={request} view={input} chatTitle={chatTitle} />
-  return request.method === 'approval' ? <ApprovalCard request={request} chatTitle={chatTitle} /> : <ClarifyCard request={request} chatTitle={chatTitle} />
+type CardProps = {
+  request: PendingRequest
+  chatTitle?: string
+  /**
+   * The card is in the chat on screen: once it comes in it's said out loud and takes the keyboard when it may
+   * (requestArrival.ts, issue 4602). Left out in the Needs you list and on the pet, where the user went to it.
+   */
+  arrives?: boolean
 }
 
-function ApprovalCard({ request, chatTitle }: { request: PendingRequest; chatTitle?: string }) {
+/** An approval or a question Hermes is waiting on, answered here. */
+export function RequestCard({ request, chatTitle, arrives = false }: CardProps) {
+  const input = inputPromptView(request)
+  if (input) return <InputPromptCard request={request} view={input} chatTitle={chatTitle} arrives={arrives} />
+  return request.method === 'approval' ? (
+    <ApprovalCard request={request} chatTitle={chatTitle} arrives={arrives} />
+  ) : (
+    <ClarifyCard request={request} chatTitle={chatTitle} arrives={arrives} />
+  )
+}
+
+/**
+ * A card's title, which a screen reader lists with the page's headings and the keyboard goes to when the card
+ * comes in, and its live line, which says the card once (issue 4602).
+ */
+function CardTitle({ request, arrives, children }: { request: PendingRequest; arrives: boolean; children: ReactNode }) {
+  const title = useRef<HTMLSpanElement>(null)
+  const said = useRequestArrival(request, title, arrives)
+  return (
+    <>
+      <span className="ask-title" role="heading" aria-level={3} tabIndex={-1} ref={title}>
+        {children}
+      </span>
+      {arrives ? (
+        <span className="sr-only" role="alert">
+          {said}
+        </span>
+      ) : null}
+    </>
+  )
+}
+
+function ApprovalCard({ request, chatTitle, arrives = false }: CardProps) {
   const view = approvalView(request.params)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -36,15 +72,15 @@ function ApprovalCard({ request, chatTitle }: { request: PendingRequest; chatTit
   }
 
   return (
-    <section className="ask" aria-label={t('Approval needed')}>
+    <section className="ask" aria-label={t('Approval needed')} aria-live="off">
       <header className="ask-head">
         <span className="ask-icon">
           <Icon name="code" />
         </span>
-        <span className="ask-title">
+        <CardTitle request={request} arrives={arrives}>
           {t('Needs your OK')}
           {chatTitle ? <span className="ask-chat"> · {chatTitle}</span> : null}
-        </span>
+        </CardTitle>
       </header>
       <p className="ask-text ask-reason" ref={reason.ref} {...reason.reach}>
         {view.description}
@@ -66,7 +102,7 @@ function ApprovalCard({ request, chatTitle }: { request: PendingRequest; chatTit
   )
 }
 
-function ClarifyCard({ request, chatTitle }: { request: PendingRequest; chatTitle?: string }) {
+function ClarifyCard({ request, chatTitle, arrives = false }: CardProps) {
   const questions = clarifyQuestions(request.params)
   const [locked, setLocked] = useState<Record<string, string | null>>(() => lockedAnswers(request.params))
   const [error, setError] = useState<string | null>(null)
@@ -115,15 +151,15 @@ function ClarifyCard({ request, chatTitle }: { request: PendingRequest; chatTitl
   }
 
   return (
-    <section className="ask" aria-label={t('Question from Hermes')}>
+    <section className="ask" aria-label={t('Question from Hermes')} aria-live="off">
       <header className="ask-head">
         <span className="ask-icon">
           <Icon name="chats" />
         </span>
-        <span className="ask-title">
+        <CardTitle request={request} arrives={arrives}>
           {questions.length > 1 ? t('{count} questions', { count: questions.length }) : t('A question')}
           {chatTitle ? <span className="ask-chat"> · {chatTitle}</span> : null}
-        </span>
+        </CardTitle>
       </header>
       {questions.map(q => (
         <Question key={q.qid} question={q} locked={q.qid in locked ? locked[q.qid] : undefined} onAnswer={a => void lock(q, a)} />
@@ -281,7 +317,7 @@ function Question({
 }
 
 /** A password, secret, login or code Hermes asks for: typed here and sent once to the request, never into the chat. */
-function InputPromptCard({ request, view, chatTitle }: { request: PendingRequest; view: InputPromptView; chatTitle?: string }) {
+function InputPromptCard({ request, view, chatTitle, arrives = false }: CardProps & { view: InputPromptView }) {
   const [value, setValue] = useState('')
   const [identifier, setIdentifier] = useState('')
   const [busy, setBusy] = useState(false)
@@ -300,15 +336,15 @@ function InputPromptCard({ request, view, chatTitle }: { request: PendingRequest
   }
 
   return (
-    <section className="ask input-ask" aria-label={view.title}>
+    <section className="ask input-ask" aria-label={view.title} aria-live="off">
       <header className="ask-head">
         <span className="ask-icon">
           <Icon name="lock" />
         </span>
-        <span className="ask-title">
+        <CardTitle request={request} arrives={arrives}>
           {t('Input needed')}
           {chatTitle ? <span className="ask-chat"> · {chatTitle}</span> : null}
-        </span>
+        </CardTitle>
       </header>
       <p className="ask-text">
         <strong>{view.title}</strong>

@@ -30,6 +30,16 @@ export const HOST_PAGE_PRIVILEGES: Electron.CustomScheme = {
 /** The key a host page's address names its dashboard by. */
 export const hostPageKey = (dashboardUrl: string): string => createHash('sha256').update(dashboardUrl).digest('hex').slice(0, 12)
 
+/**
+ * Which of the dashboards windows show a host page's key names: the one on
+ * screen first, then a window's own Hermes; null for none (issue 1823).
+ */
+export function hostPageHost(key: string, shown: string | null, windowsOwn: Iterable<string>): string | null {
+  if (shown && hostPageKey(shown) === key) return shown
+  for (const url of windowsOwn) if (hostPageKey(url) === key) return url
+  return null
+}
+
 export interface ShownDashboard {
   url: string
   pageRequest(path: string, method: string, headers: Record<string, string>, body: Uint8Array<ArrayBuffer> | undefined, signal?: AbortSignal): Promise<Response>
@@ -55,7 +65,13 @@ async function refusal(answer: Response): Promise<string> {
 }
 
 /** Once the app is ready: the host pages' scheme, and no permissions for either session. */
-export function serveHostPages(shown: () => ShownDashboard | null): void {
+/**
+ * `dashboardFor`: the connected dashboard a host page's key names, among the
+ * ones a window shows (the main window's, a dashboard window's, a chat
+ * window's), or null. A tab is served by the Hermes it was opened on, not by
+ * the one the main window shows (issue 1823).
+ */
+export function serveHostPages(dashboardFor: (key: string) => ShownDashboard | null): void {
   const hostPages = session.fromPartition(HOST_PAGES_PARTITION)
   for (const pages of [hostPages, session.fromPartition(WEB_PAGES_PARTITION)]) {
     pages.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
@@ -71,12 +87,12 @@ export function serveHostPages(shown: () => ShownDashboard | null): void {
     } catch {
       // The frame is gone.
     }
-    callback(hostPageRequest(details.url, from) ?? {})
+    callback(hostPageRequest(details.url, from, details.resourceType === 'mainFrame') ?? {})
   })
   hostPages.protocol.handle(HOST_PAGE_SCHEME, async request => {
     const parts = hostPageParts(request.url)
     if (!parts) return page(404, t('This page address isn’t one Conduit knows.'))
-    const dashboard = shown()
+    const dashboard = dashboardFor(parts.key)
     if (!dashboard || hostPageKey(dashboard.url) !== parts.key) return page(421, t('This page is on another Hermes. Switch to it to see the page.'))
     const origin = `${HOST_PAGE_SCHEME}://${parts.port}.${parts.key}`
     const local = `http://localhost:${parts.port}`

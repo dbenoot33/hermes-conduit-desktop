@@ -103,7 +103,8 @@ export function ChatQueueDock({
     try {
       await action()
     } catch (e) {
-      setNotice(queueRefusal(e))
+      // Remove all keeps the first refusal's words, as /queue clear does.
+      setNotice(current => (clearsNotice || !current ? queueRefusal(e) : current))
     } finally {
       setWorking(current => {
         const next = new Set(current)
@@ -212,7 +213,7 @@ export function ChatQueueDock({
   }
 
   const removeAll = async (group: QueuedPrompt[]) => {
-    // Cleared once: a later row's success never hides an earlier one's refusal.
+    // Cleared once: a later row's success or refusal never hides the first refusal.
     setNotice(null)
     for (const row of group) await act(row, () => onCancel(row), false)
   }

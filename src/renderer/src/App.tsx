@@ -4494,6 +4494,7 @@ function Shell({
                   codeHost={codeRoot ? hostName(status.url ?? '') : undefined}
                   waiting={benchWaiting}
                   profile={selected.profile}
+                  host={status.url}
                   refreshKey={turnsDone}
                   reveal={shownReveal}
                   transcript={transcriptStore}

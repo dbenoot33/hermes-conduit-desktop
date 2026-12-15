@@ -376,6 +376,88 @@ export const geminiThinking = (): Thinking | null => {
   return choice === 'OFF' ? null : choice
 }
 
+/**
+ * Gemini 4 Live with a thinking level can stop calling functions: it says "checking…" again and again (a
+ * turnComplete each time while interactionStatus stays IN_PROGRESS) and never sends a toolCall, so nothing reaches
+ * Hermes. Google's forum has it on Free Tier keys (2026-12-10); issue 4588 saw it on every call while fast mode
+ * handed off each time. As on the phone (GeminiLiveThinkingStall): fillers in one stretch of background work with
+ * no function call mean it stalled, the call goes on without thinking, and calls on that model start without it
+ * for a day.
+ */
+export const STALL_FILLERS = 2
+export const STALL_REMEMBERED_MS = 24 * 60 * 60 * 1000
+const STALLS_KEY = 'conduit.geminiLiveThinkingStalls'
+
+/** Counts one connection's fillers per stretch of background work. */
+export class ThinkingStall {
+  private working = false
+  private fillers = 0
+  private called = false
+
+  /** interactionStatus: a new stretch starts when the model goes from idle to working. */
+  status(idle: boolean): void {
+    if (!idle && !this.working) {
+      this.fillers = 0
+      this.called = false
+    }
+    this.working = !idle
+  }
+
+  toolCalled(): void {
+    this.called = true
+  }
+
+  /** A turnComplete: true when it's a filler that makes the stretch a stall. */
+  turnComplete(): boolean {
+    if (!this.working) return false
+    this.fillers += 1
+    return this.fillers >= STALL_FILLERS && !this.called
+  }
+
+  /** A new connection starts idle. */
+  reset(): void {
+    this.working = false
+    this.fillers = 0
+    this.called = false
+  }
+}
+
+const stallKey = (model: string) => model.toLowerCase().replace(/^models\//, '')
+
+function stalls(): Record<string, number> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STALLS_KEY) ?? '{}') as unknown
+    return saved && typeof saved === 'object' ? (saved as Record<string, number>) : {}
+  } catch {
+    return {}
+  }
+}
+
+/** Whether thinking stalled on `model` within the last day. */
+export const thinkingStalledRecently = (model: string, now = Date.now()): boolean => {
+  const at = stalls()[stallKey(model)]
+  return typeof at === 'number' && now - at < STALL_REMEMBERED_MS
+}
+
+/** A stall that wasn't one after all (the model called a function before the fresh session took over). */
+export function clearThinkingStall(model: string): void {
+  try {
+    const rest = stalls()
+    delete rest[stallKey(model)]
+    localStorage.setItem(STALLS_KEY, JSON.stringify(rest))
+  } catch {
+    // The next call starts without thinking, as after a stall.
+  }
+}
+
+export function noteThinkingStall(model: string, now = Date.now()): void {
+  try {
+    localStorage.setItem(STALLS_KEY, JSON.stringify({ ...stalls(), [stallKey(model)]: now }))
+  } catch {
+    // This call still goes on without thinking.
+  }
+}
+
 /** The default is kept as no choice, so it follows a later change of default. */
 export function setGeminiThinking(choice: ThinkingChoice): void {
   try {

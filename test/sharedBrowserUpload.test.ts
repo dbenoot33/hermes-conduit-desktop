@@ -137,7 +137,7 @@ describe('the bot’s upload', () => {
   it('clicks a button that opens the page’s picker for real, and the caught picker takes the files', async () => {
     const page = pageWith('<button id="up" data-opens>Upload photo</button>')
     const result = await actOnPage(page, { kind: 'upload', selector: '#up', files: ['/tmp/u/0/me.jpg'] }, live())
-    expect(page.files!.byPicker).toHaveBeenCalledWith(expect.any(Function), expect.any(Number), ['/tmp/u/0/me.jpg'])
+    expect(page.files!.byPicker).toHaveBeenCalledWith(expect.any(Function), expect.any(Number), ['/tmp/u/0/me.jpg'], expect.any(AbortSignal))
     expect(result).toMatchObject({ success: true, acted: 'clicked button "Upload photo" and put “me.jpg” into the file picker it opened' })
     expect(page.sent.map(event => event.type)).toContain('mouseDown')
   })
@@ -155,6 +155,15 @@ describe('the bot’s upload', () => {
     expect(await actOnPage(page, { kind: 'upload', selector: '#cv', files: ['/a'] }, live(), guard)).toEqual({ success: false, error: 'held' })
     expect(guard).toHaveBeenCalled()
     expect(page.files!.toField).not.toHaveBeenCalled()
+  })
+
+  it('holds its click when the user acts while the picker is being readied', async () => {
+    const stop = new AbortController()
+    const page = pageWith('<button id="up" data-opens>Upload photo</button>', {
+      byPicker: async press => ({ result: await press(async () => stop.abort('user')), picker: 'none' })
+    })
+    expect(await actOnPage(page, { kind: 'upload', selector: '#up', files: ['/a'] }, stop.signal)).toMatchObject({ success: false })
+    expect(page.sent.some(event => event.type === 'mouseDown')).toBe(false)
   })
 
   it('catches the picker only once the guard has its say, just before the click goes in', async () => {

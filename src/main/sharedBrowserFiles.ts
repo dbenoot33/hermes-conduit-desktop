@@ -182,14 +182,16 @@ export function pageFiles(contents: () => WebContents | null): HandsFiles {
           await send('Runtime.releaseObject', { objectId }).catch(() => undefined)
         }
       }),
-    byPicker: (press, waitMs, files) =>
+    byPicker: (press, waitMs, files, signal) =>
       withProtocol(tab(), async (send, on) => {
         let opened: { backendNodeId: number; multiple: boolean } | null = null
         let armed = false
+        // Set before the ask goes out: an ask that timed out can still land, and the picker it holds back would stay held.
+        let asked = false
         let arrived: () => void = () => undefined
         const came = new Promise<void>(resolve => (arrived = resolve))
         const off = on((method, params) => {
-          if (method !== 'Page.fileChooserOpened' || opened || !armed) return
+          if (method !== 'Page.fileChooserOpened' || opened || !armed || signal?.aborted) return
           const node = params.backendNodeId
           if (typeof node !== 'number') return
           opened = { backendNodeId: node, multiple: params.mode === 'selectMultiple' }
@@ -197,26 +199,33 @@ export function pageFiles(contents: () => WebContents | null): HandsFiles {
         })
         const arm = async (): Promise<void> => {
           await send('Page.enable')
+          asked = true
           await send('Page.setInterceptFileChooserDialog', { enabled: true })
           armed = true
         }
         try {
           const result = await press(arm)
-          if (armed && !opened) {
+          if (armed && !opened && !signal?.aborted) {
             let timer: ReturnType<typeof setTimeout> | undefined
-            await Promise.race([came, new Promise<void>(resolve => (timer = setTimeout(resolve, waitMs)))])
+            let stopped: () => void = () => undefined
+            // The user acting ends the wait at once, so their own pickers show again rather than after it.
+            const stop = new Promise<void>(resolve => (stopped = resolve))
+            signal?.addEventListener('abort', stopped, { once: true })
+            await Promise.race([came, stop, new Promise<void>(resolve => (timer = setTimeout(resolve, waitMs)))])
             clearTimeout(timer)
+            signal?.removeEventListener('abort', stopped)
           }
           const caught = opened as { backendNodeId: number; multiple: boolean } | null
           // A press that didn't go in (held, refused, stopped) puts nothing in a picker however one opened.
-          if (!caught || !result.success) return { result, picker: 'none' as const }
+          // Nor does a press the user stopped by acting: a picker opened since is theirs, so the files don't go in it.
+          if (!caught || !result.success || signal?.aborted) return { result, picker: 'none' as const }
           if (files.length > 1 && !caught.multiple) return { result, picker: 'one-only' as const }
           await send('DOM.setFileInputFiles', { files, backendNodeId: caught.backendNodeId })
           return { result, picker: 'set' as const }
         } finally {
           off()
           // Pickers show again, for the user's own clicks.
-          if (armed) await send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined)
+          if (asked) await send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined)
         }
       })
   }

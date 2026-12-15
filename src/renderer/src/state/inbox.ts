@@ -35,6 +35,17 @@ export interface InboxState {
   unreadCount: number
   /** sessionId -> desired unread value for in-flight `inbox.read` writes. */
   pendingWrites: Record<string, boolean>
+  /**
+   * sessionId -> the newest in-flight write's token and the unread value the
+   * server last held before it (what a failure rolls back to), as the phone's
+   * HermesInbox keeps (issue 1826): an older write's answer can't settle a
+   * newer one's.
+   */
+  pendingChains: Record<string, { token: number; baseline: boolean }>
+  /** The last write token handed out. */
+  writeToken: number
+  /** Bumped when a write settles, so a list fetched before it is dropped. */
+  readEpoch: number
 }
 
 export const INBOX_LIST_LIMIT = 200
@@ -48,7 +59,10 @@ export function initialInboxState(): InboxState {
     loadError: null,
     items: [],
     unreadCount: 0,
-    pendingWrites: {}
+    pendingWrites: {},
+    pendingChains: {},
+    writeToken: 0,
+    readEpoch: 0
   }
 }
 
@@ -108,14 +122,25 @@ export function enterInboxScope(state: InboxState, nextScope: string, resetAvail
     loadError: null,
     items: [],
     unreadCount: 0,
-    pendingWrites: {}
+    pendingWrites: {},
+    pendingChains: {},
+    writeToken: state.writeToken,
+    readEpoch: state.readEpoch + 1
   }
 }
 
-export function applyInboxList(state: InboxState, response: InboxListResponse, targetScope: string): InboxState {
+/**
+ * Takes a list answer. `fetchedAtEpoch`: the state's `readEpoch` when the
+ * list was asked for; a write that settled since makes the answer older than
+ * what the row shows, so it's dropped (`isStaleInboxList`) and the caller asks
+ * again, as the phone drops it by `fetchedAtEpoch` (issue 1826).
+ */
+export function applyInboxList(state: InboxState, response: InboxListResponse, targetScope: string, fetchedAtEpoch?: number): InboxState {
   if (state.scope !== targetScope) return state
+  if (isStaleInboxList(state, fetchedAtEpoch)) return state
   let adjustedUnread = response.unreadCount
   const nextPending: Record<string, boolean> = {}
+  const nextChains: InboxState['pendingChains'] = {}
   const merged = response.items.map(item => {
     const desired = state.pendingWrites[item.sessionId]
     if (desired === undefined) return item
@@ -123,6 +148,9 @@ export function applyInboxList(state: InboxState, response: InboxListResponse, t
       return item
     }
     nextPending[item.sessionId] = desired
+    const chain = state.pendingChains[item.sessionId]
+    // The list is the server's newest word: a failure rolls back to it.
+    if (chain) nextChains[item.sessionId] = { ...chain, baseline: item.unread }
     adjustedUnread += desired ? 1 : -1
     return { ...item, unread: desired }
   })
@@ -134,8 +162,14 @@ export function applyInboxList(state: InboxState, response: InboxListResponse, t
     loadError: null,
     items: merged,
     unreadCount: Math.max(0, adjustedUnread),
-    pendingWrites: nextPending
+    pendingWrites: nextPending,
+    pendingChains: nextChains
   }
+}
+
+/** Whether a list asked for at `fetchedAtEpoch` predates a write that settled since. */
+export function isStaleInboxList(state: InboxState, fetchedAtEpoch?: number): boolean {
+  return fetchedAtEpoch !== undefined && fetchedAtEpoch !== state.readEpoch
 }
 
 export function applyInboxUnsupported(state: InboxState, targetScope: string): InboxState {
@@ -148,7 +182,9 @@ export function applyInboxUnsupported(state: InboxState, targetScope: string): I
     loadError: null,
     items: [],
     unreadCount: 0,
-    pendingWrites: {}
+    pendingWrites: {},
+    pendingChains: {},
+    readEpoch: state.readEpoch + 1
   }
 }
 
@@ -158,64 +194,85 @@ export function applyInboxError(state: InboxState, message: string, targetScope:
   return { ...state, loadError: message }
 }
 
+/**
+ * Shows a read toggle at once and hands out its write's token: the answer to
+ * that write settles the row only while it is the row's newest (issue 1826).
+ */
 export function beginOptimisticInboxRead(
   state: InboxState,
   sessionId: string,
   read: boolean,
   targetScope: string
-): { state: InboxState; changed: boolean } {
-  if (state.scope !== targetScope) return { state, changed: false }
+): { state: InboxState; changed: boolean; token: number } {
+  if (state.scope !== targetScope) return { state, changed: false, token: 0 }
   const desiredUnread = !read
   const index = state.items.findIndex(item => item.sessionId === sessionId)
   if (index < 0 || state.items[index]!.unread === desiredUnread) {
-    return { state, changed: false }
+    return { state, changed: false, token: 0 }
   }
+  const token = state.writeToken + 1
+  // The first write of a chain keeps what the server held; a later one keeps the chain's.
+  const baseline = state.pendingChains[sessionId]?.baseline ?? state.items[index]!.unread
   const items = state.items.map((item, i) => (i === index ? { ...item, unread: desiredUnread } : item))
   return {
     changed: true,
+    token,
     state: {
       ...state,
       items,
       unreadCount: Math.max(0, state.unreadCount + (desiredUnread ? 1 : -1)),
-      pendingWrites: { ...state.pendingWrites, [sessionId]: desiredUnread }
+      pendingWrites: { ...state.pendingWrites, [sessionId]: desiredUnread },
+      pendingChains: { ...state.pendingChains, [sessionId]: { token, baseline } },
+      writeToken: token
     }
   }
 }
 
-export function confirmOptimisticInboxRead(state: InboxState, sessionId: string, unread: boolean, targetScope: string): InboxState {
-  if (state.scope !== targetScope) return state
-  const nextPending = { ...state.pendingWrites }
-  delete nextPending[sessionId]
+/** The row's unread value set to `unread`, with the count kept in step. */
+function withUnread(state: InboxState, sessionId: string, unread: boolean): Pick<InboxState, 'items' | 'unreadCount'> {
   const index = state.items.findIndex(item => item.sessionId === sessionId)
-  if (index < 0 || state.items[index]!.unread === unread) {
-    return { ...state, pendingWrites: nextPending }
-  }
-  const items = state.items.map((item, i) => (i === index ? { ...item, unread } : item))
+  if (index < 0 || state.items[index]!.unread === unread) return { items: state.items, unreadCount: state.unreadCount }
   return {
-    ...state,
-    items,
-    unreadCount: Math.max(0, state.unreadCount + (unread ? 1 : -1)),
-    pendingWrites: nextPending
+    items: state.items.map((item, i) => (i === index ? { ...item, unread } : item)),
+    unreadCount: Math.max(0, state.unreadCount + (unread ? 1 : -1))
   }
 }
 
-export function rollbackOptimisticInboxRead(state: InboxState, sessionId: string, read: boolean, targetScope: string): InboxState {
+function withoutChain(state: InboxState, sessionId: string): Pick<InboxState, 'pendingWrites' | 'pendingChains'> {
+  const pendingWrites = { ...state.pendingWrites }
+  const pendingChains = { ...state.pendingChains }
+  delete pendingWrites[sessionId]
+  delete pendingChains[sessionId]
+  return { pendingWrites, pendingChains }
+}
+
+/**
+ * Write `token` answered with the server's `unread`. The row's newest write
+ * settles the row; an older one only tells what the server holds now, the
+ * newer write's rollback baseline. With no chain left, something newer
+ * already settled the row (the newest write's own answer, or a list showing
+ * what it asked for), so a late answer leaves the row as it is.
+ */
+export function confirmOptimisticInboxRead(state: InboxState, sessionId: string, unread: boolean, targetScope: string, token: number): InboxState {
   if (state.scope !== targetScope) return state
-  const desiredUnread = !read
-  if (state.pendingWrites[sessionId] !== desiredUnread) return state
-  const nextPending = { ...state.pendingWrites }
-  delete nextPending[sessionId]
-  const index = state.items.findIndex(item => item.sessionId === sessionId)
-  if (index < 0 || state.items[index]!.unread !== desiredUnread) {
-    return { ...state, pendingWrites: nextPending }
+  const chain = state.pendingChains[sessionId]
+  const readEpoch = state.readEpoch + 1
+  if (!chain) return { ...state, readEpoch }
+  if (chain.token !== token) {
+    return { ...state, readEpoch, pendingChains: { ...state.pendingChains, [sessionId]: { ...chain, baseline: unread } } }
   }
-  const items = state.items.map((item, i) => (i === index ? { ...item, unread: read } : item))
-  return {
-    ...state,
-    items,
-    unreadCount: Math.max(0, state.unreadCount + (read ? 1 : -1)),
-    pendingWrites: nextPending
-  }
+  return { ...state, ...withUnread(state, sessionId, unread), ...withoutChain(state, sessionId), readEpoch }
+}
+
+/**
+ * Write `token` failed. The row's newest write puts the row back at what the
+ * server last held; an older one leaves the newer write to settle it.
+ */
+export function rollbackOptimisticInboxRead(state: InboxState, sessionId: string, targetScope: string, token: number): InboxState {
+  if (state.scope !== targetScope) return state
+  const chain = state.pendingChains[sessionId]
+  if (!chain || chain.token !== token) return state
+  return { ...state, ...withUnread(state, sessionId, chain.baseline), ...withoutChain(state, sessionId), readEpoch: state.readEpoch + 1 }
 }
 
 export function isRunningInboxSession(state: InboxState, sessionId: string | null | undefined): boolean {

@@ -39,3 +39,23 @@ describe('/queue edit judges the same words as the dock’s Edit does', () => {
     expect(edit).toHaveBeenCalledOnce()
   })
 })
+
+describe('/queue clear', () => {
+  const rows = queueFrom([1, 2, 3].map(n => ({ admission_id: `a${n}`, input_id: `i${n}`, text: `message ${n}`, status: 'queued', sequence: n, controls: ['steer', 'replace'] })))!
+
+  it('goes on past a refused row and says why once (issue 1824)', async () => {
+    const tried: string[] = []
+    const cancel = vi.fn(async (row: (typeof rows)[number]) => {
+      tried.push(row.text)
+      if (row.text === 'message 1') throw new Error('refused')
+    })
+    const note = await applyQueuePlan({ kind: 'clear' }, { rows, cancel, edit: vi.fn(async () => {}) })
+    expect(tried).toEqual(['message 1', 'message 2', 'message 3'])
+    expect(note.split('\n')).toEqual(['Removed from the queue: 2', 'Hermes couldn’t be reached. Check the queue before you try again.'])
+  })
+
+  it('says only the count when every row went', async () => {
+    const note = await applyQueuePlan({ kind: 'clear' }, { rows, cancel: vi.fn(async () => {}), edit: vi.fn(async () => {}) })
+    expect(note).toBe('Removed from the queue: 3')
+  })
+})

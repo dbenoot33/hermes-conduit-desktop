@@ -56519,6 +56519,21 @@
     "zh-Hans": "Pulse 会在 {when} 提醒你",
     "zh-Hant": "Pulse 會在 {when} 提醒你"
   },
+  "Pulse already brought that up, so there's nothing to undo.": {
+    "de": "Pulse hat dich schon daran erinnert, es gibt nichts rückgängig zu machen.",
+    "es": "Pulse ya te lo recordó, así que no hay nada que deshacer.",
+    "fr": "Pulse vous l’a déjà rappelé, il n’y a rien à annuler.",
+    "id": "Pulse sudah mengingatkannya, jadi tidak ada yang perlu dibatalkan.",
+    "it": "Pulse te l’ha già ricordato, quindi non c’è niente da annullare.",
+    "ja": "Pulseはすでに知らせたため、取り消すものはありません。",
+    "ko": "Pulse가 이미 알려 드렸기 때문에 취소할 항목이 없습니다.",
+    "pl": "Pulse już o tym przypomniał, więc nie ma czego cofać.",
+    "pt-BR": "O Pulse já lembrou você disso, então não há nada para desfazer.",
+    "ru": "Pulse уже напомнил об этом, отменять нечего.",
+    "tr": "Pulse bunu zaten hatırlattı, geri alınacak bir şey yok.",
+    "zh-Hans": "Pulse 已经提醒过你了，没有可撤销的内容。",
+    "zh-Hant": "Pulse 已經提醒過你了，沒有可復原的內容。"
+  },
   "Turn on Pulse first.": {
     "de": "Schalte zuerst Pulse ein.",
     "es": "Activa Pulse primero.",

@@ -152,9 +152,9 @@ export interface HandsFiles {
    * Runs `press` with the page's file picker caught from when it calls `arm`, just before its click goes in (so a
    * picker the user opens while the bot waits on their say shows as ever): a picker opened within `waitMs` never
    * shows, and takes `files` in its place ('set'), or none when it takes one file and these are more ('one-only').
-   * 'none' when no picker opened.
+   * 'none' when no picker opened, or when `signal` stopped the action (a picker opened since is the user's).
    */
-  byPicker(press: (arm: () => Promise<void>) => Promise<HandsResult>, waitMs: number, files: string[]): Promise<{ result: HandsResult; picker: 'set' | 'one-only' | 'none' }>
+  byPicker(press: (arm: () => Promise<void>) => Promise<HandsResult>, waitMs: number, files: string[], signal?: AbortSignal): Promise<{ result: HandsResult; picker: 'set' | 'one-only' | 'none' }>
 }
 
 /** Why an action in flight stops. */
@@ -1427,6 +1427,8 @@ async function drive(page: HandsPage, action: HandsAction, signal: AbortSignal, 
 
   if (action.kind === 'click') {
     await beforeClick?.()
+    // The user may have acted while the picker was being readied: their stop holds the click too.
+    if (signal.aborted) return stopped(reasonOf(signal))
     await clickAt(page)
   } else if (action.kind === 'type') {
     const value = action.text ?? ''
@@ -1527,8 +1529,9 @@ async function driveUpload(page: HandsPage, action: HandsAction, signal: AbortSi
   const field = fielded.result as HandsResult & { field?: boolean; multiple?: boolean; disabled?: boolean; shown?: boolean }
   if (!field.field) {
     // A button or a drop area that opens the picker: clicked for real, and the picker it opens gets the files.
-    const { result, picker } = await page.files.byPicker(arm => drive(page, click, signal, guard, arm), PICKER_WAIT_MS, files)
+    const { result, picker } = await page.files.byPicker(arm => drive(page, click, signal, guard, arm), PICKER_WAIT_MS, files, signal)
     if (!result.success) return result
+    if (signal.aborted) return stopped(reasonOf(signal))
     if (picker === 'none') return { ...result, success: false, error: NO_PICKER }
     if (picker === 'one-only') return { ...result, success: false, error: ONE_FILE_ONLY }
     const after = await trip(page, finishScript(page.who, SETTLE_MS))

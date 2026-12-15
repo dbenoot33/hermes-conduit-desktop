@@ -14,6 +14,7 @@ import {
   initialInboxState,
   isMissingInboxRpc,
   isRunningInboxSession,
+  isStaleInboxList,
   rollbackOptimisticInboxRead,
   type InboxItem,
   type InboxState
@@ -81,11 +82,17 @@ export function useInbox(connected: boolean, host: string | null | undefined, pr
       params.profile = targetProfile
     }
 
+    const fetchedAtEpoch = stateRef.current.readEpoch
     try {
       const raw = await gateway.rpc('inbox.list', params)
       if (scopeRef.current !== targetScope) return
       const response = decodeInboxList(raw)
-      updateState(prev => applyInboxList(prev, response, targetScope))
+      // A write settled while the list was out: the answer is older than the rows, ask again.
+      if (isStaleInboxList(stateRef.current, fetchedAtEpoch)) {
+        rerunRef.current = true
+        return
+      }
+      updateState(prev => applyInboxList(prev, response, targetScope, fetchedAtEpoch))
     } catch (error) {
       if (scopeRef.current !== targetScope) return
       if (isMissingInboxRpc(error)) {
@@ -159,9 +166,9 @@ export function useInbox(connected: boolean, host: string | null | undefined, pr
     try {
       const raw = (await gateway.rpc('inbox.read', params)) as { unread?: unknown } | null
       const serverUnread = typeof raw?.unread === 'boolean' ? raw.unread : !read
-      updateState(prev => confirmOptimisticInboxRead(prev, sessionId, serverUnread, targetScope))
+      updateState(prev => confirmOptimisticInboxRead(prev, sessionId, serverUnread, targetScope, result.token))
     } catch {
-      updateState(prev => rollbackOptimisticInboxRead(prev, sessionId, read, targetScope))
+      updateState(prev => rollbackOptimisticInboxRead(prev, sessionId, targetScope, result.token))
     }
   }, [updateState])
 

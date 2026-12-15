@@ -106,16 +106,23 @@ export async function applyQueuePlan(plan: Exclude<QueuePlan, { kind: 'enqueue' 
     case 'clear': {
       if (!rows.length) return t('Nothing is queued.')
       if (readOnly) return changes()
+      // Every row it can, past a refusal (a row the turn already started, one
+      // the dock is removing), as the phone's /queue clear and the dock's
+      // Remove all do: the first refusal's words say why (issue 1824).
       let removed = 0
+      let refused: unknown
+      let anyRefused = false
       for (const row of rows) {
         try {
           await surface.cancel(row)
           removed += 1
         } catch (e) {
-          return `${t('Removed from the queue: {count}', { count: String(removed) })}\n${queueRefusal(e)}`
+          if (!anyRefused) refused = e
+          anyRefused = true
         }
       }
-      return t('Removed from the queue: {count}', { count: String(removed) })
+      const summary = t('Removed from the queue: {count}', { count: String(removed) })
+      return anyRefused ? `${summary}\n${queueRefusal(refused)}` : summary
     }
     case 'remove': {
       const row = rows[plan.index - 1]
