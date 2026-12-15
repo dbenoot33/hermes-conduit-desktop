@@ -316,6 +316,7 @@ import { ReopenChatWindowsSetting } from './components/ReopenChatWindowsSetting'
 import { PcControlSetting } from './components/PcControlSetting'
 import { ThisComputerSetting } from './components/ThisComputerSetting'
 import { StudioSetting } from './components/StudioSetting'
+import { WorkbenchSetting } from './components/WorkbenchSetting'
 import { SharedBrowserSetting } from './components/SharedBrowserSetting'
 import { usePcControl, usePcControlState } from './state/pcControl'
 import { HideDockSetting } from './components/HideDockSetting'
@@ -334,7 +335,7 @@ import { acceleratorComboName, commandFor } from './plugins/commands'
 import { refreshKeptTheme } from './plugins/themes'
 import { $pluginSettingsRequest, openPluginSettings, pluginSettingsPages, pluginSettingsTarget, takePluginSettingsRequest } from './plugins/settingsPages'
 import { PluginSettingsPage } from './components/PluginSettingsPage'
-import { fallbackAfterUnpin, launchInstead, pinnedSections, readRailLayout, resolveInitialSection, setSectionPinned, writeRailLayout, type RailLayout, type RailSection } from './state/railSections'
+import { fallbackAfterUnpin, launchInstead, pinnedSections, readRailLayout, resolveInitialSection, setSectionPinned, visibleRailSections, writeRailLayout, type RailLayout, type RailSection } from './state/railSections'
 import { CallTranscriptSheet } from './components/CallTranscriptSheet'
 import { loadChatCalls, type CallTranscript, type ChatCall } from './state/voiceCalls'
 import { LANGUAGES, LANGUAGE_NAMES, t } from '@shared/i18n'
@@ -808,6 +809,12 @@ function Shell({
   useEffect(() => {
     void window.conduit.studioOn?.().then(setStudioOn, () => undefined)
   }, [])
+  // The coding Workbench, with the rail's Code (Eric 2026-12-15: like Studio, something people can turn off); starts on,
+  // as the setting does.
+  const [workbenchOn, setWorkbenchOn] = useState(true)
+  useEffect(() => {
+    void window.conduit.workbenchOn?.().then(setWorkbenchOn, () => undefined)
+  }, [])
   // The Context panel's All usage: Settings opens on Usage.
   const [usageRequest, setUsageRequest] = useState<number | null>(null)
   // `/restart` in a chat of this window: Settings opens on Connection, where Restart Gateway asks first and then shows how
@@ -938,7 +945,7 @@ function Shell({
         hideList(false)
       }
     } else if (action === 'toggle-workbench') {
-      if (section === 'chats' && (chatFolder || benchShown) && !dockedRef.current) showBench(!benchShown)
+      if (workbenchOn && section === 'chats' && (chatFolder || benchShown) && !dockedRef.current) showBench(!benchShown)
     } else if (action === 'search') {
       // On Settings, Search finds a setting: Settings' own field, from any of its pages.
       if (section === 'settings') {
@@ -1113,8 +1120,8 @@ function Shell({
   const feeds = useFeeds(connected, pageStores, feedsServed.own, feedsServed.far)
   const inboxOffered = inbox.available || feeds.offered
   const visiblePinnedRail = useMemo(
-    () => pinnedRail.filter(s => (s === 'inbox' ? inboxOffered : s === 'pages' ? pagesAvailable : s === 'studio' ? studioOn : true)),
-    [pinnedRail, inboxOffered, pagesAvailable, studioOn]
+    () => visibleRailSections(pinnedRail, { inbox: inboxOffered, pages: pagesAvailable, studio: studioOn, workbench: workbenchOn }),
+    [pinnedRail, inboxOffered, pagesAvailable, studioOn, workbenchOn]
   )
   pinnedRailRef.current = visiblePinnedRail
   useEffect(() => {
@@ -1155,9 +1162,13 @@ function Shell({
   // meanwhile, its contents faded, rather than closing and bringing the chat list back for a moment (Eric, 2026-11-26).
   const lastBenchRoot = useRef<string | null>(null)
   const { root: benchRoot, waiting: benchWaiting } = benchPlace(chatFolder, loading, lastBenchRoot.current)
-  const benchShown = section === 'chats' && !!benchRoot && benchOpen && !dockedChat
+  const benchShown = workbenchOn && section === 'chats' && !!benchRoot && benchOpen && !dockedChat
   // Code shares the drawer, but never the faded placeholder from a previous chat or a docked host.
-  const codeRoot = section === 'code' && !dockedChat && !loading ? chat.cwd : null
+  const codeRoot = workbenchOn && section === 'code' && !dockedChat && !loading ? chat.cwd : null
+  // Turned off with Code open (or reopened on it), the window goes to Chats rather than an empty Code.
+  useEffect(() => {
+    if (!workbenchOn && section === 'code') setSection('chats')
+  }, [workbenchOn, section])
   const workspaceRoot = codeRoot || (benchShown ? benchRoot : null)
   // Held through the open, even off the Chats screen, so coming back mid-open still finds the bench's place (benchHold).
   lastBenchRoot.current = benchHold(benchRoot, benchShown, loading, lastBenchRoot.current)
@@ -4228,7 +4239,7 @@ function Shell({
                     : undefined
                 }
                 bench={
-                  (chatFolder || benchShown) && section === 'chats'
+                  workbenchOn && (chatFolder || benchShown) && section === 'chats'
                     ? {
                         label: benchShown ? t('Hide Workbench') : t('Show Workbench'),
                         title: `${benchShown ? t('Hide Workbench') : t('Show Workbench')} (${navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl+'}B)`,
@@ -4858,6 +4869,8 @@ function Shell({
             onAppearanceRequestTaken={() => setAppearanceRequest(null)}
             studioOn={studioOn}
             onStudioOn={setStudioOn}
+            workbenchOn={workbenchOn}
+            onWorkbenchOn={setWorkbenchOn}
             studioRequest={studioRequest}
             onStudioRequestTaken={() => setStudioRequest(null)}
             usageRequest={usageRequest}
@@ -5043,6 +5056,8 @@ function Settings({
   onAppearanceRequestTaken,
   studioOn,
   onStudioOn,
+  workbenchOn,
+  onWorkbenchOn,
   studioRequest,
   onStudioRequestTaken,
   usageRequest,
@@ -5088,6 +5103,8 @@ function Settings({
   onAppearanceRequestTaken: () => void
   studioOn: boolean
   onStudioOn: (on: boolean) => void
+  workbenchOn: boolean
+  onWorkbenchOn: (on: boolean) => void
   studioRequest: number | null
   onStudioRequestTaken: () => void
   /** The Context panel's All usage asked for Usage (hermes-conduit issue 3847). */
@@ -5782,6 +5799,7 @@ function Settings({
           <PcControlSetting state={pcControlState} bots={bots} host={status.url ?? ''} />
           <ThisComputerSetting bots={bots} host={status.url ?? ''} />
           <StudioSetting on={studioOn} onChange={onStudioOn} />
+          <WorkbenchSetting on={workbenchOn} onChange={onWorkbenchOn} />
           <SharedBrowserSetting bots={bots} host={status.url ?? ''} />
         </SettingsSubpage>
       </>)

@@ -70873,5 +70873,50 @@
     "tr": "Hermes sunucundaki Studio'da bu film önceki bir gönderimden zaten var. Önce buraya getir, sonra yeniden gönder.",
     "zh-Hans": "你的 Hermes 主机上的 Studio 已经有这部影片（来自之前的一次发送）。请先把它移到这里，再重新发送。",
     "zh-Hant": "你的 Hermes 主機上的 Studio 已經有這部影片（來自先前的一次傳送）。請先把它移到這裡，再重新傳送。"
+  },
+  "Code in a terminal beside your chats": {
+    "de": "Programmieren in einem Terminal neben deinen Chats",
+    "es": "Programa en un terminal junto a tus chats",
+    "fr": "Codez dans un terminal à côté de vos discussions",
+    "id": "Menulis kode di terminal di samping obrolan Anda",
+    "it": "Programma in un terminale accanto alle tue chat",
+    "ja": "チャットの横のターミナルでコードを書く",
+    "ko": "채팅 옆 터미널에서 코딩하기",
+    "pl": "Programuj w terminalu obok czatów",
+    "pt-BR": "Programe em um terminal ao lado das suas conversas",
+    "ru": "Код в терминале рядом с чатами",
+    "tr": "Sohbetlerinizin yanındaki bir terminalde kod yazın",
+    "zh-Hans": "在聊天旁边的终端里写代码",
+    "zh-Hant": "在聊天旁邊的終端機裡寫程式"
+  },
+  "Use the Workbench": {
+    "de": "Workbench verwenden",
+    "es": "Usar el Workbench",
+    "fr": "Utiliser le Workbench",
+    "id": "Gunakan Workbench",
+    "it": "Usa il Workbench",
+    "ja": "Workbench を使う",
+    "ko": "Workbench 사용",
+    "pl": "Używaj Workbench",
+    "pt-BR": "Usar o Workbench",
+    "ru": "Использовать Workbench",
+    "tr": "Workbench’i kullan",
+    "zh-Hans": "使用 Workbench",
+    "zh-Hant": "使用 Workbench"
+  },
+  "A chat with a folder gets a Workbench with a shell in that folder, and the rail gets Code. Off, both are gone from this computer.": {
+    "de": "Ein Chat mit einem Ordner bekommt eine Workbench mit einer Shell in diesem Ordner, und die Leiste bekommt Code. Aus sind beide auf diesem Computer weg.",
+    "es": "Un chat con una carpeta tiene un Workbench con un shell en esa carpeta, y la barra lateral muestra Código. Desactivado, ambos desaparecen de este ordenador.",
+    "fr": "Une discussion avec un dossier a un Workbench avec un shell dans ce dossier, et la barre latérale affiche Code. Désactivé, les deux disparaissent de cet ordinateur.",
+    "id": "Obrolan dengan folder mendapat Workbench dengan shell di folder itu, dan bilah samping mendapat Kode. Jika mati, keduanya hilang dari komputer ini.",
+    "it": "Una chat con una cartella ha un Workbench con una shell in quella cartella, e la barra laterale mostra Codice. Disattivato, spariscono entrambi da questo computer.",
+    "ja": "フォルダのあるチャットには、そのフォルダのシェルが入った Workbench が付き、レールに「コード」が加わります。オフにすると、このコンピュータから両方なくなります。",
+    "ko": "폴더가 있는 채팅에는 그 폴더의 셸이 담긴 Workbench가 생기고, 레일에 코드가 생깁니다. 끄면 이 컴퓨터에서 둘 다 사라집니다.",
+    "pl": "Czat z folderem dostaje Workbench z powłoką w tym folderze, a pasek boczny dostaje Kod. Po wyłączeniu oba znikają z tego komputera.",
+    "pt-BR": "Uma conversa com uma pasta ganha um Workbench com um shell nessa pasta, e a barra lateral ganha Código. Desligado, os dois somem deste computador.",
+    "ru": "У чата с папкой появляется Workbench с оболочкой в этой папке, а на панели — Код. Если выключить, оба пропадут с этого компьютера.",
+    "tr": "Klasörü olan bir sohbete o klasörde bir kabuk içeren Workbench, kenar çubuğuna da Kod gelir. Kapalıyken ikisi de bu bilgisayardan kalkar.",
+    "zh-Hans": "带文件夹的聊天会有一个 Workbench，里面是该文件夹的 shell，侧栏也会出现“代码”。关闭后，这台电脑上两者都不再出现。",
+    "zh-Hant": "有資料夾的聊天會有一個 Workbench，裡面是該資料夾的 shell，側欄也會出現「程式碼」。關閉後，這台電腦上兩者都不再出現。"
   }
 }

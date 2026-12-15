@@ -16,6 +16,7 @@ import {
   serializeRailLayout,
   setSectionPinned,
   shownRailSections,
+  visibleRailSections,
   writeRailLayout
 } from '../src/renderer/src/state/railSections'
 
@@ -145,5 +146,16 @@ describe('railSections layout model', () => {
     writeRailLayout(resetRailLayout(), store)
     expect(store.map.has(RAIL_STORAGE_KEY)).toBe(false)
     expect(isDefaultRailLayout(readRailLayout(store))).toBe(true)
+  })
+})
+
+describe('the rail with a section turned off (Eric 2026-12-15)', () => {
+  const pinned = ['bots', 'chats', 'inbox', 'pages', 'studio', 'code'] as const
+  const on = { inbox: true, pages: true, studio: true, workbench: true }
+  it('draws Code only while the Workbench is on, as Studio while Studio is', () => {
+    expect(visibleRailSections(pinned, on)).toEqual([...pinned])
+    expect(visibleRailSections(pinned, { ...on, workbench: false })).toEqual(['bots', 'chats', 'inbox', 'pages', 'studio'])
+    expect(visibleRailSections(pinned, { ...on, studio: false, workbench: false })).toEqual(['bots', 'chats', 'inbox', 'pages'])
+    expect(visibleRailSections(pinned, { inbox: false, pages: false, studio: true, workbench: true })).toEqual(['bots', 'chats', 'studio', 'code'])
   })
 })

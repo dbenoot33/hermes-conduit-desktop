@@ -30,6 +30,7 @@ interface StoredSettings {
   linksOpenIn?: unknown
   reopenChats?: unknown
   studio?: unknown
+  workbench?: unknown
 }
 
 function read(): StoredSettings {
@@ -125,6 +126,18 @@ export function chooseAskHost(on: boolean): boolean {
 
 /** Conduit Studio (Eric 2026-12-10): a mode, on unless turned off; off, none of its services start. */
 export const studioOn = (): boolean => read().studio !== false
+
+/** The coding Workbench and the rail's Code (Eric 2026-12-15): on unless turned off, like Studio. */
+export const workbenchOn = (): boolean => read().workbench !== false
+
+export function chooseWorkbench(on: boolean): boolean {
+  try {
+    writeFileAtomic(path(), JSON.stringify({ ...read(), workbench: on }, null, 2))
+    return true
+  } catch {
+    return false
+  }
+}
 
 export function chooseStudio(on: boolean): boolean {
   try {

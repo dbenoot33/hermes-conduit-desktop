@@ -286,6 +286,9 @@ export interface ConduitApi {
   /** Conduit Studio's opt-in (Settings › Browser & this computer): off, its window, server and FFmpeg search don't start. */
   studioOn(): Promise<boolean>
   setStudioOn(on: boolean): Promise<boolean>
+  /** The coding Workbench's opt-in (Settings › Browser & this computer): off, the Workbench and the rail's Code are gone. */
+  workbenchOn(): Promise<boolean>
+  setWorkbenchOn(on: boolean): Promise<boolean>
   /** The Mac's Hide from the Dock while every window is closed (main/dockPresence.ts); null off the Mac. */
   hideDock(): Promise<boolean | null>
   setHideDock(on: boolean): Promise<boolean | null>
@@ -933,6 +936,8 @@ export const IPC = {
   setAskHost: 'conduit:set-ask-host',
   studioOn: 'conduit:studio-on',
   setStudioOn: 'conduit:set-studio-on',
+  workbenchOn: 'conduit:workbench-on',
+  setWorkbenchOn: 'conduit:set-workbench-on',
   linksOpenIn: 'conduit:links-open-in',
   setLinksOpenIn: 'conduit:set-links-open-in',
   hideDock: 'conduit:hide-dock',

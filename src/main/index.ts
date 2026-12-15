@@ -104,6 +104,8 @@ import {
   chooseAskHost,
   chooseStudio,
   studioOn,
+  chooseWorkbench,
+  workbenchOn,
   chooseHideDock,
   chooseLinksOpenIn,
   chooseReopenChatWindows,
@@ -1154,6 +1156,8 @@ function registerIpc(): void {
     sendCommand('studio-settings')
   })
   ipcMain.handle(IPC.studioOn, () => studioOn())
+  ipcMain.handle(IPC.workbenchOn, () => workbenchOn())
+  ipcMain.handle(IPC.setWorkbenchOn, (_event, on: unknown) => (typeof on === 'boolean' && chooseWorkbench(on) ? on : workbenchOn()))
   ipcMain.handle(IPC.setStudioOn, async (_event, on: unknown) => {
     if (typeof on !== 'boolean' || !chooseStudio(on)) return studioOn()
     if (on) await startStudio().catch(e => console.error('Conduit Studio did not start:', e))

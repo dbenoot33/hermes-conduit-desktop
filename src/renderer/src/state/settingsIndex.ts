@@ -176,6 +176,13 @@ function drawnSettings(): IndexedSetting[] {
       section: t('Conduit Studio'),
       terms: [t('Use Conduit Studio'), t('Turn off'), t('Studio'), t('Video')]
     },
+    {
+      id: 'browser.workbench',
+      label: t('Code in a terminal beside your chats'),
+      page: 'browser',
+      section: t('Workbench'),
+      terms: [t('Use the Workbench'), t('Turn off'), t('Code'), t('Terminal')]
+    },
     { id: 'browser.pcName', label: t('This computer’s name'), page: 'browser', section: t('Control from Hermes') },
     { id: 'browser.pcBots', label: t('Bots allowed'), page: 'browser', section: t('Control from Hermes') },
     { id: 'browser.thisComputerBots', label: t('Bots allowed'), page: 'browser', section: t('Run on this computer') },

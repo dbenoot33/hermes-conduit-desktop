@@ -170,3 +170,15 @@ export function writeRailLayout(layout: RailLayout, storage: RailStorage = local
     // Kept for this window only.
   }
 }
+
+/**
+ * The pinned sections the rail draws: Inbox while it has something, Live
+ * Pages where they're served, Studio and Code while they're turned on (Code
+ * with the coding Workbench, Eric 2026-12-15).
+ */
+export function visibleRailSections(
+  pinned: readonly RailSection[],
+  on: { inbox: boolean; pages: boolean; studio: boolean; workbench: boolean }
+): RailSection[] {
+  return pinned.filter(s => (s === 'inbox' ? on.inbox : s === 'pages' ? on.pages : s === 'studio' ? on.studio : s === 'code' ? on.workbench : true))
+}
