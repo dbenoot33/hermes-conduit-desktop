@@ -17,7 +17,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { platform } from 'node:os'
 import { HermesRelay, reachWith, type HermesLink } from '../main/studio/hermes'
 import { FILMS_CAPABILITY, FilmMirror, type MirrorFilm } from '../main/studio/mirror'
-import { ON_A_COMPUTER, Production, type SceneRenderer } from '../main/studio/production'
+import { DATA_DIR, ON_A_COMPUTER, Production, type SceneRenderer } from '../main/studio/production'
 import type { Tools } from '../main/studio/media'
 import { FilmChats } from '../main/studio/filmChat'
 import { Films } from '../main/studio/films'
@@ -149,7 +149,15 @@ export class HostEngine {
   moves(): void {
     const engineDir = join(this.deps.root, 'engine')
     const movesDir = join(engineDir, 'moves')
-    const here = (film: string) => this.films.open.has(film) || this.films.list().some(e => e.id === film)
+    // a film whose folder was removed outside Studio isn't here, open or only listed: a send of it opens as new
+    // rather than fail for good
+    const here = (film: string) => {
+      // every open film whose folder went closes now, before the arrival takes a folder (which may be the very one
+      // that went, this film's or another's), so the film sent is the one served and nothing of the old one is
+      // written over it
+      for (const p of [...this.films.open.values()]) if (!existsSync(join(p.folder, DATA_DIR))) this.films.forget(p.id)
+      return this.films.open.has(film) || this.films.known(film) !== undefined
+    }
     for (const a of takeArrivals(movesDir, join(this.deps.root, 'films'), HOST_KEY, here)) {
       try {
         const p = this.films.openFolder(a.folder)

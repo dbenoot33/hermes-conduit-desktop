@@ -4,7 +4,7 @@
  * ends share: which of the folder's files go, and the film's record made to fit its new place (its paths, and the
  * Hermes its bots are reached on), so it opens there as it was.
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
@@ -71,9 +71,10 @@ const isWindowsPath = (p: string) => /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('
 
 /**
  * A film's record (state.json's text) fit for its new place: every path in the folder it left (`from`) names the
- * same file in `to`, with `to`'s separators; its Hermes bots are reached on `hermes` there.
+ * same file in `to`, with `to`'s separators; its Hermes bots are reached on `hermes` there. Takes the text or what it
+ * parses to (left as it is).
  */
-export function movedState(text: string, from: string, to: string, hermes?: string): string {
+export function movedState(text: string | unknown, from: string, to: string, hermes?: string): string {
   const fold = isWindowsPath(from)
   const fromN = from.replace(/\\/g, '/').replace(/\/+$/, '')
   const toSep = isWindowsPath(to) ? '\\' : '/'
@@ -92,23 +93,23 @@ export function movedState(text: string, from: string, to: string, hermes?: stri
     if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, k)]))
     return v
   }
-  const s = walk(JSON.parse(text), '') as { agents?: Record<string, { kind?: string; host?: string }> }
+  const s = walk(typeof text === 'string' ? JSON.parse(text) : text, '') as { agents?: Record<string, { kind?: string; host?: string }> }
   if (hermes) for (const a of Object.values(s.agents ?? {})) if (a && a.kind === 'hermes') a.host = hermes
   return JSON.stringify(s, null, 1)
 }
 
 /**
- * A moved film's records fit for its new place: state.json always (one that can't be read stops the move), and the
- * plan in cut.json when it names a path in the old folder (written only then, so its version stays the same otherwise).
+ * `file` written whole or left as it was. No part file stays after a failure, and one a crash leaves is named as every
+ * part file is (`.conduit-part`), so a film's files never list it.
  */
-/** `file` written whole or left as it was, and no part file stays (for a later move to carry, in a film). */
 export function writeWhole(file: string, text: string): void {
+  const part = `${file}.${randomBytes(3).toString('hex')}.conduit-part`
   try {
-    writeFileSync(`${file}.part`, text)
-    renameSync(`${file}.part`, file)
+    writeFileSync(part, text)
+    renameSync(part, file)
   } catch (e) {
     try {
-      rmSync(`${file}.part`, { force: true })
+      rmSync(part, { force: true })
     } catch {
       // not a file of ours
     }
@@ -116,17 +117,39 @@ export function writeWhole(file: string, text: string): void {
   }
 }
 
+/**
+ * A moved film's records fit for its new place: state.json always (one that can't be read stops the move), and the
+ * plan in cut.json when it names a path in the old folder (written only then, so its version stays the same otherwise).
+ */
 export function moveRecords(data: string, from: string, to: string, hermes?: string): void {
   const state = join(data, 'state.json')
-  if (existsSync(state)) writeWhole(state, movedState(readFileSync(state, 'utf8'), from, to, hermes))
+  if (existsSync(state)) {
+    let record: string
+    try {
+      record = readFileSync(state, 'utf8')
+    } catch (e) {
+      // the words alone, so the computer that sent the film shows them in its own language
+      console.warn('Conduit Studio: a moved film’s record couldn’t be read:', (e as Error).message)
+      throw new Error(t('Studio couldn’t read the film’s record. Try again in a moment.'))
+    }
+    writeWhole(state, movedState(record, from, to, hermes))
+  }
   const cut = join(data, 'cut.json')
   if (!existsSync(cut)) return
   // a plan the disk won't give fails the move, as the record does: adopted, it would point into the folder it left
-  const text = readFileSync(cut, 'utf8')
+  let text: string
+  try {
+    text = readFileSync(cut, 'utf8')
+  } catch (e) {
+    // the words alone, so the computer that sent the film shows them in its own language
+    console.warn('Conduit Studio: a moved film’s plan couldn’t be read:', (e as Error).message)
+    throw new Error(t('Studio couldn’t read the film’s plan. Try again in a moment.'))
+  }
   let moved: string | null = null
   try {
-    const fitted = movedState(text, from, to)
-    if (fitted !== JSON.stringify(JSON.parse(text), null, 1)) moved = fitted
+    const plan: unknown = JSON.parse(text)
+    const fitted = movedState(plan, from, to)
+    if (fitted !== JSON.stringify(plan, null, 1)) moved = fitted
   } catch {
     // one that can't be parsed is the film's to fix, as before the move
   }

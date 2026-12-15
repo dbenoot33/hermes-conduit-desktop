@@ -289,10 +289,35 @@ describe('native OAuth grant requests', () => {
     expect((caught as Error).message).not.toContain(grant.refresh_token)
   })
 
+  it('sends a refresh whose answer was lost once more, with the same handle (hermes-conduit#4597)', async () => {
+    const rotated = { ...grant, access_token: 'next-access', refresh_token: 'next-refresh' }
+    const bodies: unknown[] = []
+    const fetchImpl: typeof fetch = async (_input, init = {}) => {
+      bodies.push(JSON.parse(String(init.body)))
+      if (bodies.length === 1) throw new Error('socket hang up')
+      return Response.json(rotated)
+    }
+    await expect(refreshOidc('https://dashboard.example', grant, fetchImpl, 0)).resolves.toEqual(rotated)
+    expect(bodies).toEqual([
+      { refresh_token: 'refresh-token', provider: 'self-hosted' },
+      { refresh_token: 'refresh-token', provider: 'self-hosted' }
+    ])
+  })
+
+  it('never sends a refused refresh again', async () => {
+    let calls = 0
+    const failure = refreshOidc('https://dashboard.example', grant, async () => {
+      calls += 1
+      return new Response('{}', { status: 400 })
+    }, 0)
+    await expect(failure).rejects.toMatchObject({ status: 400 })
+    expect(calls).toBe(1)
+  })
+
   it('does not expose transport error contents', async () => {
     const failure = refreshOidc('https://dashboard.example', grant, async () => {
       throw new Error(`unsafe transport detail: ${grant.refresh_token}`)
-    })
+    }, 0)
     await expect(failure).rejects.toMatchObject({ name: 'OidcError', status: undefined, isRejected: false })
     await expect(failure).rejects.not.toThrow(grant.refresh_token)
   })

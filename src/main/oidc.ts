@@ -16,6 +16,9 @@ export interface OidcGrant {
 
 /** HTTP status is retained so a rejected refresh is distinct from an outage. */
 export class OidcError extends Error {
+  /** True when the request failed on its way (no answer read), so Hermes may or may not have acted on it. */
+  lost = false
+
   constructor(message: string, readonly status?: number) {
     super(message)
     this.name = 'OidcError'
@@ -188,7 +191,9 @@ async function postNative(
   } catch (error) {
     if (error instanceof OidcError) throw error
     // Transport errors can contain request URLs or bodies. Never expose those to callers.
-    throw new OidcError(t('Could not complete the dashboard authentication request.'))
+    const lost = new OidcError(t('Could not complete the dashboard authentication request.'))
+    lost.lost = true
+    throw lost
   } finally {
     clearTimeout(timer)
     controller.abort()
@@ -364,7 +369,26 @@ export async function oidcLogin(
   return (await postNative(baseUrl, '/auth/native/token', { code, code_verifier: verifier }, fetchImpl, REQUEST_TIMEOUT_MS, true))!
 }
 
-export async function refreshOidc(baseUrl: string, grant: OidcGrant, fetchImpl: typeof fetch): Promise<OidcGrant> {
+/**
+ * Renews the grant. A refresh whose answer was lost on the way (the connection
+ * dropped before an answer was read) goes once more after
+ * `retryDelayMs`: Hermes may have rotated the grant already, and an identity
+ * provider takes the spent refresh token again for a short grace (Pocket ID:
+ * 60 s), answering with a fresh pair. Waiting for the next refresh found it
+ * refused and signed the dashboard out (hermes-conduit#4597). An answer
+ * Hermes gave, a refusal included, is never sent again.
+ */
+export async function refreshOidc(baseUrl: string, grant: OidcGrant, fetchImpl: typeof fetch, retryDelayMs = 1000): Promise<OidcGrant> {
+  try {
+    return await refreshOidcOnce(baseUrl, grant, fetchImpl)
+  } catch (error) {
+    if (!(error instanceof OidcError) || !error.lost || !grant.refresh_token) throw error
+    await new Promise(resolve => setTimeout(resolve, retryDelayMs))
+    return refreshOidcOnce(baseUrl, grant, fetchImpl)
+  }
+}
+
+async function refreshOidcOnce(baseUrl: string, grant: OidcGrant, fetchImpl: typeof fetch): Promise<OidcGrant> {
   if (!grant.refresh_token) {
     // Access-token-only session (the dashboard issued no refresh token — an IdP like
     // Authentik 2024.2+ withholds one without offline_access): the dashboard's refresh

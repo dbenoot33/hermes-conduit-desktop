@@ -11,7 +11,7 @@
  * chat's bot. Kept free of Electron so the rules are tested on their own.
  */
 
-import { botAddress, siteOf } from '../shared/sharedBrowser'
+import { botAddress } from '../shared/sharedBrowser'
 
 /** The most page text one read returns, as Hermes' own app caps it. */
 export const PREVIEW_READ_MAX_CHARS = 24_000
@@ -131,21 +131,31 @@ const bareAddress = (url: string): string => url.replace(/#.*$/, '').replace(/\/
 /** An address without its scheme and a leading www, as a bot may name it. */
 const plainAddress = (url: string): string => bareAddress(url).replace(/^https?:\/\/(?:www\.)?/i, '')
 
+/** A page's site, as a tab is reused for it: its host without a leading www, with a port that isn't the scheme's own. */
+function siteKey(url: string): string {
+  try {
+    return new URL(url).host.toLowerCase().replace(/^www\./, '')
+  } catch {
+    return ''
+  }
+}
+
 /**
  * The tab a bot's open of `url` shows in: the tab already on that page, else a tab on the same site, so the bot
  * goes from page to page of a site in one tab as a person does, else none and the page gets a tab of its own.
- * Of a site's tabs, the one on screen first, then the newest the bot opened, then the newest. Eric (2026-12-14):
- * "why is it that the agent keep opening new tabs instead of you know, staying on one tab especially if it's
- * the same site. unless there's a real reason to open another one". `same` says the tab is already on the page.
+ * Of a site's tabs, the one on screen first, then the bot's rightmost in the strip, then the rightmost. A tab the
+ * user is marking keeps its page (another page would take their marks with it). Eric (2026-12-14): "why is it
+ * that the agent keep opening new tabs instead of you know, staying on one tab especially if it's the same
+ * site. unless there's a real reason to open another one". `same` says the tab is already on the page.
  */
-export function tabForBotOpen(tabs: readonly { id: string; url: string; byBot: boolean }[], active: string | null, url: string): { id: string; same: boolean } | null {
+export function tabForBotOpen(tabs: readonly { id: string; url: string; byBot: boolean; marking?: boolean; marks?: readonly unknown[] }[], active: string | null, url: string): { id: string; same: boolean } | null {
   const had = tabs.find(tab => sameAddress(tab.url, url))
   if (had) return { id: had.id, same: true }
-  const site = siteOf(url)
+  const site = siteKey(url)
   if (!site) return null
-  const onSite = tabs.filter(tab => siteOf(tab.url) === site)
-  const newest = <T>(list: readonly T[]): T | undefined => list[list.length - 1]
-  const pick = onSite.find(tab => tab.id === active) ?? newest(onSite.filter(tab => tab.byBot)) ?? newest(onSite)
+  const onSite = tabs.filter(tab => siteKey(tab.url) === site && !tab.marking && !tab.marks?.length)
+  const last = <T>(list: readonly T[]): T | undefined => list[list.length - 1]
+  const pick = onSite.find(tab => tab.id === active) ?? last(onSite.filter(tab => tab.byBot)) ?? last(onSite)
   return pick ? { id: pick.id, same: false } : null
 }
 

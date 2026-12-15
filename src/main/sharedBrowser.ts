@@ -625,7 +625,9 @@ export class SharedBrowser {
     const had = found ? this.tab(space, found.id) : null
     if (found && had) {
       this.activate(key, had.id)
-      // Another page of the site loads in its tab; one whose page didn't open is tried again: the bot asked for the page, not for what's left of it.
+      // Another page of the site loads in its tab, which is the bot's from then on (its close takes it, as it takes
+      // the tabs the bot opened); one whose page didn't open is tried again: the bot asked for the page, not for what's left of it.
+      if (!found.same) had.byBot = true
       if (!found.same || had.error) this.load(space, had, url)
       return { tabId: had.id, url: had.url }
     }

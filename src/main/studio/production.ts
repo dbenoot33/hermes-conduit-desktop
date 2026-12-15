@@ -1540,7 +1540,8 @@ export class Production extends EventEmitter {
     if (this.factsTimer) clearTimeout(this.factsTimer)
     if (this.pushTimer) {
       clearTimeout(this.pushTimer)
-      this.save()
+      // a folder removed outside Studio has no record left to keep
+      if (existsSync(this.data)) this.save()
     }
   }
 

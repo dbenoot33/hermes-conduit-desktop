@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MAX_UPLOAD_BYTES, copyDown, uploadPaths } from '../src/main/sharedBrowserFiles'
 import { hostFilePath } from '../src/main/hostFiles'
+import { GUARD_PAGE_CHANGED } from '../src/main/sharedBrowserGuard'
 import { NO_FILES, NO_PICKER, ONE_FILE_ONLY, actOnPage, actionFrom, type HandsFiles, type HandsInput, type HandsPage } from '../src/main/sharedBrowserHands'
 
 // The bot's files into a page (drive_preview action upload, Eric 2026-12-14: the bot "can't upload a copy of
@@ -57,6 +58,13 @@ describe('the files copied down from the host', () => {
     await expect(copyDown(['/big.iso'], big, root, new AbortController().signal)).rejects.toThrow(/more than the 200 MB/)
     expect(body.cancel).toHaveBeenCalled()
   })
+
+  it('holds a host that sends no length to the same most, as the file comes, and keeps nothing of it', async () => {
+    const unsized = async () => new Response(new Uint8Array(1.5 * 1024 * 1024))
+    await expect(copyDown(['/big.iso'], unsized, root, new AbortController().signal, 1024 * 1024)).rejects.toThrow(/“\/big\.iso” is over 1 MB, more than the 1 MB/)
+    expect(await readdir(root)).toEqual([])
+    expect(await copyDown(['/ok.txt'], async () => new Response('fine'), root, new AbortController().signal, 1024 * 1024)).toHaveLength(1)
+  })
 })
 
 // --- The hands, with the real scripts in a page --------------------------------------
@@ -86,7 +94,7 @@ function pageWith(html: string, files: Partial<HandsFiles> = {}): HandsPage & { 
     who: 'Hermes',
     files: {
       toField: vi.fn(async () => undefined),
-      byPicker: vi.fn(async (press: () => Promise<import('../src/main/sharedBrowserHands').HandsResult>) => ({ result: await press(), picker: 'set' as const })),
+      byPicker: vi.fn(async (press: (arm: () => Promise<void>) => Promise<import('../src/main/sharedBrowserHands').HandsResult>) => ({ result: await press(async () => undefined), picker: 'set' as const })),
       ...files
     }
   }
@@ -135,9 +143,9 @@ describe('the bot’s upload', () => {
   })
 
   it('says so when its click opened no picker, or one that takes a single file', async () => {
-    const none = pageWith('<button id="up">Upload</button>', { byPicker: async press => ({ result: await press(), picker: 'none' }) })
+    const none = pageWith('<button id="up">Upload</button>', { byPicker: async press => ({ result: await press(async () => undefined), picker: 'none' }) })
     expect(await actOnPage(none, { kind: 'upload', selector: '#up', files: ['/a'] }, live())).toMatchObject({ success: false, error: NO_PICKER })
-    const single = pageWith('<button id="up">Upload</button>', { byPicker: async press => ({ result: await press(), picker: 'one-only' }) })
+    const single = pageWith('<button id="up">Upload</button>', { byPicker: async press => ({ result: await press(async () => undefined), picker: 'one-only' }) })
     expect(await actOnPage(single, { kind: 'upload', selector: '#up', files: ['/a', '/b'] }, live())).toMatchObject({ success: false, error: ONE_FILE_ONLY })
   })
 
@@ -146,6 +154,35 @@ describe('the bot’s upload', () => {
     const guard = vi.fn(async () => ({ refuse: { success: false, error: 'held' } }))
     expect(await actOnPage(page, { kind: 'upload', selector: '#cv', files: ['/a'] }, live(), guard)).toEqual({ success: false, error: 'held' })
     expect(guard).toHaveBeenCalled()
+    expect(page.files!.toField).not.toHaveBeenCalled()
+  })
+
+  it('catches the picker only once the guard has its say, just before the click goes in', async () => {
+    const order: string[] = []
+    const page = pageWith('<button id="up" data-opens>Upload photo</button>', {
+      byPicker: async press => ({
+        result: await press(async () => {
+          order.push(`armed after ${page.sent.filter(event => event.type === 'mouseDown').length} clicks`)
+        }),
+        picker: 'set'
+      })
+    })
+    const guard = vi.fn(async () => {
+      order.push('asked')
+      return { waited: false }
+    })
+    expect(await actOnPage(page, { kind: 'upload', selector: '#up', files: ['/a'] }, live(), guard)).toMatchObject({ success: true })
+    expect(order).toEqual(['asked', 'armed after 0 clicks'])
+    expect(page.sent.map(event => event.type)).toContain('mouseDown')
+  })
+
+  it('puts nothing in a field the page swapped for another while the user was asked', async () => {
+    const page = pageWith('<input id="cv" type="file">')
+    const guard = vi.fn(async () => {
+      document.body.innerHTML = '<input id="cv" type="file">'
+      return { waited: true }
+    })
+    expect(await actOnPage(page, { kind: 'upload', selector: '#cv', files: ['/a'] }, live(), guard)).toEqual({ success: false, error: GUARD_PAGE_CHANGED })
     expect(page.files!.toField).not.toHaveBeenCalled()
   })
 

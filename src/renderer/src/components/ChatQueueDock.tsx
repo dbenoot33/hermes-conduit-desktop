@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { t } from '@shared/i18n'
 import { withoutMentionNote } from '../state/botMentions'
@@ -302,19 +302,28 @@ export function ChatQueueDock({
 
 /**
  * The listed rows less a `starting` one (a send Hermes is starting in an idle chat) until it has stood
- * `STARTING_GRACE_MS`: it has started by then, so the dock never flashes above the composer on a send. One still
- * waiting past that (a restart's queue) shows.
+ * `STARTING_GRACE_MS` since it was first listed: it has started by then, so the dock never flashes above the composer
+ * on a send. One still waiting past that (a restart's queue) shows. Each row keeps its own clock, so a later send
+ * doesn't lengthen an earlier one's wait.
  */
 function useSettledRows(rows: QueuedPrompt[]): QueuedPrompt[] {
   const [settled, setSettled] = useState<ReadonlySet<string>>(new Set())
-  const starting = rows
-    .filter(row => row.starting && !settled.has(row.admissionId))
-    .map(row => row.admissionId)
-    .join('\n')
+  const firstListed = useRef(new Map<string, number>())
+  const now = Date.now()
+  const waiting = rows.filter(row => row.starting && !settled.has(row.admissionId))
+  for (const row of waiting) if (!firstListed.current.has(row.admissionId)) firstListed.current.set(row.admissionId, now)
+  const due = waiting.length ? Math.min(...waiting.map(row => firstListed.current.get(row.admissionId)! + STARTING_GRACE_MS)) : null
   useEffect(() => {
-    if (!starting) return
-    const timer = setTimeout(() => setSettled(current => new Set([...current, ...starting.split('\n')])), STARTING_GRACE_MS)
+    if (due === null) return
+    const timer = setTimeout(() => {
+      const at = Date.now()
+      setSettled(current => {
+        const next = new Set(current)
+        for (const [id, listed] of firstListed.current) if (listed + STARTING_GRACE_MS <= at) next.add(id)
+        return next
+      })
+    }, Math.max(0, due - Date.now()))
     return () => clearTimeout(timer)
-  }, [starting])
+  }, [due])
   return shownQueue(rows, settled)
 }

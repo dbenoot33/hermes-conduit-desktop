@@ -13,9 +13,10 @@
  * when the next begins, and all of them when the app quits.
  */
 import { randomBytes } from 'node:crypto'
+import { rmSync } from 'node:fs'
 import { mkdir, readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { ReadableStream } from 'node:stream/web'
+import { TransformStream, type ReadableStream } from 'node:stream/web'
 import type { WebContents } from 'electron'
 import { hostFileName, streamToFile } from './hostFiles'
 import type { HandsFiles } from './sharedBrowserHands'
@@ -24,6 +25,8 @@ import type { HandsFiles } from './sharedBrowserHands'
 export const MAX_UPLOAD_FILES = 10
 /** The largest file an upload copies down: past it the bot is told, before anything is fetched. */
 export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+/** The longest one DevTools step of an upload waits on the page, as the hands' own steps do. */
+export const PROTOCOL_TIMEOUT_MS = 8_000
 /** How long a copy is kept once its upload is over a day old. */
 const KEEP_MS = 24 * 60 * 60 * 1000
 
@@ -52,7 +55,8 @@ export async function copyDown(
   paths: string[],
   download: (path: string, signal: AbortSignal) => Promise<Response>,
   root: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  most = MAX_UPLOAD_BYTES
 ): Promise<string[]> {
   await sweep(root)
   const folder = join(root, `${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`)
@@ -66,20 +70,35 @@ export async function copyDown(
       } catch (error) {
         throw new Error(copyFailure(path, error))
       }
+      const tooBig = (mb: string) => `“${path}” is ${mb} MB, more than the ${Math.round(most / 1024 / 1024)} MB an upload copies down. Nothing was uploaded.`
       const size = Number(response.headers.get('content-length') ?? '')
-      if (Number.isFinite(size) && size > MAX_UPLOAD_BYTES) {
+      if (Number.isFinite(size) && size > most) {
         void response.body?.cancel().catch(() => undefined)
-        throw new Error(`“${path}” is ${Math.round(size / 1024 / 1024)} MB, more than the ${MAX_UPLOAD_BYTES / 1024 / 1024} MB an upload copies down. Nothing was uploaded.`)
+        throw new Error(tooBig(String(Math.round(size / 1024 / 1024))))
       }
       if (!response.body) throw new Error(copyFailure(path, 'the host sent no file'))
       // Each file in a folder of its own, so two of the same name both keep it.
       const into = join(folder, String(index))
       await mkdir(into, { recursive: true })
       const copy = join(into, hostFileName(path))
+      // Counted as it comes, too: a host that sends no length is held to the same most.
+      let total = 0
+      let over = false
+      const counted = (response.body as ReadableStream<Uint8Array>).pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, out) {
+            total += chunk.byteLength
+            if (total > most) {
+              over = true
+              out.error(new Error('too big'))
+            } else out.enqueue(chunk)
+          }
+        })
+      )
       try {
-        await streamToFile(response.body as ReadableStream, copy)
+        await streamToFile(counted, copy)
       } catch (error) {
-        throw new Error(copyFailure(path, error))
+        throw new Error(over ? tooBig(`over ${Math.round(most / 1024 / 1024)}`) : copyFailure(path, error))
       }
       copies.push(copy)
     }
@@ -101,9 +120,13 @@ async function sweep(root: string): Promise<void> {
   }
 }
 
-/** Every upload's copies, gone (the app quitting: no page is left to read them). */
-export function clearUploads(root: string): Promise<void> {
-  return rm(root, { recursive: true, force: true }).catch(() => undefined)
+/** Every upload's copies, gone (the app quitting: no page is left to read them), before the app is. */
+export function clearUploads(root: string): void {
+  try {
+    rmSync(root, { recursive: true, force: true })
+  } catch {
+    // Left for the next run's sweep.
+  }
 }
 
 type Send = (method: string, params?: Record<string, unknown>) => Promise<unknown>
@@ -113,7 +136,14 @@ async function withProtocol<T>(contents: WebContents, work: (send: Send, on: (li
   const protocol = contents.debugger
   const mine = !protocol.isAttached()
   if (mine) protocol.attach('1.3')
-  const send: Send = (method, params) => protocol.sendCommand(method, params)
+  // A page stuck in a loop answers nothing: each step gives up rather than hold the browser's next action.
+  const send: Send = (method, params) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('The page didn’t answer.')), PROTOCOL_TIMEOUT_MS)
+    })
+    return Promise.race([protocol.sendCommand(method, params), late]).finally(() => clearTimeout(timer))
+  }
   const listeners = new Set<(method: string, params: Record<string, unknown>) => void>()
   const relay = (_event: unknown, method: string, params: Record<string, unknown>) => {
     for (const listener of listeners) listener(method, params ?? {})
@@ -155,20 +185,24 @@ export function pageFiles(contents: () => WebContents | null): HandsFiles {
     byPicker: (press, waitMs, files) =>
       withProtocol(tab(), async (send, on) => {
         let opened: { backendNodeId: number; multiple: boolean } | null = null
+        let armed = false
         let arrived: () => void = () => undefined
         const came = new Promise<void>(resolve => (arrived = resolve))
         const off = on((method, params) => {
-          if (method !== 'Page.fileChooserOpened' || opened) return
+          if (method !== 'Page.fileChooserOpened' || opened || !armed) return
           const node = params.backendNodeId
           if (typeof node !== 'number') return
           opened = { backendNodeId: node, multiple: params.mode === 'selectMultiple' }
           arrived()
         })
-        await send('Page.enable')
-        await send('Page.setInterceptFileChooserDialog', { enabled: true })
+        const arm = async (): Promise<void> => {
+          await send('Page.enable')
+          await send('Page.setInterceptFileChooserDialog', { enabled: true })
+          armed = true
+        }
         try {
-          const result = await press()
-          if (!opened) {
+          const result = await press(arm)
+          if (armed && !opened) {
             let timer: ReturnType<typeof setTimeout> | undefined
             await Promise.race([came, new Promise<void>(resolve => (timer = setTimeout(resolve, waitMs)))])
             clearTimeout(timer)
@@ -182,7 +216,7 @@ export function pageFiles(contents: () => WebContents | null): HandsFiles {
         } finally {
           off()
           // Pickers show again, for the user's own clicks.
-          await send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined)
+          if (armed) await send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined)
         }
       })
   }

@@ -809,7 +809,7 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
 
   /** Where the bot's uploads are copied to on this computer, until the app quits (sharedBrowserFiles.ts). */
   const uploadsRoot = () => join(app.getPath('temp'), 'conduit-browser-uploads')
-  app.on('will-quit', () => void clearUploads(uploadsRoot()))
+  app.on('will-quit', () => clearUploads(uploadsRoot()))
 
   /** An upload with its files copied down from the bot's host, read as the chat's tools read a path; or why not. */
   const withFiles = async (found: { key: string; host: string; sessionId: string }, action: HandsAction, signal: AbortSignal): Promise<HandsAction | { error: string }> => {

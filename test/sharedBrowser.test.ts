@@ -586,6 +586,22 @@ describe("the tab a bot's open shows in (Eric, 2026-12-14)", () => {
     expect(tabForBotOpen([tab('u', 'https://example.com/mine', false), tab('u2', 'https://example.com/also', false)], null, 'https://example.com/three')).toEqual({ id: 'u2', same: false })
   })
 
+  it('a port that is not the scheme’s own is another site; the scheme’s own is the same one', () => {
+    const tabs = [tab('a', 'http://192.168.1.5:3000/'), tab('b', 'https://example.com/')]
+    expect(tabForBotOpen(tabs, 'a', 'http://192.168.1.5:8080/')).toBeNull()
+    expect(tabForBotOpen(tabs, 'a', 'http://192.168.1.5:3000/admin')).toEqual({ id: 'a', same: false })
+    expect(tabForBotOpen(tabs, 'b', 'https://example.com:443/two')).toEqual({ id: 'b', same: false })
+  })
+
+  it('leaves a tab the user is marking on its page, for another tab of the site or a new one', () => {
+    const marking = { ...tab('a', 'https://example.com/one', false), marking: true }
+    const marked = { ...tab('m', 'https://example.com/two', false), marks: [{}] }
+    expect(tabForBotOpen([marking, marked], 'a', 'https://example.com/three')).toBeNull()
+    expect(tabForBotOpen([marking, tab('b', 'https://example.com/two')], 'a', 'https://example.com/three')).toEqual({ id: 'b', same: false })
+    // The page it is already on still shows there: nothing loads.
+    expect(tabForBotOpen([marking], 'a', 'https://example.com/one')).toEqual({ id: 'a', same: true })
+  })
+
   it('a site no tab shows, a subdomain and a blank tab get a tab of their own', () => {
     const tabs = [tab('a', 'https://example.com/'), tab('blank', '')]
     expect(tabForBotOpen(tabs, 'a', 'https://other.org/')).toBeNull()
