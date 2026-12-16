@@ -115,7 +115,7 @@ function keyGlyph(key: string, mac: boolean): string {
 export function sectionTitle(section: GoTo): string {
   switch (section) {
     case 'bots':
-      return t('Bots')
+      return t('Agents')
     case 'chats':
       return t('Chats')
     case 'tasks':

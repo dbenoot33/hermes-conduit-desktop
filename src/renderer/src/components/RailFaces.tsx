@@ -46,7 +46,7 @@ export function RailFaces({
         ref={faces}
         className="rail-faces-list"
         role="group"
-        aria-label={t('Bots')}
+        aria-label={t('Agents')}
       >
         {tiles.map(tile => {
           const { bot } = tile

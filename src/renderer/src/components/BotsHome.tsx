@@ -1278,9 +1278,9 @@ export function BotsHome({
     (!!rooms &&
       (rooms.length > 0 || canDrag || !!onNewGroup || (invites?.length ?? 0) > 0 || (copies?.length ?? 0) > 0 || (drafts?.length ?? 0) > 0));
   return (
-    <section className={`chatlist bot-side${draft ? " drafting" : ""}`} aria-label={t("Bots")}>
+    <section className={`chatlist bot-side${draft ? " drafting" : ""}`} aria-label={t("Agents")}>
       <div className="chatlist-head bot-side-head">
-        <h1>{t("Bots")}</h1>
+        <h1>{t("Agents")}</h1>
         <div className="chatlist-search bot-side-search" onMouseDown={(e) => e.currentTarget.querySelector("input")?.focus()}>
           <Icon name="search" />
           <input aria-label={t("Search bots")} value={botQuery} onChange={(e) => setBotQuery(e.target.value)} placeholder={t("Search bots")} />

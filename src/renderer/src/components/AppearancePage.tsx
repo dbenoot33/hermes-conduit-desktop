@@ -44,7 +44,7 @@ import { PetsSetting } from './PetPicker'
 
 const pageTitle = (page: LaunchPage) =>
   page === 'bots'
-    ? t('Bots')
+    ? t('Agents')
     : page === 'chats'
       ? t('Chats')
       : page === 'tasks'
