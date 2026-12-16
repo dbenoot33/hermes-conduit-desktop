@@ -3749,21 +3749,6 @@
     "zh-Hans": "机器人屏幕",
     "zh-Hant": "機器人螢幕"
   },
-  "Bots": {
-    "de": "Bots",
-    "es": "Bots",
-    "fr": "Bots",
-    "id": "Bot",
-    "it": "Bot",
-    "ja": "ボット",
-    "ko": "봇",
-    "pl": "Boty",
-    "pt-BR": "Bots",
-    "ru": "Боты",
-    "tr": "Botlar",
-    "zh-Hans": "机器人",
-    "zh-Hant": "機器人"
-  },
   "Branch {name}": {
     "de": "Branch {name}",
     "es": "Rama {name}",

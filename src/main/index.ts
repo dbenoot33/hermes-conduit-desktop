@@ -2442,7 +2442,7 @@ function openStudio(productionId?: string): void {
 function railSectionLabel(section: RailSection): string {
   switch (section) {
     case 'bots':
-      return t('Bots')
+      return t('Agents')
     case 'chats':
       return t('Chats')
     case 'tasks':
