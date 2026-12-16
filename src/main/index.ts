@@ -1108,7 +1108,7 @@ function createWindow(): void {
     minWidth: 760,
     minHeight: 520,
     show: false,
-    title: 'Conduit',
+    title: 'CollaborativeIA',
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0b0d12' : '#f5f5f7',
     // Our own title bar: traffic lights stay on the Mac, Windows gets drawn caption buttons.
     titleBarStyle: isMac ? 'hiddenInset' : 'hidden',

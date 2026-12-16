@@ -4,9 +4,9 @@
 # The Windows installer is unsigned: the Microsoft Store, which signs the appx,
 # is the signed Windows channel (Eric, 2026-11-22).
 # appId names the installed app: never change it after a public release.
-appId: dev.conduit.desktop
-productName: Conduit
-copyright: Copyright © 2026 Hermes Conduit
+appId: fr.collaborativeia.desktop
+productName: CollaborativeIA
+copyright: Copyright © 2026 Collaborative IA
 directories:
   output: release
   buildResources: build
@@ -14,7 +14,7 @@ directories:
 # latest*.yml files the updater reads; a person publishes the draft.
 publish:
   provider: github
-  owner: kaishi00
+  owner: dbenoot33
   repo: hermes-conduit-desktop
   releaseType: draft
 files:
@@ -27,7 +27,7 @@ asarUnpack: []
 afterPack: ./scripts/mac-executable-uuid.mjs
 # Link invites (conduit://link/…) opened from another app come to Conduit.
 protocols:
-  - name: Conduit Link
+  - name: CollaborativeIA Link
     schemes: [conduit]
 # The tray's icons and the app icon's dark and light versions, read from the resources folder at run time.
 # studio-mcp.cmd starts Studio's bridge on Windows PCs without Node (src/main/studio/bridgeLaunch.ts).
@@ -50,7 +50,7 @@ mac:
       arch: [universal]
     - target: zip
       arch: [universal]
-  artifactName: Conduit-mac.${ext}
+  artifactName: CollaborativeIA-mac.${ext}
   hardenedRuntime: true
   # The microphone, for dictation and voice messages: macOS asks once, with this.
   # Local Network (issue 902): without the key macOS never asked, and blocked a
@@ -74,7 +74,7 @@ nsis:
   perMachine: false
   # One installer for x64 and arm64 (NSIS packs every arch the win target
   # lists into a single installer), named without the version.
-  artifactName: Conduit-Setup.${ext}
+  artifactName: CollaborativeIA-Setup.${ext}
 # The Store's identity for the app, from Partner Center > Product identity
 # (not secret: it ships inside the package). DisplayName must be the name
 # reserved in the Store.
@@ -90,7 +90,7 @@ appx:
   customExtensionsPath: build/appx-extensions.xml
 linux:
   target: [AppImage]
-  artifactName: Conduit-linux-${arch}.${ext}
+  artifactName: CollaborativeIA-linux-${arch}.${ext}
   category: Utility
   # Electron takes its Linux app_id (Wayland) and WM_CLASS (X11) from desktopName in
   # package.json, and xdg-desktop-portal resolves that id to this .desktop file, so

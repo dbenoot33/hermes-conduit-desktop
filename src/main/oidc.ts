@@ -247,7 +247,7 @@ function reply(response: ServerResponse, status: number, message: string): void 
   })
   response.end(`<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Conduit</title>
+<title>CollaborativeIA</title>
 <style>
   :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #151418; color: #f5f3ef; }
   body { min-height: 100vh; min-height: 100dvh; margin: 0; display: grid; place-items: center; }

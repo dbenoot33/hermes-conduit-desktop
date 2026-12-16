@@ -1,10 +1,10 @@
 {
   "name": "conduit-desktop",
   "productName": "Conduit",
-  "desktopName": "dev.conduit",
+  "desktopName": "fr.collaborativeia",
   "version": "1.2.0",
   "private": true,
-  "description": "Conduit for Mac, Windows and Linux: a desktop client for Hermes Agent",
+  "description": "CollaborativeIA for Mac, Windows and Linux: a desktop client for Hermes Agent",
   "license": "MIT",
   "author": "Hermes Conduit",
   "homepage": "https://github.com/kaishi00/hermes-conduit-desktop",

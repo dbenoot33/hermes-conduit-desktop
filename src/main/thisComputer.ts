@@ -608,7 +608,7 @@ function askDevice(ask: DeviceAsk, signal: AbortSignal): Promise<AskAnswer> {
       fullscreenable: false,
       alwaysOnTop: true,
       show: false,
-      title: 'Conduit',
+      title: 'CollaborativeIA',
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false }
     })
     const answer = (value: AskAnswer) => {
@@ -687,7 +687,7 @@ export function devicePage(ask: DeviceAsk): string {
   const separate = ask.detail.length > 0 && ask.detail !== ask.summary
   const boxed = spill ? atMost(separate ? `${ask.summary}\n\n${ask.detail}` : ask.summary, ASK_DETAIL_MAX) : shown
   const detail = boxed && (spill || boxed !== ask.summary) ? `<pre>${esc(boxed)}</pre>` : ''
-  return scrubbed(`<!doctype html><meta charset="utf-8"><title>Conduit</title><style>
+  return scrubbed(`<!doctype html><meta charset="utf-8"><title>CollaborativeIA</title><style>
 :root{color-scheme:dark;--card:#16181f;--line:rgba(255,255,255,.12);--text:#fff;--text-3:rgba(235,235,245,.6);--soft:rgba(255,255,255,.07);--accent:#e0ab47;--ink:#1a1408}
 @media (prefers-color-scheme: light){:root{color-scheme:light;--card:#fff;--line:rgba(0,0,0,.14);--text:#111318;--text-3:rgba(60,60,67,.65);--soft:rgba(0,0,0,.05)}}
 html,body{margin:0;height:100%;background:transparent;font:13px -apple-system,BlinkMacSystemFont,'Segoe UI Variable','Segoe UI',system-ui,sans-serif;color:var(--text);overflow:hidden}
