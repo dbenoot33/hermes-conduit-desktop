@@ -57,7 +57,7 @@ describe('SectionRail context menu and customization', () => {
     const nav = host.querySelector('nav.rail') as HTMLElement
     expect(nav).not.toBeNull()
     expect([...nav.querySelectorAll('.rail-sections .railbtn')].map(b => `${b.getAttribute('title')} ${b.getAttribute('data-tip-keys')}`)).toEqual([
-      'Bots ⌘1',
+      'Agents ⌘1',
       'Chats ⌘2',
       'Tasks ⌘3',
       'Pulse ⌘4',
@@ -87,7 +87,7 @@ describe('SectionRail context menu and customization', () => {
     key('ArrowDown')
     expect(document.activeElement?.textContent).toBe('Move down')
     key('ArrowDown')
-    expect(document.activeElement?.textContent).toContain('Bots')
+    expect(document.activeElement?.textContent).toContain('Agents')
     key('ArrowDown') // Chats is locked, so move to Tasks.
     expect(document.activeElement?.textContent).toContain('Tasks')
     key('Escape')
@@ -102,7 +102,7 @@ describe('SectionRail context menu and customization', () => {
     expect(menu).not.toBeNull()
     const checks = [...menu.querySelectorAll('[role="menuitemcheckbox"]')] as HTMLButtonElement[]
     expect(checks.map(c => [c.querySelector('.rail-menu-label')?.textContent, c.getAttribute('aria-checked'), c.disabled])).toEqual([
-      ['Bots', 'true', false],
+      ['Agents', 'true', false],
       ['Chats', 'true', true],
       ['Tasks', 'true', false],
       ['Pulse', 'true', false],
@@ -127,7 +127,7 @@ describe('SectionRail context menu and customization', () => {
     // Re-render with updated layout -> Pulse icon hidden, Inbox becomes ⌘5, Needs you becomes ⌘6.
     render(latest)
     expect([...host.querySelectorAll('.rail-sections .railbtn')].map(b => `${b.getAttribute('title')} ${b.getAttribute('data-tip-keys')}`)).toEqual([
-      'Bots ⌘1',
+      'Agents ⌘1',
       'Chats ⌘2',
       'Tasks ⌘3',
       'Artifacts ⌘4',

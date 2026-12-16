@@ -93,7 +93,7 @@ describe('glyphs and groups', () => {
   it('lists every pinned section in rail order and Settings under Go to', () => {
     const go = shortcutGroups(true)[1]
     expect(go.rows.map(r => [r.title, r.keys[0]])).toEqual([
-      ['Bots', '⌘1'],
+      ['Agents', '⌘1'],
       ['Chats', '⌘2'],
       ['Tasks', '⌘3'],
       ['Pulse', '⌘4'],
@@ -119,7 +119,7 @@ describe('glyphs and groups', () => {
     const filtered = ['bots', 'chats', 'tasks', 'pulse', 'artifacts', 'needs'] as const
     const go = shortcutGroups(true, filtered)[1]
     expect(go.rows.map(r => [r.title, r.keys[0]])).toEqual([
-      ['Bots', '⌘1'],
+      ['Agents', '⌘1'],
       ['Chats', '⌘2'],
       ['Tasks', '⌘3'],
       ['Pulse', '⌘4'],
