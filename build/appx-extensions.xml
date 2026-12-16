@@ -1,4 +1,4 @@
 
-        <desktop:Extension Category="windows.startupTask" Executable="app\Conduit.exe" EntryPoint="Windows.FullTrustApplication">
-          <desktop:StartupTask TaskId="ConduitStartup" Enabled="false" DisplayName="Hermes Conduit" />
+        <desktop:Extension Category="windows.startupTask" Executable="app\CollaborativeIA.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="ConduitStartup" Enabled="false" DisplayName="CollaborativeIA" />
         </desktop:Extension>
