@@ -661,6 +661,10 @@ export interface Agent {
   noted?: string[]
   /** Notes Studio still owes the bot's Bot Chat (the host was away, a request dropped), by key: sent the next time Studio reaches it, after a restart too. */
   owed?: Record<string, string>
+  /** The person's words delivered to it in the Room since it last wrote a page of the Plan: every third gets a nudge to write the Plan down. */
+  planSaid?: number
+  /** Whether it has written a page of the Plan, so the nudge says "since you last wrote" only when it did. */
+  planWrote?: boolean
 }
 
 /** The title Studio gives a bot's chat for a film (Hermes keeps it when it compacts the chat into a new one). */

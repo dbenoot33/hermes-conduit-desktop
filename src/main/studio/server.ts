@@ -733,8 +733,8 @@ export class StudioServer {
         const page = str('page')?.trim()
         if (a.text !== undefined && typeof a.text !== 'string') throw new Error('text is the page in Markdown, as text')
         if (page && typeof a.text === 'string') {
-          const by = p.touch(agent)?.name ?? 'an agent'
-          const r = p.writePage(by, page, a.text, { append: a.append === true })
+          const writer = p.touch(agent)
+          const r = p.writePage(writer?.name ?? 'an agent', page, a.text, { append: a.append === true, agent: writer?.id })
           return { ok: true, ...r }
         }
         if (!page && typeof a.text === 'string') throw new Error('page is the page to write, e.g. "Start here"')

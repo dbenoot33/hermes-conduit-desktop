@@ -1280,9 +1280,15 @@ export class Production extends EventEmitter {
   }
 
   /** Someone writes a page: an agent (by its name) or the person ('you', with the text they started from). */
-  writePage(by: string, name: string, text: string, o: { append?: boolean; base?: string } = {}): { page: string; created: boolean } {
+  writePage(by: string, name: string, text: string, o: { append?: boolean; base?: string; agent?: string } = {}): { page: string; created: boolean } {
     const facts = this.facts()
     const r = o.append ? this.pages.append(name, text, by, { facts }) : this.pages.write(name, text, by, { facts, base: o.base })
+    // the agent that wrote it starts its count toward the next nudge again (another of the same name doesn't)
+    const writer = o.agent ? this.s.agents[o.agent] : undefined
+    if (writer) {
+      writer.planSaid = 0
+      writer.planWrote = true
+    }
     this.log(`${by === 'you' ? cap(this.person) : by} ${r.created ? 'started' : o.append ? 'added to' : 'changed'} ${r.name}`)
     this.push()
     return { page: r.name, created: r.created }
@@ -4019,9 +4025,14 @@ export class Production extends EventEmitter {
     const words = text.trim().slice(0, CHAT_LINE_CHARS)
     if (!words) return { ok: false, why: 'Nothing to send.' }
     this.chatLine(a.id, 'you', words)
-    const nudge = this.planNudge(a)
+    // words that weren't delivered don't count, so a nudge that went with them comes with the next ones
+    const said = (a.planSaid ?? 0) + 1
+    const nudge = this.planNudge(a, said)
     const r = await this.deps.reach.poke(a, nudge ? `${words}\n\n${nudge}` : words)
-    if (!r.ok) this.chatLine(a.id, 'studio', `Not delivered: ${r.why ?? 'the agent didn’t take it'}`)
+    if (r.ok) {
+      a.planSaid = said
+      this.push()
+    } else this.chatLine(a.id, 'studio', `Not delivered: ${r.why ?? 'the agent didn’t take it'}`)
     return r
   }
 
@@ -4030,16 +4041,15 @@ export class Production extends EventEmitter {
    * Plan, so what they settle in the conversation lands on the Plan as they go (Eric, 2026-12-16: nothing reminded the
    * agent to fill in the pages); null on the words between. The person's line in the Room shows their words alone.
    */
-  planNudge(a: Agent): string | null {
-    const wrote = Math.max(0, ...this.pages.names().map(n => this.pages.versions(n).find(v => v.by === a.name)?.at ?? 0))
-    const since = (this.s.chats?.[a.id] ?? []).filter(l => l.by === 'you' && l.t >= wrote).length
+  planNudge(a: Agent, since: number): string | null {
     if (since < PLAN_NUDGE_EVERY || since % PLAN_NUDGE_EVERY) return null
     const unwritten = PAGE_STARTERS.filter(n => {
       const found = this.pages.find(n)
       return !found || !(this.pages.read(found) ?? '').trim()
     })
     const names = unwritten.length > 1 ? `${unwritten.slice(0, -1).join(', ')} and ${unwritten.at(-1)}` : (unwritten[0] ?? '')
-    return `[Studio: ${this.person} has said ${since} things in this conversation since you last wrote a page of the Plan.${names ? ` ${names} ${unwritten.length === 1 ? 'is' : 'are'} not written yet.` : ''} If anything was settled since (a line of the script, a look, a decision), write it on its page with studio_page now; if nothing was, carry on.]`
+    const when = a.planWrote ? 'since you last wrote a page of the Plan' : 'and you haven’t written a page of the Plan yet'
+    return `[Studio: ${this.person} has said ${since} things in this conversation ${when}.${names ? ` ${names} ${unwritten.length === 1 ? 'is' : 'are'} not written yet.` : ''} If anything was settled (a line of the script, a look, a decision), write it on its page with studio_page now; if nothing was, carry on.]`
   }
 
   /**

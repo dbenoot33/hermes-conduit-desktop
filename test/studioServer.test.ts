@@ -102,14 +102,14 @@ describe('changes are collected and sent together', () => {
   })
 
   it('nudges an agent in the Room to write the Plan down every few of the person’s words since it last wrote a page', async () => {
-    const { p, pokes } = production()
+    const { p, pokes, reach } = production()
     const a = p.join({ kind: 'claude-code', sessionId: 'studio-claude-plan01', name: 'Claude' })
     await p.chatSay(a.id, 'It opens on the moon')
     await p.chatSay(a.id, 'The narrator is a child')
     expect(pokes.at(-1)!.text).toBe('The narrator is a child')
     await p.chatSay(a.id, 'Keep it under a minute')
     const third = pokes.at(-1)!.text
-    expect(third.startsWith('Keep it under a minute\n\n[Studio: Eric has said 3 things')).toBe(true)
+    expect(third.startsWith('Keep it under a minute\n\n[Studio: Eric has said 3 things in this conversation and you haven’t written a page of the Plan yet.')).toBe(true)
     expect(third).toContain('Start here, Script, Characters and look and Decisions are not written yet.')
     expect(third).toContain('studio_page')
     // the person's line in the Room is their words alone
@@ -117,18 +117,33 @@ describe('changes are collected and sent together', () => {
     await p.chatSay(a.id, 'Warm colours')
     expect(pokes.at(-1)!.text).toBe('Warm colours')
     // a page the agent writes starts the count again, and a written page is no longer named
-    p.writePage('Claude', 'Script', '# Script\n\nNarrator (a child): ...')
+    p.writePage('Claude', 'Script', '# Script\n\nNarrator (a child): ...', { agent: a.id })
     await p.chatSay(a.id, 'one')
     await p.chatSay(a.id, 'two')
     expect(pokes.at(-1)!.text).toBe('two')
+    // words that weren't delivered don't count: the nudge comes with the next ones
+    const poke = reach.poke
+    reach.poke = async () => ({ ok: false, why: 'asleep' })
+    await p.chatSay(a.id, 'lost')
+    reach.poke = poke
     await p.chatSay(a.id, 'three')
-    expect(pokes.at(-1)!.text).toContain('[Studio: Eric has said 3 things')
+    expect(pokes.at(-1)!.text).toContain('[Studio: Eric has said 3 things in this conversation since you last wrote a page of the Plan.')
     expect(pokes.at(-1)!.text).toContain('Start here, Characters and look and Decisions are not written yet.')
-    // a page someone else writes doesn't count as this agent's
+    // a page the person, or another agent of the same name, writes doesn't count as this agent's
     p.writePage('you', 'Decisions', '# Decisions\n\nUnder a minute.')
+    const other = p.join({ kind: 'mcp', name: 'Claude' })
+    p.writePage('Claude', 'Start here', '# Moon\n', { agent: other.id })
     for (const w of ['four', 'five', 'six']) await p.chatSay(a.id, w)
     expect(pokes.at(-1)!.text).toContain('has said 6 things')
-    expect(pokes.at(-1)!.text).toContain('Start here and Characters and look are not written yet.')
+    expect(pokes.at(-1)!.text).toContain('Characters and look is not written yet.')
+  })
+
+  it('tells agents to write the Plan down in the turn a thing is settled, in both briefs and studio_page', () => {
+    const { p } = production()
+    const a = p.join({ kind: 'claude-code', sessionId: 'studio-claude-plan02', name: 'Claude' })
+    expect(p.brief(false, { agent: a.id })).toContain('write it on its page in that same turn, not at the end')
+    expect(p.brief(true, { agent: a.id })).toContain('write it on its page in that same turn, not at the end')
+    expect(STUDIO_TOOLS.find(t => t.name === 'studio_page')!.description).toContain("in the turn it's settled")
   })
 
   it('keeps the Room’s conversation with an agent Studio runs: the person’s words as its turn, its own words, and what Studio sent', async () => {
