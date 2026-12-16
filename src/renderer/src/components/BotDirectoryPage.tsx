@@ -30,7 +30,7 @@ export function BotDirectoryPage({ profile, onBack }: { profile?: string; onBack
       const read = await readPolicy(http, profile)
       if (generation.current === mine) setPolicy(read)
     } catch {
-      if (generation.current === mine) setError(t('Couldn’t read the bot directory.'))
+      if (generation.current === mine) setError(t('Couldn’t read the agent directory.'))
     }
   }
 
@@ -62,11 +62,10 @@ export function BotDirectoryPage({ profile, onBack }: { profile?: string; onBack
     <div className="pset">
       <div className="pulse-head">
         <SettingsBack onBack={onBack} />
-        <h1>{t('Bot directory')}</h1>
+        <h1>{t('Agent directory')}</h1>
       </div>
       <p className="meta">
-        {t(
-          'Your bots register what they have, keep or can get, so the others know whom to ask. The directory holds titles, short descriptions and where things are, never their contents, and finding an entry gives a bot nothing: it still has to ask the bot that has it. A bot can make one of its entries more private; only you can open one up, here or in a bot’s Holds.'
+        {t('Your agents register what they have, keep or can get, so the others know whom to ask. The directory holds titles, short descriptions and where things are, never their contents, and finding an entry gives an agent nothing: it still has to ask the agent that has it. An agent can make one of its entries more private; only you can open one up, here or in an agent’s Holds.'
         )}
       </p>
       <section className="pset-section" data-setting="directory.categories">

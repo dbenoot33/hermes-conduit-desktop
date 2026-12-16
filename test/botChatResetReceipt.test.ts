@@ -9,7 +9,7 @@ import { useTranscript } from '../src/renderer/src/state/transcriptStore'
 const host = 'fixture-host'
 const session = 'fixture-bot-chat'
 const setting = 'conduit.chatNotes.v1'
-const oldText = 'Bot chats never reset, so this one is compacted instead:'
+const oldText = 'Agent chats never reset, so this one is compacted instead:'
 
 it('keeps a fresh Bot Chat reset explanation visible without saving it as history or replaying legacy copies', async () => {
   const slashCalls: string[] = []

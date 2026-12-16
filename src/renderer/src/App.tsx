@@ -2530,7 +2530,7 @@ function Shell({
       // A bot's one chat never resets: /new compacts it, and a compaction carries no attachments.
       const botChat = selected.botChat === true || !!openBotChat
       if (botChatResetRefused(botChat, attachments, text)) {
-        notice(t('This bot chat never resets. Remove the attachments to compact it instead.'), 'error')
+        notice(t('This agent chat never resets. Remove the attachments to compact it instead.'), 'error')
         return SEND_REFUSED
       }
       if (looksLikeSlashCommand(text) && !attachments.length) {
@@ -2566,7 +2566,7 @@ function Shell({
   // The bots a chat can tag, in their order: every shown bot but the chat's own.
   const mentionBots = useMemo(() => mentionCandidates(orderedRoster, '', selected.profile ?? 'default'), [orderedRoster, selected.profile])
 
-  // A Bot Chat goes by its bot's name: Hermes titles every one "Bot Chat".
+  // A Bot Chat goes by its bot's name: Hermes titles every one "Agent Chat".
   const title = workItem
     ? shownTitle(workItem)
     : selected.botChat && selected.title
@@ -2765,12 +2765,12 @@ function Shell({
         } else if (kind === 'duplicate') {
           const taken = [...(roster.bots ?? []), ...roster.hidden].map(b => b.name)
           const copy = await duplicateBot(rpc, bot, taken)
-          if (!copy.lookSaved) return t('The bot was created, but its picture or look was not saved. Edit the bot to try again.')
+          if (!copy.lookSaved) return t('The agent was created, but its picture or look was not saved. Edit the agent to try again.')
         } else if (kind === 'delete') {
           if (!canDelete(bot)) return null
           if (
             !(await ask(
-              `${t('Delete {name}?', { name: bot.title })}\n\n${t("This permanently removes the bot's profile, chats, memory and skills from the gateway.")}`,
+              `${t('Delete {name}?', { name: bot.title })}\n\n${t("This permanently removes the agent's profile, chats, memory and skills from the gateway.")}`,
               { confirm: t('Delete'), destructive: true }
             ))
           )
@@ -3035,7 +3035,7 @@ function Shell({
   const createFarDraft = useCallback(
     async (name: string, bots: Bot[], far: OwnHermesBot[]): Promise<'made' | 'sending'> => {
       const agents = draftAgents(bots)
-      if (!agents) throw new Error(t('Two of these bots would have the same @handle. Rename one, then try again.'))
+      if (!agents) throw new Error(t('Two of these agents would have the same @handle. Rename one, then try again.'))
       const bring: Record<string, string[]> = {}
       for (const bot of far) (bring[bot.linkId] ??= []).push(bot.profile)
       const outcome = await roomDrafts.create(name, agents, Object.keys(bring).sort(), chatProfile ?? 'default', bring)
@@ -4278,8 +4278,8 @@ function Shell({
                 subtitle={
                   workItem && workBot
                     ? {
-                        text: t('{bot}’s work · {ref}', { bot: workBot.title, ref: workItem.ref }),
-                        title: t('Back to {bot}', { bot: workBot.title }),
+                        text: t('{agent}’s work · {ref}', { agent: workBot.title, ref: workItem.ref }),
+                        title: t('Back to {agent}', { agent: workBot.title }),
                         back: !!workBot.botChatId,
                         onClick: () => {
                           if (!workBot.botChatId) return
@@ -4309,7 +4309,7 @@ function Shell({
                 browser={browserBot && section === 'chats' ? browserHeaderButton(browserOpens, browserBot, { shown: browserShown, show: open => openTab(open ? 'browser' : null) }) : undefined}
                 screen={
                   screenHosts[screenProfile]
-                    ? { label: t("Bot's Screen"), on: screenOpen, onClick: () => window.conduit.openScreenWindow({ profile: screenProfile, botName: botTitle, ...(status.url ? { host: status.url } : {}) }) }
+                    ? { label: t("Agent's Screen"), on: screenOpen, onClick: () => window.conduit.openScreenWindow({ profile: screenProfile, botName: botTitle, ...(status.url ? { host: status.url } : {}) }) }
                     : undefined
                 }
                 bench={

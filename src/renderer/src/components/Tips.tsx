@@ -42,8 +42,8 @@ export function BotsGesturesTip({ wanted, rooms }: { wanted: boolean; rooms: boo
     <TipCard
       id="botsGestures"
       icon="hand"
-      title={t('Arrange your bots')}
-      message={rooms ? t('Right-click a bot for its menu. Drag it to move it, or drop it on another bot to start a group chat.') : t('Right-click a bot for its menu. Drag it to move it.')}
+      title={t('Arrange your agents')}
+      message={rooms ? t('Right-click an agent for its menu. Drag it to move it, or drop it on another agent to start a group chat.') : t('Right-click an agent for its menu. Drag it to move it.')}
     />
   )
 }
@@ -64,7 +64,7 @@ export function AvatarShapeTip({ wanted, onOpenAppearance }: { wanted: boolean; 
       id="avatarShape"
       icon="smile"
       title={t('Pick a shape for avatars')}
-      message={t('Bot and profile pictures and group chat icons can be squircles or circles. Click one to try it.')}
+      message={t('Agent and profile pictures and group chat icons can be squircles or circles. Click one to try it.')}
     >
       <div className="tip-card-actions">
         <div className="tip-shape-choices" role="group" aria-label={t('Avatar shape')}>

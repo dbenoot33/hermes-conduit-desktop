@@ -153,8 +153,8 @@ function AgentsSheet({ id, onClose }: { id?: string; onClose: () => void }) {
           {id ? <StartAgent id={id} which="codex" /> : null}
         </section>
         <section className="way">
-          <h4>{t('Hermes bots')}</h4>
-          <p className="dim">{t('Bots on your dashboards already have Studio through the Conduit plugin. Ask one in its chat to join.')}</p>
+          <h4>{t('Hermes agents')}</h4>
+          <p className="dim">{t('Agents on your dashboards already have Studio through the Conduit plugin. Ask one in its chat to join.')}</p>
         </section>
       </div>
     </div>

@@ -55,7 +55,7 @@ beforeEach(() => {
 
 const state = (host: string) =>
   ({ on: true, driver: 'ready', bots: [`${host}\ndefault`], id: 'pc1', shownName: 'PC', platform: 'mac', stops: 0 }) as never
-const bots = [{ name: 'default', title: 'Bot' }]
+const bots = [{ name: 'default', title: 'Agent' }]
 
 describe('Control from Hermes, an action running as the dashboard changes', () => {
   it('sends the result to the dashboard that asked', async () => {

@@ -34,7 +34,7 @@ describe('Do it goes where it last got the kind done (Eric, 2026-12-05)', () => 
 
   it('says so only when that isn’t where Do it would go anyway', () => {
     const atlas = { kind: 'bot', name: 'atlas', chatId: 'tip', title: 'Atlas' } as const
-    expect(likeLastTimeText(card(fromChat), atlas, null)).toBe("Do it goes to Atlas's Bot Chat, like last time")
+    expect(likeLastTimeText(card(fromChat), atlas, null)).toBe("Do it goes to Atlas's Agent Chat, like last time")
     // Settings' bot already is Atlas, for a card from no chat.
     expect(likeLastTimeText(card(fromNoChat), atlas, 'atlas')).toBeNull()
     expect(likeLastTimeText(card(fromChat), { kind: 'new' }, null)).toBe('Do it opens a new chat, like last time')

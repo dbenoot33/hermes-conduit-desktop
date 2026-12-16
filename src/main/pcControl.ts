@@ -323,7 +323,7 @@ a{text-decoration:none;padding:7px 16px;border-radius:10px;font-weight:600}
 a.no{color:var(--text);background:var(--soft);border:1px solid var(--line)}
 a.yes{color:var(--ink);background:var(--accent)}
 a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-</style><div class="card"><div class="top"><div class="face">${initial}</div><div><p class="kicker">${esc(t('Control from Hermes'))}</p><h1>${esc(t('Allow {bot} to control this computer?', { bot: request.bot }))}</h1></div></div><div class="body">${lines}</div><div class="actions"><a class="no" href="${ASK_URL}deny" autofocus>${esc(t('Don’t Allow'))}</a><a class="yes" href="${ASK_URL}allow">${esc(t('Allow'))}</a></div></div>`
+</style><div class="card"><div class="top"><div class="face">${initial}</div><div><p class="kicker">${esc(t('Control from Hermes'))}</p><h1>${esc(t('Allow {agent} to control this computer?', { agent: request.bot }))}</h1></div></div><div class="body">${lines}</div><div class="actions"><a class="no" href="${ASK_URL}deny" autofocus>${esc(t('Don’t Allow'))}</a><a class="yes" href="${ASK_URL}allow">${esc(t('Allow'))}</a></div></div>`
 }
 
 /** Takes away the asks of bots that may no longer ask (all of them once it's off or stopped). */
@@ -428,7 +428,7 @@ export function stopControl(tell = true) {
 
 export function barPage(botName: string, host: string, chat: string, hotkey: boolean): string {
   const where = [host, chat].filter(Boolean).map(esc).join(' · ')
-  const line = esc(t('{bot} is controlling this computer', { bot: botName }))
+  const line = esc(t('{agent} is controlling this computer', { agent: botName }))
   return `<!doctype html><meta charset="utf-8"><title>${OWN_TITLES[0]}</title><style>
 html,body{margin:0;height:100%;background:transparent;font:13px system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-user-select:none}
 div{display:flex;align-items:center;gap:10px;height:100%;box-sizing:border-box;padding:0 6px 0 14px;border-radius:12px;background:#b3261e;color:#fff}

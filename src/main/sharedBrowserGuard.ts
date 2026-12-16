@@ -472,10 +472,10 @@ const sendsForm = (probe: Pick<PressProbe, 'submits' | 'mode'>): boolean => prob
 /** What the approval card says: Hermes' approval shape, so the chat's card, Needs you and a live call's voice all take it. */
 export function guardCard(bot: string, probe: PressProbe, kind: GuardKind, level: GuardLevel, typed?: string): Record<string, unknown> {
   const first = probe.label
-    ? t('{bot} wants to press “{label}” on {site}.', { bot, label: probe.label, site: probe.site })
+    ? t('{agent} wants to press “{label}” on {site}.', { agent: bot, label: probe.label, site: probe.site })
     : sendsForm(probe)
-      ? t('{bot} wants to send a form in on {site}.', { bot, site: probe.site })
-      : t('{bot} wants to press something on {site}.', { bot, site: probe.site })
+      ? t('{agent} wants to send a form in on {site}.', { agent: bot, site: probe.site })
+      : t('{agent} wants to press something on {site}.', { agent: bot, site: probe.site })
   const why =
     kind === 'spend'
       ? t('That looks like it spends money.')

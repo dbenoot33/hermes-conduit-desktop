@@ -133,12 +133,12 @@ export function pageMenuTemplate(params: PageParams, page: PageMenuPage, actions
   if (page.bot) {
     const bot = page.bot
     const forBot: MenuItemConstructorOptions[] = []
-    if (selection) forBot.push({ label: t('Ask {bot} About This', { bot }), click: () => actions.ask({ selection }) })
-    else if (picture) forBot.push({ label: t('Ask {bot} About This Picture', { bot }), click: () => actions.ask({ image: picture }) })
-    else if (link) forBot.push({ label: t('Ask {bot} About This Link', { bot }), click: () => actions.ask({ link }) })
-    else forBot.push({ label: t('Ask {bot} About This Page', { bot }), click: () => actions.ask({}) })
+    if (selection) forBot.push({ label: t('Ask {agent} About This', { agent: bot }), click: () => actions.ask({ selection }) })
+    else if (picture) forBot.push({ label: t('Ask {agent} About This Picture', { agent: bot }), click: () => actions.ask({ image: picture }) })
+    else if (link) forBot.push({ label: t('Ask {agent} About This Link', { agent: bot }), click: () => actions.ask({ link }) })
+    else forBot.push({ label: t('Ask {agent} About This Page', { agent: bot }), click: () => actions.ask({}) })
     const mark = actions.mark
-    if (page.canMark && mark) forBot.push({ label: t('Mark This for {bot}', { bot }), click: () => mark() })
+    if (page.canMark && mark) forBot.push({ label: t('Mark This for {agent}', { agent: bot }), click: () => mark() })
     groups.push(forBot)
   }
   const text = editMenuTemplate(params, actions)

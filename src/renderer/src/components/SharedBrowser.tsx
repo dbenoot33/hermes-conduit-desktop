@@ -192,8 +192,8 @@ export function SharedBrowserPanel({
           <button
             type="button"
             className={`staged-remove sb-mark${active?.marking ? ' on' : ''}`}
-            aria-label={t('Mark Things for {bot}', { bot: botName })}
-            title={t('Mark Things for {bot}', { bot: botName })}
+            aria-label={t('Mark Things for {agent}', { agent: botName })}
+            title={t('Mark Things for {agent}', { agent: botName })}
             aria-pressed={!!active?.marking}
             disabled={blank}
             onClick={() => active && command(key, { kind: 'mark', tabId: active.id, on: !active.marking })}
@@ -224,7 +224,7 @@ export function SharedBrowserPanel({
       {state && barLine(state, active) === 'working' ? (
         <div className="sb-working" role="status">
           {botAtWork(state) ? <Orb state="searching" /> : <span className={state.paused ? 'sb-working-dot paused' : 'sb-working-dot'} />}
-          <span className="sb-working-text">{state.paused ? t('{bot} is paused here', { bot: botName }) : state.asking ? t('{bot} is waiting for your OK in the chat', { bot: botName }) : t('{bot} is working here', { bot: botName })}</span>
+          <span className="sb-working-text">{state.paused ? t('{agent} is paused here', { agent: botName }) : state.asking ? t('{agent} is waiting for your OK in the chat', { agent: botName }) : t('{agent} is working here', { agent: botName })}</span>
           <button type="button" className="link" onClick={() => command(key, { kind: 'pause', paused: !state.paused })}>
             {state.paused ? t('Resume') : t('Pause')}
           </button>
@@ -234,7 +234,7 @@ export function SharedBrowserPanel({
         <div className="sb-working" role="status">
           <span className="sb-working-dot marking" />
           <span className="sb-working-text marking">
-            {t('Click what you want {bot} to look at. Your marks go with your next message.', { bot: botName })}
+            {t('Click what you want {agent} to look at. Your marks go with your next message.', { agent: botName })}
           </span>
           <button type="button" className="link" onClick={() => command(key, { kind: 'mark', tabId: active.id, on: false })}>
             {t('Done')}
@@ -278,8 +278,8 @@ export function SharedBrowserPanel({
         ) : blank ? (
           <div className="sb-empty">
             <Icon name="globe" />
-            <p>{t('Type an address above, or ask {bot} to open a page.', { bot: botName })}</p>
-            <p className="sb-empty-more">{t('You and {bot} both use this browser. Its tabs and sign-ins are kept for {bot} alone.', { bot: botName })}</p>
+            <p>{t('Type an address above, or ask {agent} to open a page.', { agent: botName })}</p>
+            <p className="sb-empty-more">{t('You and {agent} both use this browser. Its tabs and sign-ins are kept for {agent} alone.', { agent: botName })}</p>
           </div>
         ) : null}
       </div>
@@ -324,7 +324,7 @@ function BrowserTabButton({ tab, on, onPick, onClose }: { tab: BrowserTab; on: b
     >
       {tab.loading ? <span className="sb-tab-loading" aria-hidden="true" /> : null}
       <span className="sb-tab-title">{title}</span>
-      {tab.byBot ? <span className="sb-tab-bot" title={t('Opened by the bot')} aria-label={t('Opened by the bot')} /> : null}
+      {tab.byBot ? <span className="sb-tab-bot" title={t('Opened by the agent')} aria-label={t('Opened by the agent')} /> : null}
       <button
         type="button"
         className="sb-tab-close"
@@ -344,7 +344,7 @@ function BrowserTabButton({ tab, on, onPick, onClose }: { tab: BrowserTab; on: b
 /** The browser's own window: the same browser, alone. */
 export function BrowserWindowPage({ bot }: { bot: BrowserBot }) {
   useEffect(() => {
-    document.title = bot.botName ? t('{bot}’s Browser', { bot: bot.botName }) : t('Browser')
+    document.title = bot.botName ? t('{agent}’s Browser', { agent: bot.botName }) : t('Browser')
   }, [bot.botName])
   return (
     <div className="sb-window-page">

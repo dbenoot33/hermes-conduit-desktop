@@ -447,7 +447,7 @@ describe('WorkPanel empty state with background processes (hermes-conduit-deskto
 
   it('keeps the policy-off line when nothing runs', async () => {
     await renderPanel({ snapshot: empty(0, 'off') })
-    expect(bodyText()).toContain('Infra does everything in its Bot Chat itself. Work that’s already running carries on.')
+    expect(bodyText()).toContain('Infra does everything in its Agent Chat itself. Work that’s already running carries on.')
     expect(host.querySelector('.work-chip.tone-background')).toBeNull()
   })
 

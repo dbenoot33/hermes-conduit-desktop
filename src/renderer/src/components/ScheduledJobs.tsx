@@ -470,7 +470,7 @@ function JobDetails({
         ) : null}
         {profileName ? (
           <>
-            <dt>{t('Bot')}</dt>
+            <dt>{t('Agent')}</dt>
             <dd>{profileName}</dd>
           </>
         ) : null}
@@ -729,7 +729,7 @@ export function JobEditor({
       <h1>{job ? t('Edit scheduled job') : t('New scheduled job')}</h1>
       {!job && !profile && (bots?.length ?? 0) > 1 ? (
         <label className="field">
-          {t('Bot')}
+          {t('Agent')}
           <Select
             value={owner}
             onChange={picked => {
@@ -912,7 +912,7 @@ export function JobEditor({
                   <input type="url" value={draft.monitorURL} placeholder="https://" spellCheck={false} onChange={e => setDraft(d => ({ ...d, monitorURL: e.target.value }))} />
                 </label>
               ) : null}
-              {draft.monitorMode !== 'none' ? <span className="meta">{t('The monitor runs first, and the bot runs only when its output changes.')}</span> : null}
+              {draft.monitorMode !== 'none' ? <span className="meta">{t('The monitor runs first, and the agent runs only when its output changes.')}</span> : null}
               <label className="toggle">
                 <input type="checkbox" role="switch" checked={draft.continuity} onChange={e => setDraft(d => ({ ...d, continuity: e.target.checked }))} />
                 {t("Use the previous run's output")}

@@ -153,7 +153,7 @@ export function NewBot({ bots, protocol, host: hostProp, onClose, onCreated, das
       created = await rpc('profiles.create', params)
     } catch (e) {
       if (!signal?.aborted) {
-        setError(t('Could not create the bot: {error}', { error: message(e) }))
+        setError(t('Could not create the agent: {error}', { error: message(e) }))
         setSaving(false)
       }
       return
@@ -182,7 +182,7 @@ export function NewBot({ bots, protocol, host: hostProp, onClose, onCreated, das
       lookSaved = false
     }
     if (signal?.aborted) return
-    if (!lookSaved || (picture && !photoSaved)) warnings.push(t('The bot was created, but its picture or look was not saved. Edit the bot to try again.'))
+    if (!lookSaved || (picture && !photoSaved)) warnings.push(t('The agent was created, but its picture or look was not saved. Edit the agent to try again.'))
     if (!modelPinned(params, created)) warnings.push(t('The model was not saved.'))
     // In its config, as Edit Bot saves it: `profiles.create` takes no level.
     if (reasoning) {
@@ -196,7 +196,7 @@ export function NewBot({ bots, protocol, host: hostProp, onClose, onCreated, das
     // The hello is a real model turn: a bot that can't reach a model skips it and says so.
     const missing = needsModel(await rpc('setup.runtime_check', { profile: slug }).catch(() => null))
     if (signal?.aborted) return
-    if (missing) warnings.push(t('No model is ready for this bot yet, so it skipped its introduction. Edit the bot and pick a model.'))
+    if (missing) warnings.push(t('No model is ready for this agent yet, so it skipped its introduction. Edit the agent and pick a model.'))
     const fresh = await rpc('profiles.list', { include_sessions: true })
       .then(body => {
         const roster = rosterFromProfiles(body)
@@ -226,7 +226,7 @@ export function NewBot({ bots, protocol, host: hostProp, onClose, onCreated, das
           <button className="staged-remove" aria-label={t('Back')} title={t('Back')} onClick={onClose}>
             <Icon name="back" />
           </button>
-          <h1>{t('New Bot')}</h1>
+          <h1>{t('New Agent')}</h1>
           <span className="spacer" />
           <button className="secondary" onClick={onClose} disabled={saving}>
             {t('Cancel')}
@@ -235,7 +235,7 @@ export function NewBot({ bots, protocol, host: hostProp, onClose, onCreated, das
             {saving ? t('Creating…') : t('Create')}
           </button>
         </div>
-        <p className="meta">{t('The bot gets its own Hermes profile, chat, memory and skills.')}</p>
+        <p className="meta">{t('The agent gets its own Hermes profile, chat, memory and skills.')}</p>
         {error ? <p className="error-text">{error}</p> : null}
 
         <section className="pset-section">
@@ -256,7 +256,7 @@ export function NewBot({ bots, protocol, host: hostProp, onClose, onCreated, das
               ))}
             </div>
             {elsewhere ? (
-              <p className="meta">{t('Create switches to {host} and makes the bot there, from its main profile with its default model, skills and tools.', { host: elsewhere.name })}</p>
+              <p className="meta">{t('Create switches to {host} and makes the agent there, from its main profile with its default model, skills and tools.', { host: elsewhere.name })}</p>
             ) : null}
           </section>
         ) : null}
@@ -306,7 +306,7 @@ export function NewBot({ bots, protocol, host: hostProp, onClose, onCreated, das
               }}
             />
           </div>
-          <p className="meta">{t('A GIF, a short video or a picture brought to life moves on Bots Home and in Hermes Desktop.')}</p>
+          <p className="meta">{t('A GIF, a short video or a picture brought to life moves on Agents Home and in Hermes Desktop.')}</p>
           <div className="bot-faces" role="radiogroup" aria-label={t('Face')}>
             {Array.from({ length: FACE_COUNT }, (_, index) => (
               <button
@@ -322,7 +322,7 @@ export function NewBot({ bots, protocol, host: hostProp, onClose, onCreated, das
               </button>
             ))}
           </div>
-          <p className="meta">{t("Shown until the bot has a picture. Its color is the bot's color in Conduit.")}</p>
+          <p className="meta">{t("Shown until the agent has a picture. Its color is the agent's color in Conduit.")}</p>
         </section>
 
         <section className="pset-section">
@@ -331,7 +331,7 @@ export function NewBot({ bots, protocol, host: hostProp, onClose, onCreated, das
             className="pset-note"
             rows={2}
             value={description}
-            placeholder={t('What this bot is for')}
+            placeholder={t('What this agent is for')}
             onChange={e => setDescription(e.target.value)}
             aria-label={t('Description')}
           />
@@ -347,7 +347,7 @@ export function NewBot({ bots, protocol, host: hostProp, onClose, onCreated, das
             onChange={e => setSoul(e.target.value)}
             aria-label={t('Personality')}
           />
-          <p className="meta">{t("Saved as the bot's SOUL.md.")}</p>
+          <p className="meta">{t("Saved as the agent's SOUL.md.")}</p>
         </section>
 
         <section className="pset-section">
@@ -394,8 +394,8 @@ export function NewBot({ bots, protocol, host: hostProp, onClose, onCreated, das
                   'Shared keys and accounts stay one set with the main profile, so a sign-in refresh in one never signs the other out. Turn it off for a separate copy.'
                 )
               : noSkills
-                ? t("A fresh profile starts with Hermes' default tools. Edit the bot afterwards to change them.")
-                : t("A fresh profile starts with Hermes' bundled skills and default tools. Edit the bot afterwards to change them.")}
+                ? t("A fresh profile starts with Hermes' default tools. Edit the agent afterwards to change them.")
+                : t("A fresh profile starts with Hermes' bundled skills and default tools. Edit the agent afterwards to change them.")}
           </p>
         </section>
       </div>

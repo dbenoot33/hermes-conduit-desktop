@@ -622,7 +622,7 @@ export function RoomView({ room: givenRoom, storesFiles = false, readsStoredFile
             <div className="welcome">
               <h2>{room.name}</h2>
               <span>
-                {copy && !copyTakesPosts ? copyReadOnly(copy) : t('Everyone here reads what you send. Mention a bot with @ to ask just them.')}
+                {copy && !copyTakesPosts ? copyReadOnly(copy) : t('Everyone here reads what you send. Mention an agent with @ to ask just them.')}
               </span>
             </div>
           ) : null}
@@ -954,7 +954,7 @@ export function RoomView({ room: givenRoom, storesFiles = false, readsStoredFile
         </div>
       ) : null}
       {canPick && pickable.length ? (
-        <div className="room-to" role="group" aria-label={t("To")} title={t("Only the bots you pick answer. With none picked, every bot can answer.")}>
+        <div className="room-to" role="group" aria-label={t("To")} title={t("Only the agents you pick answer. With none picked, every agent can answer.")}>
           <span className="room-to-label" aria-hidden="true">
             {t("To")}
           </span>
@@ -996,7 +996,7 @@ export function RoomView({ room: givenRoom, storesFiles = false, readsStoredFile
         wrapReply={(reply, draft) => roomReplyText(reply.text, reply.author, draft)}
         address={(draft) => addressing(draft, picked, room.members)}
         mentions={mentions}
-        slashNote={t("Rooms don’t run slash commands, so this goes to the bots as written.")}
+        slashNote={t("Rooms don’t run slash commands, so this goes to the agents as written.")}
       />
       )}
     </main>

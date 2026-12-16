@@ -9,7 +9,7 @@ const ROWS: Record<HotkeyName, { label: () => string; caption: () => string; set
   liveCall: {
     setting: 'keys.liveCall',
     label: () => t('Live Call'),
-    caption: () => t('Starts a live call with the bot open in Conduit, in a small window over other apps. The tray menu has it too.')
+    caption: () => t('Starts a live call with the agent open in Conduit, in a small window over other apps. The tray menu has it too.')
   },
   liveCallHere: {
     setting: 'keys.liveCallHere',

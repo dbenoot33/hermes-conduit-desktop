@@ -86,7 +86,7 @@ export function SharedBrowserSetting({ bots, host }: { bots: readonly { name: st
           <option value="beside">{t('Beside the chat')}</option>
           <option value="window">{t('Its own window')}</option>
         </Select>
-        <p className="meta">{t('Where the globe at the top of a chat opens the bot’s browser. The side panel’s Browser tab is there either way.')}</p>
+        <p className="meta">{t('Where the globe at the top of a chat opens the agent’s browser. The side panel’s Browser tab is there either way.')}</p>
       </dd>
       <dt data-setting="browser.calls">{t('Voice calls')}</dt>
       <dd>
@@ -129,7 +129,7 @@ export function SharedBrowserSetting({ bots, host }: { bots: readonly { name: st
     setCopied(current => noteCopied(current, key, signinsCopiedNote(result, from.name, name)))
   }
   const clear = async () => {
-    if (!(await ask(`${t('Clear {bot}’s browsing data?', { bot: name })}\n\n${t('This closes its tabs and signs its browser out of every site.')}`, { confirm: t('Clear'), destructive: true }))) return
+    if (!(await ask(`${t('Clear {agent}’s browsing data?', { agent: name })}\n\n${t('This closes its tabs and signs its browser out of every site.')}`, { confirm: t('Clear'), destructive: true }))) return
     await window.conduit.browser.clear(key).catch(() => undefined)
     setCleared(key)
   }
@@ -140,29 +140,29 @@ export function SharedBrowserSetting({ bots, host }: { bots: readonly { name: st
         {linksRow}
         {bots.length > 1 && (
           <>
-            <dt data-setting="browser.bot">{t('Bot')}</dt>
+            <dt data-setting="browser.bot">{t('Agent')}</dt>
             <dd>
-              <Select value={bot.name} onChange={setPicked} aria-label={t('Bot')}>
+              <Select value={bot.name} onChange={setPicked} aria-label={t('Agent')}>
                 {bots.map(each => (
                   <option key={each.name} value={each.name}>
                     {each.title || each.name}
                   </option>
                 ))}
               </Select>
-              <p className="meta">{t('Each bot has a browser of its own: its tabs, its sign-ins, and what it may do there without asking.')}</p>
+              <p className="meta">{t('Each agent has a browser of its own: its tabs, its sign-ins, and what it may do there without asking.')}</p>
             </dd>
           </>
         )}
-        <dt data-setting="browser.guard">{t('Ask before the bot presses')}</dt>
+        <dt data-setting="browser.guard">{t('Ask before the agent presses')}</dt>
         <dd>
-          <Select value={guard?.level ?? 'ask'} onChange={setLevel} disabled={!guard} aria-label={t('Ask before the bot presses')}>
+          <Select value={guard?.level ?? 'ask'} onChange={setLevel} disabled={!guard} aria-label={t('Ask before the agent presses')}>
             <option value="ask">{t('What buys, sends or deletes')}</option>
             <option value="every">{t('Everything')}</option>
             <option value="never">{t('Nothing (never ask)')}</option>
           </Select>
           <p className="meta">
             {guard?.level === 'never'
-              ? t('{bot} can buy, send and delete in its browser without asking you.', { bot: name })
+              ? t('{agent} can buy, send and delete in its browser without asking you.', { agent: name })
               : t('A press that’s held waits for your OK on a card in the chat, and nothing is pressed until you answer. Your own clicks are never held.')}
           </p>
         </dd>
@@ -183,7 +183,7 @@ export function SharedBrowserSetting({ bots, host }: { bots: readonly { name: st
           ) : (
             <p className="meta">{t('Nothing yet. “Always allow” on a card adds its site here.')}</p>
           )}
-          {guard?.level === 'every' && guard.always.length > 0 && <p className="meta">{t('Not used while the bot asks before everything.')}</p>}
+          {guard?.level === 'every' && guard.always.length > 0 && <p className="meta">{t('Not used while the agent asks before everything.')}</p>}
         </dd>
         <dt data-setting="browser.signins">{t('Sign-ins from your browser')}</dt>
         <dd>
@@ -207,13 +207,13 @@ export function SharedBrowserSetting({ bots, host }: { bots: readonly { name: st
             {copied[key] ??
               (sources && !offered?.length
                 ? noSigninSourceNote(sources.filter(each => each.locked), name)
-                : t('Signs {bot}’s browser in where you’re signed in in your own browser, passkey and Google sign-ins included. Your passwords stay there. Copy again for newer sign-ins.', { bot: name }))}
+                : t('Signs {agent}’s browser in where you’re signed in in your own browser, passkey and Google sign-ins included. Your passwords stay there. Copy again for newer sign-ins.', { agent: name }))}
           </p>
         </dd>
         <dt data-setting="browser.data">{t('Browsing data')}</dt>
         <dd>
           <button className="secondary danger" onClick={() => void clear()}>{t('Clear Browsing Data…')}</button>
-          <p className="meta">{cleared === key ? t('Cleared.') : t('Closes {bot}’s tabs and signs its browser out of every site.', { bot: name })}</p>
+          <p className="meta">{cleared === key ? t('Cleared.') : t('Closes {agent}’s tabs and signs its browser out of every site.', { agent: name })}</p>
         </dd>
       </dl>
     </section>

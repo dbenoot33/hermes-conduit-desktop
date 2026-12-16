@@ -58,7 +58,7 @@ describe('rooms with people you’ve linked, before they start', () => {
     expect(draftLine({ ...draft, people: [draft.people[1]!] })).toBe('Starting…')
     expect(draftLine({ ...draft, status: 'ended', reason: 'too_few' })).toBe("Nobody else joined, so it didn't start")
     expect(personStatus(draft.people[1]!)).toBe('Joined with Kuro')
-    expect(personStatus({ ...draft.people[1]!, justMe: true })).toBe('Joined without their bots')
+    expect(personStatus({ ...draft.people[1]!, justMe: true })).toBe('Joined without their agents')
     expect(personStatus(draft.people[0]!)).toBe("Hasn't answered yet")
     expect(personStatus({ ...draft.people[0]!, status: 'mystery' })).toBeNull()
     expect(canStartNow(draft)).toBe(true)

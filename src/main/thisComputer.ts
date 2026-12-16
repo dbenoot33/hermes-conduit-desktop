@@ -705,7 +705,7 @@ a{text-decoration:none;padding:7px 14px;border-radius:10px;font-weight:600;-webk
 a.no,a.once{color:var(--text);background:var(--soft);border:1px solid var(--line)}
 a.yes{color:var(--ink);background:var(--accent)}
 a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-</style><div class="card"><div class="top"><div class="face">${initial}</div><div><p class="kicker">${esc(t('Run on this computer'))}</p><h1>${esc(t('Allow {bot} to work on this computer?', { bot: ask.bot }))}</h1></div></div><div class="body"><p>${esc(t('Hermes: {host}', { host: ask.hermes }))}</p><p class="what">${esc(summary)}</p>${detail}</div><div class="actions"><a class="no" href="${ASK_URL}deny" autofocus>${esc(t('Don’t Allow'))}</a><a class="once" href="${ASK_URL}once">${esc(t('Allow Once'))}</a><a class="yes" href="${ASK_URL}chat">${esc(t('Allow in This Chat'))}</a></div></div>`)
+</style><div class="card"><div class="top"><div class="face">${initial}</div><div><p class="kicker">${esc(t('Run on this computer'))}</p><h1>${esc(t('Allow {agent} to work on this computer?', { agent: ask.bot }))}</h1></div></div><div class="body"><p>${esc(t('Hermes: {host}', { host: ask.hermes }))}</p><p class="what">${esc(summary)}</p>${detail}</div><div class="actions"><a class="no" href="${ASK_URL}deny" autofocus>${esc(t('Don’t Allow'))}</a><a class="once" href="${ASK_URL}once">${esc(t('Allow Once'))}</a><a class="yes" href="${ASK_URL}chat">${esc(t('Allow in This Chat'))}</a></div></div>`)
 }
 
 /** Hermes asked this app something on a dashboard's socket: a `device.*` request's answer, or null for any other. */

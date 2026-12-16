@@ -223,7 +223,7 @@ function QuickChat({ status, onNew }: { status: ConnectionStatus; onNew: () => v
       ? [
           {
             key: 'bot',
-            label: `${t('Bot')}: ${shownBot?.title ?? t('Hermes')}`,
+            label: `${t('Agent')}: ${shownBot?.title ?? t('Hermes')}`,
             items: () =>
               choices.map(bot => ({
                 key: bot.name,

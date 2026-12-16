@@ -57,7 +57,7 @@ export function BotHolds({ bot, botName, host }: { bot: string; botName: string;
     } catch (e) {
       if (generation.current !== mine) return
       if ((e as { code?: unknown }).code === 404) setMissing(true)
-      else setError(t('Couldn’t read the bot directory.'))
+      else setError(t('Couldn’t read the agent directory.'))
     }
   }
 
@@ -87,7 +87,7 @@ export function BotHolds({ bot, botName, host }: { bot: string; botName: string;
 
   const remove = async (hold: Hold) => {
     const sure = await ask(
-      `${t('Remove from the directory?')}\n\n${t('Your other bots stop finding “{title}”. {bot} keeps whatever it is; it can register it again.', { title: hold.title, bot: botName })}`,
+      `${t('Remove from the directory?')}\n\n${t('Your other agents stop finding “{title}”. {agent} keeps whatever it is; it can register it again.', { title: hold.title, agent: botName })}`,
       { confirm: t('Remove'), destructive: true, signal: leaving.current?.signal }
     )
     if (!sure || leaving.current?.signal.aborted) return
@@ -111,8 +111,8 @@ export function BotHolds({ bot, botName, host }: { bot: string; botName: string;
     <section className="pset-section bot-holds">
       <h2>{t('Holds')}</h2>
       <p className="meta">
-        {t('What {bot} told the bot directory it has, keeps or can get, so your other bots know to ask it. Only titles, short descriptions and where things are, never their contents.', {
-          bot: botName
+        {t('What {agent} told the agent directory it has, keeps or can get, so your other agents know to ask it. Only titles, short descriptions and where things are, never their contents.', {
+          agent: botName
         })}
       </p>
       {error ? <p className="error-text">{error}</p> : null}
@@ -125,7 +125,7 @@ export function BotHolds({ bot, botName, host }: { bot: string; botName: string;
           <p className="meta">{t('Loading…')}</p>
         )
       ) : holds.entries.length === 0 ? (
-        <p className="meta">{t('Nothing registered yet. {bot} adds what it holds when another bot may need it.', { bot: botName })}</p>
+        <p className="meta">{t('Nothing registered yet. {agent} adds what it holds when another agent may need it.', { agent: botName })}</p>
       ) : (
         <>
           <ul className="bot-holds-list">
@@ -147,10 +147,10 @@ export function BotHolds({ bot, botName, host }: { bot: string; botName: string;
                     : hold.standing.kind === 'needsConfirmation'
                       ? t('Needs confirmation, last confirmed {when}', { when: when(hold.standing.since) })
                       : hold.standing.kind === 'noLongerHeld'
-                        ? t('{bot} said it no longer has this', { bot: botName })
+                        ? t('{agent} said it no longer has this', { agent: botName })
                         : hold.standing.to
-                          ? t('{bot} said it moved to {place}', { bot: botName, place: hold.standing.to })
-                          : t('{bot} said it moved', { bot: botName })}
+                          ? t('{agent} said it moved to {place}', { agent: botName, place: hold.standing.to })
+                          : t('{agent} said it moved', { agent: botName })}
                 </span>
                 {hold.fileCheck ? (
                   <span className={`meta${hold.fileCheck.present ? '' : ' bot-hold-standing warn'}`}>
@@ -205,7 +205,7 @@ export function BotHolds({ bot, botName, host }: { bot: string; botName: string;
                         {other.name}
                       </label>
                     ))}
-                    <p className="meta">{t('These bots can find it in the directory. Finding it doesn’t give them what it is: they still have to ask.')}</p>
+                    <p className="meta">{t('These agents can find it in the directory. Finding it doesn’t give them what it is: they still have to ask.')}</p>
                     <div className="bot-hold-head">
                       <button className="secondary" onClick={() => setPicking(null)}>
                         {t('Cancel')}

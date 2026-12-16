@@ -104,7 +104,7 @@ export function MemoryPage({ bots, profile: initialProfile, onBack }: Props) {
         <h1>{t('Memory & delegation')}</h1>
         <span className="spacer" />
         {bots.length > 1 ? (
-          <Select className="language-select" value={profile} aria-label={t('Bot')} onChange={picked => setProfile(picked)}>
+          <Select className="language-select" value={profile} aria-label={t('Agent')} onChange={picked => setProfile(picked)}>
             {bots.map(bot => (
               <option key={bot.name} value={bot.name}>
                 {bot.title}

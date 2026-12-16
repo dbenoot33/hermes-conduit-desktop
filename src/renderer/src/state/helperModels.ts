@@ -90,7 +90,7 @@ function builtIn(task: string): { title: string; caption: string } | null {
     case 'conduit_work_watch':
       return {
         title: t('Conduit work watch'),
-        caption: t('Reads what a bot’s workstreams report while they work and tells its Bot Chat when one may affect another.')
+        caption: t('Reads what an agent’s workstreams report while they work and tells its Agent Chat when one may affect another.')
       }
     default:
       return null

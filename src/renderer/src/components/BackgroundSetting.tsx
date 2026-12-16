@@ -387,7 +387,7 @@ function PickEditor({
           <span className="bg-glow-dot" aria-hidden="true" />
           {t('Glow in the profile’s color')}
         </span>
-        <p className="meta">{t('The soft light behind the window follows the profile you’re in. Change a profile’s color in Edit Bot › Background glow.')}</p>
+        <p className="meta">{t('The soft light behind the window follows the profile you’re in. Change a profile’s color in Edit Agent › Background glow.')}</p>
       </div>
     )
   } else if (kind === 'picture') {

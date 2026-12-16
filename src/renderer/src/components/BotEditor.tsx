@@ -335,7 +335,7 @@ export function BotEditor({ bot, among = [], host: hostProp, onClose, onSaved }:
         void loadDetails()
       } else onClose()
     } catch (e) {
-      if (!signal?.aborted) setError(t('Could not save the bot: {error}', { error: message(e) }))
+      if (!signal?.aborted) setError(t('Could not save the agent: {error}', { error: message(e) }))
     } finally {
       if (!signal?.aborted) setSaving(false)
     }
@@ -352,7 +352,7 @@ export function BotEditor({ bot, among = [], host: hostProp, onClose, onSaved }:
           <button className="staged-remove" aria-label={t('Back')} title={t('Back')} onClick={onClose}>
             <Icon name="back" />
           </button>
-          <h1>{t('Edit Bot')}</h1>
+          <h1>{t('Edit Agent')}</h1>
           <span className="spacer" />
           <button className="secondary" onClick={onClose} disabled={saving}>
             {t('Cancel')}
@@ -408,7 +408,7 @@ export function BotEditor({ bot, among = [], host: hostProp, onClose, onSaved }:
               }}
             />
           </div>
-          <p className="meta">{t('A GIF, a short video or a picture brought to life moves on Bots Home and in Hermes Desktop.')}</p>
+          <p className="meta">{t('A GIF, a short video or a picture brought to life moves on Agents Home and in Hermes Desktop.')}</p>
         </section>
 
         <section className="pset-section">
@@ -431,13 +431,13 @@ export function BotEditor({ bot, among = [], host: hostProp, onClose, onSaved }:
               )
             })}
           </div>
-          <p className="meta">{t("Shown until the bot has a picture. Its color is the bot's color in Conduit.")}</p>
+          <p className="meta">{t("Shown until the agent has a picture. Its color is the agent's color in Conduit.")}</p>
         </section>
 
         <section className="pset-section">
           <h2>{t('Pet')}</h2>
           <PetPicker profile={bot.name} botTitle={draft.title.trim() || bot.title} host={pageHost} />
-          <p className="meta">{t('The bot’s own pet from Hermes’ petdex gallery, shown by its face and floating over the window while its chat is open. Hermes’ terminal and Hermes Desktop show the same one.')}</p>
+          <p className="meta">{t('The agent’s own pet from Hermes’ petdex gallery, shown by its face and floating over the window while its chat is open. Hermes’ terminal and Hermes Desktop show the same one.')}</p>
         </section>
 
         <section className="pset-section">
@@ -450,7 +450,7 @@ export function BotEditor({ bot, among = [], host: hostProp, onClose, onSaved }:
               </button>
             ) : null}
           </div>
-          <p className="meta">{t("Kept on this computer. Automatic takes the picture's main color, else the bot's color.")}</p>
+          <p className="meta">{t("Kept on this computer. Automatic takes the picture's main color, else the agent's color.")}</p>
         </section>
 
         <section className="pset-section">
@@ -494,7 +494,7 @@ export function BotEditor({ bot, among = [], host: hostProp, onClose, onSaved }:
               </select>
             )
           })()}
-          <p className="meta">{t('The Bots list shows the bot under this heading.')}</p>
+          <p className="meta">{t('The Agents list shows the agent under this heading.')}</p>
         </section>
 
         <section className="pset-section">
@@ -503,7 +503,7 @@ export function BotEditor({ bot, among = [], host: hostProp, onClose, onSaved }:
             className="pset-note"
             rows={2}
             value={draft.description}
-            placeholder={t('What this bot is for')}
+            placeholder={t('What this agent is for')}
             onChange={e => update({ description: e.target.value })}
             aria-label={t('Description')}
           />
@@ -523,7 +523,7 @@ export function BotEditor({ bot, among = [], host: hostProp, onClose, onSaved }:
           ) : null}
           {details ? null : detailsError ? (
             <div className="pset-row">
-              <span className="meta">{t("Could not load this bot's personality.")}</span>
+              <span className="meta">{t("Could not load this agent's personality.")}</span>
               <button className="secondary" onClick={() => void loadDetails()}>
                 {t('Try Again')}
               </button>
@@ -531,7 +531,7 @@ export function BotEditor({ bot, among = [], host: hostProp, onClose, onSaved }:
           ) : shown ? null : (
             <p className="meta">{t('Loading…')}</p>
           )}
-          <p className="meta">{t("Saved as the bot's SOUL.md.")}</p>
+          <p className="meta">{t("Saved as the agent's SOUL.md.")}</p>
         </section>
 
         <section className="pset-section">

@@ -199,7 +199,7 @@ export function MultiplayerPage({
         <h1>{t('Multiplayer')}</h1>
         <span className="spacer" />
         {bots.length > 1 && capabilities.includes(ROOM_SETUP_CAPABILITY) ? (
-          <Select className="language-select" value={profile} aria-label={t('Bot')} onChange={picked => setProfile(picked)}>
+          <Select className="language-select" value={profile} aria-label={t('Agent')} onChange={picked => setProfile(picked)}>
             {bots.map(bot => (
               <option key={bot.name} value={bot.name}>
                 {bot.title}
@@ -352,7 +352,7 @@ function YouInRooms({ picture }: { picture: PersonPicture }) {
     <YourPicture
       picture={picture}
       title={t('You in rooms')}
-      caption={t("The people in your rooms see it beside your messages, and beside your agents' names. Their pictures and glow colors for their bots show for you the same way.")}
+      caption={t("The people in your rooms see it beside your messages, and beside your agents' names. Their pictures and glow colors for their agents show for you the same way.")}
     />
   )
 }

@@ -502,7 +502,7 @@ const usageOf = (frame: unknown): { usage?: unknown } => {
  * sends and stops. `storedId` null is a new chat, created on the first send.
  */
 /**
- * `botChat`: a new chat is the bot's one Bot Chat, made hidden and titled "Bot Chat" as the phone makes it.
+ * `botChat`: a new chat is the bot's one Bot Chat, made hidden and titled "Agent Chat" as the phone makes it.
  * `folder`: where a new chat works, a project's folder (the phone's New Chat in a project).
  */
 /** A new chat's session came back after another chat opened (the phone's "A new chat that something waits on"). */
@@ -993,7 +993,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
   const makeSession = useCallback(async (): Promise<{ sid: string; storedId: string | null }> => {
     const params: Record<string, unknown> = sessionAuthority ? { source: 'gui' } : { cols: 96, source: 'desktop' }
     if (profile) params.profile = profile
-    if (botChat) Object.assign(params, { title: 'Bot Chat', hidden: true, follow_profile_config: true })
+    if (botChat) Object.assign(params, { title: 'Agent Chat', hidden: true, follow_profile_config: true })
     else if (folder) {
       params.cwd = folder
       // Provenance for Hermes (#52589): a deliberate project/workspace pick
@@ -1616,8 +1616,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
         case 'clear':
           if (!options.botChat) return { kind: 'new' }
           // A Bot Chat is one continuous conversation: it compacts, whatever follows the command.
-          compactNote = t(
-            'Bot chats never reset, so this one is compacted instead: Hermes carries on from a summary with fresh context, and keeps its memory and skills. For a separate chat, start one in Chats.'
+          compactNote = t('Agent chats never reset, so this one is compacted instead: Hermes carries on from a summary with fresh context, and keeps its memory and skills. For a separate chat, start one in Chats.'
           )
           typed = '/compress'
           ;({ name, arg } = parseSlashCommand(typed))

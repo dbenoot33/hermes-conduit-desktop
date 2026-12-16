@@ -159,7 +159,7 @@ export function TerminalDrawer({
         active={shownId}
         label={row =>
           row === BOT_TAB
-            ? { title: t('Bot’s Commands'), icon: <Icon name="bots" />, fixed: true, hint: t('What the bot ran in this chat, read-only') }
+            ? { title: t('Agent’s Commands'), icon: <Icon name="bots" />, fixed: true, hint: t('What the agent ran in this chat, read-only') }
             : { title: row.title, icon: <Icon name="terminal" />, ended: row.exited, hint: row.exited ? t('Ended') : undefined }
         }
         onPick={row => {

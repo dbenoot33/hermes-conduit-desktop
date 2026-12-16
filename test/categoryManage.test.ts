@@ -439,7 +439,7 @@ describe('bot categories: visible ⋯ button on headings and Manage Categories (
     await click(moreButtons[0])
     expect([...host.querySelectorAll('[role="menuitem"]')].map(el => el.textContent?.trim())).toEqual(['Rename…', 'Move Earlier', 'Move Later', 'Delete Category'])
     await click([...host.querySelectorAll('[role="menuitem"]')].find(el => el.textContent?.includes('Delete Category')))
-    expect(host.querySelector('.conduit-dialog')!.textContent).toContain('Its bots move to Other, and its group chats back to Group chats.')
+    expect(host.querySelector('.conduit-dialog')!.textContent).toContain('Its agents move to Other, and its group chats back to Group chats.')
     await click(host.querySelector('.conduit-dialog button.primary.destructive'))
     expect(refileRooms).toHaveBeenCalledWith('Work', null)
     expect(file).toHaveBeenCalledWith([expect.objectContaining({ bot: expect.objectContaining({ name: 'coder' }) })], null)

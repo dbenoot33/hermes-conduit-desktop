@@ -83,15 +83,13 @@ export function quickStepsChoices(settings: WorkSettings): number[] {
 export function policyCaption(policy: Policy, bot: string): string {
   switch (policy) {
     case 'open':
-      return t(
-        '{bot} does everything in its Bot Chat, and runs work in the background only when you ask or it’s clearly long. The chat is busy while it works.',
+      return t('{agent} does everything in its Agent Chat, and runs work in the background only when you ask or it’s clearly long. The chat is busy while it works.',
         { bot }
       )
     case 'strict':
-      return t('Everything but cards, maps, notifications, memories and its questions to you runs in the background, so its Bot Chat is always free to talk.')
+      return t('Everything but cards, maps, notifications, memories and its questions to you runs in the background, so its Agent Chat is always free to talk.')
     default:
-      return t(
-        '{bot} answers and does quick things in its Bot Chat. Anything that takes longer runs in the background, and you’re told there when it’s done.',
+      return t('{agent} answers and does quick things in its Agent Chat. Anything that takes longer runs in the background, and you’re told there when it’s done.',
         { bot }
       )
   }
@@ -100,17 +98,15 @@ export function policyCaption(policy: Policy, bot: string): string {
 export function coordinationCaption(coordination: Coordination, bot: string): string {
   switch (coordination) {
     case 'ask':
-      return t(
-        '{bot} follows what each workstream finds and changes. When one affects another, it tells you what it recommends and asks before it starts, stops or redirects work.',
+      return t('{agent} follows what each workstream finds and changes. When one affects another, it tells you what it recommends and asks before it starts, stops or redirects work.',
         { bot }
       )
     case 'auto':
-      return t(
-        '{bot} keeps its workstreams in step on its own. When one affects another, it can start, stop or redirect work, and tells you in a line when it did.',
+      return t('{agent} keeps its workstreams in step on its own. When one affects another, it can start, stop or redirect work, and tells you in a line when it did.',
         { bot }
       )
     default:
-      return t('{bot} only passes on what its workstreams report.', { bot })
+      return t('{agent} only passes on what its workstreams report.', { agent: bot })
   }
 }
 
@@ -119,14 +115,13 @@ export function approvalsCaption(settings: WorkSettings, bot: string): string {
   switch (settings.approvals) {
     case 'chats':
       return off
-        ? t('Approvals are off for this bot in Hermes, so its chats and workstreams run without asking.')
-        : t('Workstreams ask for approval as this bot’s chats do in Hermes.')
+        ? t('Approvals are off for this agent in Hermes, so its chats and workstreams run without asking.')
+        : t('Workstreams ask for approval as this agent’s chats do in Hermes.')
     case 'ask':
       return off
-        ? t(
-            'Approvals are off for this bot in Hermes, so no approval card comes. Its workstreams are told to wait for your own go-ahead before a step that can’t be undone.'
+        ? t('Approvals are off for this agent in Hermes, so no approval card comes. Its workstreams are told to wait for your own go-ahead before a step that can’t be undone.'
           )
-        : t('Before a step that can’t be undone, workstreams wait for your own go-ahead, never {bot}’s alone.', { bot })
+        : t('Before a step that can’t be undone, workstreams wait for your own go-ahead, never {agent}’s alone.', { agent: bot })
     default:
       return t('Workstreams run commands without asking for approval. Commands Hermes never runs stay blocked.')
   }

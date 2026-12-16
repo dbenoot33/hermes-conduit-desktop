@@ -171,15 +171,15 @@ export async function savePolicy(http: Http, category: string, level: Level, bot
 }
 
 export function levelTitle(level: Level): string {
-  return level === 'private' ? t('Private') : level === 'selected' ? t('Selected bots') : t('My bots')
+  return level === 'private' ? t('Private') : level === 'selected' ? t('Selected agents') : t('My agents')
 }
 
 export function levelCaption(level: Level): string {
   return level === 'private'
-    ? t('Only the bot that registered it, and you.')
+    ? t('Only the agent that registered it, and you.')
     : level === 'selected'
-      ? t('The bots you pick.')
-      : t('All your bots on this Hermes.')
+      ? t('The agents you pick.')
+      : t('All your agents on this Hermes.')
 }
 
 export function categoryTitle(category: string): string {

@@ -287,8 +287,8 @@ export function roomItems(room: Room | null, events: readonly RoomEvent[], copy?
         key: event.eventId,
         tone: 'error',
         text: reason
-          ? t('{bot} couldn’t answer: {reason}', { bot: memberName(room, memberId, t('A bot')), reason })
-          : t('{bot} couldn’t answer.', { bot: memberName(room, memberId, t('A bot')) })
+          ? t('{agent} couldn’t answer: {reason}', { agent: memberName(room, memberId, t('An agent')), reason })
+          : t('{agent} couldn’t answer.', { agent: memberName(room, memberId, t('An agent')) })
       })
     } else if (event.kind === 'room.renamed') {
       const name = str(event.payload.name)

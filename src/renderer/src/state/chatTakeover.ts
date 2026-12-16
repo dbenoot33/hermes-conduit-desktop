@@ -80,7 +80,7 @@ export function openElsewhereMessage(who: Owner): string {
     case 'terminal':
       return t('This chat is open in a Hermes terminal. Take it over to send from here.')
     case 'otherBot':
-      return t('This bot is answering a message from another bot. Take the chat over, and Conduit sends yours when it finishes.')
+      return t('This agent is answering a message from another agent. Take the chat over, and Conduit sends yours when it finishes.')
     default:
       return t('This chat is open in another Hermes window. Take it over to send from here.')
   }
@@ -93,7 +93,7 @@ export function takingOverMessage(who: Owner): string {
     case 'terminal':
       return t("Taking this chat over from a Hermes terminal. If it's replying, Conduit waits for the reply to finish.")
     case 'otherBot':
-      return t('This bot is answering a message from another bot. Conduit sends yours when it finishes.')
+      return t('This agent is answering a message from another agent. Conduit sends yours when it finishes.')
     default:
       return t("Taking this chat over from another Hermes window. If it's replying, Conduit waits for the reply to finish.")
   }
@@ -106,7 +106,7 @@ export function stillReplyingMessage(who: Owner): string {
     case 'terminal':
       return t('A Hermes terminal is still replying in this chat. Try again when it finishes.')
     case 'otherBot':
-      return t('This bot is still answering a message from another bot. Try again when it finishes.')
+      return t('This agent is still answering a message from another agent. Try again when it finishes.')
     default:
       return t('Another Hermes window is still replying in this chat. Try again when it finishes.')
   }

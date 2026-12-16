@@ -136,7 +136,7 @@ export function Home({ onOpen, onAgents, tip }: { onOpen: (id: string) => void; 
               </span>
               <span>
                 <b>{t('Start from a chat')}</b>
-                <span className="dim">{t('Connect Claude, Codex or a Hermes bot. It opens the production here, and you direct it from the Stage.')}</span>
+                <span className="dim">{t('Connect Claude, Codex or a Hermes agent. It opens the production here, and you direct it from the Stage.')}</span>
               </span>
             </button>
           </div>

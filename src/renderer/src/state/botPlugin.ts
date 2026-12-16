@@ -55,7 +55,7 @@ export async function turnOnBotPlugin(http: Http, name: string): Promise<string 
   try {
     return botPluginState(await http('POST', BOT_PLUGIN_PATH, { name }, TURN_ON_TIMEOUT_MS))?.on
       ? null
-      : t('Hermes still has the plugin off for this bot. Try again.')
+      : t('Hermes still has the plugin off for this agent. Try again.')
   } catch (e) {
     return message(e)
   }
@@ -71,7 +71,7 @@ export async function turnOnPluginForNewBot(http: Http, name: string, startsFres
   const step = newBotStep(status, startsFresh)
   if (step === 'nothing') return null
   if (step === 'askForUpdate') {
-    return t("Conduit's features need the Conduit plugin turned on for this bot. Update the plugin, then turn it on in Edit Bot.")
+    return t("Conduit's features need the Conduit plugin turned on for this agent. Update the plugin, then turn it on in Edit Agent.")
   }
   const state = await http('GET', botPluginPath(name), undefined, 30_000)
     .then(botPluginState)
@@ -90,5 +90,5 @@ export async function turnOnPluginForNewBot(http: Http, name: string, startsFres
     )
   }
   const failure = await turnOnBotPlugin(http, name)
-  return failure ? t("The Conduit plugin wasn't turned on for this bot: {error} Edit the bot to try again.", { error: failure }) : null
+  return failure ? t("The Conduit plugin wasn't turned on for this agent: {error} Edit the agent to try again.", { error: failure }) : null
 }

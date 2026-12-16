@@ -19,7 +19,7 @@ export function createBrowserWindow(bot: BrowserBot, onClosed: () => void): Brow
     minWidth: 480,
     minHeight: 360,
     show: false,
-    title: bot.botName ? t('{bot}’s Browser', { bot: bot.botName }) : t('Browser'),
+    title: bot.botName ? t('{agent}’s Browser', { agent: bot.botName }) : t('Browser'),
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0b0d12' : '#f5f5f7',
     autoHideMenuBar: true,
     webPreferences: {

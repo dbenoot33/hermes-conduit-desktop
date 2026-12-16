@@ -105,7 +105,7 @@ export function ConfigPage({ title, subtitle, sections, bots, profile: initialPr
         <h1>{title}</h1>
         <span className="spacer" />
         {bots.length > 1 ? (
-          <Select className="language-select" value={profile} aria-label={t('Bot')} onChange={picked => setProfile(picked)}>
+          <Select className="language-select" value={profile} aria-label={t('Agent')} onChange={picked => setProfile(picked)}>
             {bots.map(bot => (
               <option key={bot.name} value={bot.name}>
                 {bot.title}

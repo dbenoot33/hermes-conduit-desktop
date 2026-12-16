@@ -85,10 +85,10 @@ export const SETTINGS_PAGES: Record<Exclude<SettingsPage, 'main'>, PageInfo> = {
   advanced: { title: () => t('Advanced'), detail: () => t('Turn limits, terminal, and tool output'), needs: 'connected' },
   // What Hermes can see & do.
   pulse: { title: () => t('Pulse'), detail: () => t('When Pulse speaks up'), needs: 'connected' },
-  browser: { title: () => t('Browser & this computer'), detail: () => t('The browser bots share with you, control of this computer, and Conduit Studio') },
+  browser: { title: () => t('Browser & this computer'), detail: () => t('The browser agents share with you, control of this computer, and Conduit Studio') },
   // People.
   multiplayer: { title: () => t('Multiplayer'), detail: () => t("Rooms with other people's agents"), needs: 'links' },
-  directory: { title: () => t('Bot directory'), detail: () => t('Who can find what your bots have'), needs: 'directory' },
+  directory: { title: () => t('Agent directory'), detail: () => t('Who can find what your agents have'), needs: 'directory' },
   // This app.
   appearance: { title: () => t('Appearance'), detail: () => t('Choose how Conduit appears across the app.') },
   notifications: { title: () => t('Notifications'), detail: () => t('When a reply finishes or something needs you, and the icon badge') },
@@ -157,17 +157,17 @@ function drawnSettings(): IndexedSetting[] {
     // Browser & this computer: Control from Hermes, then each bot's guard in the browser it shares with the user.
     {
       id: 'browser.pcControl',
-      label: t('Let bots control this computer'),
+      label: t('Let agents control this computer'),
       page: 'browser',
       section: t('Control from Hermes'),
-      terms: [t('Bots you pick can see this screen, click and type, wherever their Hermes runs')]
+      terms: [t('Agents you pick can see this screen, click and type, wherever their Hermes runs')]
     },
     {
       id: 'browser.thisComputer',
-      label: t('Let bots run commands on this computer'),
+      label: t('Let agents run commands on this computer'),
       page: 'browser',
       section: t('Run on this computer'),
-      terms: [t('Bots you pick can run commands and read and edit files here, from a Hermes on another computer')]
+      terms: [t('Agents you pick can run commands and read and edit files here, from a Hermes on another computer')]
     },
     {
       id: 'browser.studio',
@@ -184,8 +184,8 @@ function drawnSettings(): IndexedSetting[] {
       terms: [t('Use the Workbench'), t('Turn off'), t('Code'), t('Terminal')]
     },
     { id: 'browser.pcName', label: t('This computer’s name'), page: 'browser', section: t('Control from Hermes') },
-    { id: 'browser.pcBots', label: t('Bots allowed'), page: 'browser', section: t('Control from Hermes') },
-    { id: 'browser.thisComputerBots', label: t('Bots allowed'), page: 'browser', section: t('Run on this computer') },
+    { id: 'browser.pcBots', label: t('Agents allowed'), page: 'browser', section: t('Control from Hermes') },
+    { id: 'browser.thisComputerBots', label: t('Agents allowed'), page: 'browser', section: t('Run on this computer') },
     {
       id: 'browser.links',
       label: t('Open links in'),
@@ -198,7 +198,7 @@ function drawnSettings(): IndexedSetting[] {
       label: t('Browser button opens'),
       page: 'browser',
       section: t('Browser'),
-      terms: [t('Beside the chat'), t('Its own window'), t('Where the globe at the top of a chat opens the bot’s browser. The side panel’s Browser tab is there either way.')]
+      terms: [t('Beside the chat'), t('Its own window'), t('Where the globe at the top of a chat opens the agent’s browser. The side panel’s Browser tab is there either way.')]
     },
     {
       id: 'browser.calls',
@@ -210,10 +210,10 @@ function drawnSettings(): IndexedSetting[] {
         t('In a call, the voice is told which page is showing here, and can open a page, scroll it and go back on its own. With this on, it can also read the page to you: the page’s text then goes to the company that runs the call’s voice. Applies to the next call.')
       ]
     },
-    { id: 'browser.bot', label: t('Bot'), page: 'browser', section: t('Browser'), terms: [t('Each bot has a browser of its own: its tabs, its sign-ins, and what it may do there without asking.')], needs: 'connected' },
+    { id: 'browser.bot', label: t('Agent'), page: 'browser', section: t('Browser'), terms: [t('Each agent has a browser of its own: its tabs, its sign-ins, and what it may do there without asking.')], needs: 'connected' },
     {
       id: 'browser.guard',
-      label: t('Ask before the bot presses'),
+      label: t('Ask before the agent presses'),
       page: 'browser',
       section: t('Browser'),
       terms: [t('What buys, sends or deletes'), t('Everything'), t('Nothing (never ask)'), t('A press that’s held waits for your OK on a card in the chat, and nothing is pressed until you answer. Your own clicks are never held.')],
@@ -347,7 +347,7 @@ function drawnSettings(): IndexedSetting[] {
       id: 'directory.categories',
       label: t('Who can find what'),
       page: 'directory',
-      terms: [t('Private'), t('Selected bots'), t('My bots'), t('Documents'), t('Identity documents'), t('Health'), t('Finance'), t('Accounts and access'), t('Inventories'), t('Knowledge'), t('Duties')]
+      terms: [t('Private'), t('Selected agents'), t('My agents'), t('Documents'), t('Identity documents'), t('Health'), t('Finance'), t('Accounts and access'), t('Inventories'), t('Knowledge'), t('Duties')]
     },
     { id: 'pulse.enabled', label: t('Pulse'), page: 'pulse', terms: [t('Pulse is running on the dashboard.')] },
     { id: 'pulse.howOften', label: t('How often'), page: 'pulse', section: t('When Pulse speaks up'), fallback: 'pulse.enabled' },
@@ -363,7 +363,7 @@ function drawnSettings(): IndexedSetting[] {
     { id: 'pulse.quietDays', label: t('Quiet days'), page: 'pulse', section: pulseQuiet, fallback: 'pulse.enabled' },
     { id: 'pulse.vacation', label: t('Vacation'), page: 'pulse', section: pulseQuiet, terms: [t('Back on')], fallback: 'pulse.enabled' },
     { id: 'pulse.night', label: t('Night'), page: 'pulse', section: pulseQuiet, terms: [t('Night starts'), t('Night ends')], fallback: 'pulse.enabled' },
-    { id: 'pulse.doIt', label: t('Where "Do it" opens'), page: 'pulse', section: t('Do it'), terms: [t('New chat'), t('Bot Chat')], fallback: 'pulse.enabled' },
+    { id: 'pulse.doIt', label: t('Where "Do it" opens'), page: 'pulse', section: t('Do it'), terms: [t('New chat'), t('Agent Chat')], fallback: 'pulse.enabled' },
     { id: 'pulse.note', label: t('What you want from Pulse'), page: 'pulse', terms: [t('Note to Pulse')], fallback: 'pulse.enabled' },
     { id: 'pulse.profiles', label: t('Profiles'), page: 'pulse', section: t('What Pulse reads'), terms: [t('Leave out')], fallback: 'pulse.enabled' },
     { id: 'pulse.memory', label: t('Memory'), page: 'pulse', section: t('What Pulse reads'), terms: [t('What Pulse remembers')], fallback: 'pulse.enabled' },
@@ -399,8 +399,8 @@ function drawnSettings(): IndexedSetting[] {
     { id: 'appearance.faceShape', label: t('Avatar shape'), page: 'appearance', terms: [t('Squircle'), t('Circle')] },
     { id: 'appearance.pets', label: t('Pets'), page: 'appearance', terms: ['petdex', t('Size')] },
     { id: 'appearance.showPets', label: t('Show pets on this computer'), page: 'appearance' },
-    { id: 'appearance.petPictures', label: t('Use pets as bots’ pictures'), page: 'appearance', fallback: 'appearance.showPets' },
-    { id: 'appearance.petsRoam', label: t('Let the pet wander the window while its bot rests'), page: 'appearance', fallback: 'appearance.showPets' },
+    { id: 'appearance.petPictures', label: t('Use pets as agents’ pictures'), page: 'appearance', fallback: 'appearance.showPets' },
+    { id: 'appearance.petsRoam', label: t('Let the pet wander the window while its agent rests'), page: 'appearance', fallback: 'appearance.showPets' },
     {
       id: 'appearance.petBubble',
       label: t('Speech bubble'),

@@ -202,7 +202,7 @@ export function BotCommands({ steps, at, shown }: { steps: TimelineStep[]; at: s
           </div>
         ))
       ) : (
-        <div className="bench-note">{t('The commands the bot runs in this chat show here, with what they wrote.')}</div>
+        <div className="bench-note">{t('The commands the agent runs in this chat show here, with what they wrote.')}</div>
       )}
     </div>
   )

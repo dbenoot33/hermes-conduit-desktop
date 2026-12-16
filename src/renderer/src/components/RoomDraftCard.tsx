@@ -129,7 +129,7 @@ export function RoomDraftCard({
         ) : null}
         {draft.agents.length ? (
           <>
-            <h3>{t('Your bots')}</h3>
+            <h3>{t('Your agents')}</h3>
             {draft.agents.map((agent, i) => (
               <p key={i}>{agent}</p>
             ))}

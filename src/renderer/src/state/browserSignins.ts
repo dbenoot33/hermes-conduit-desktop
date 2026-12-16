@@ -31,12 +31,12 @@ export function noteCopied(notes: CopiedNotes, key: string, text: string): Copie
 export function signinsCopiedNote(copied: SigninsCopied, browser: string, bot: string): string {
   if (copied.ok)
     return copied.copied === 0 && copied.skipped > 0
-      ? t('{browser}’s sign-ins were found, but {bot}’s browser didn’t take them. Try again in a moment.', { browser, bot })
+      ? t('{browser}’s sign-ins were found, but {agent}’s browser didn’t take them. Try again in a moment.', { browser, agent: bot })
       : copied.copied === 0
         ? t('{browser} isn’t signed in to any site on this computer.', { browser })
-        : t('Copied your sign-ins from {browser}. Reload a page in {bot}’s browser to see it signed in.', { browser, bot })
+        : t('Copied your sign-ins from {browser}. Reload a page in {agent}’s browser to see it signed in.', { browser, agent: bot })
   if (copied.failure === 'in-use') return t('{browser} is holding its sign-ins right now. Quit {browser}, then copy again.', { browser })
-  if (copied.failure === 'locked') return t('{browser} won’t share its sign-ins with other apps on this computer. Sign in to the site in {bot}’s browser instead.', { browser, bot })
+  if (copied.failure === 'locked') return t('{browser} won’t share its sign-ins with other apps on this computer. Sign in to the site in {agent}’s browser instead.', { browser, agent: bot })
   if (copied.failure === 'failed') return t('{browser}’s sign-ins couldn’t be copied. Try again in a moment.', { browser })
   if (copied.failure === 'not-found') return t('{browser} isn’t on this computer anymore.', { browser })
   // A browser that never started didn't answer either, but nothing was there to answer: "couldn't be copied" fits it better (desktop#1162).
@@ -52,6 +52,6 @@ export function noSigninSourceNote(locked: readonly SigninSource[], bot: string)
   if (!locked.length) return t('Firefox, Chrome, Edge, Brave or Chromium on this computer can share its sign-ins here. None was found.')
   const browsers = new Intl.ListFormat(locale(), { type: 'conjunction' }).format(locked.map(each => each.name))
   return locked.length === 1
-    ? t('{browsers} won’t share its sign-ins with other apps on this computer. Sign in to sites in {bot}’s browser instead.', { browsers, bot })
-    : t('{browsers} won’t share their sign-ins with other apps on this computer. Sign in to sites in {bot}’s browser instead.', { browsers, bot })
+    ? t('{browsers} won’t share its sign-ins with other apps on this computer. Sign in to sites in {agent}’s browser instead.', { browsers, agent: bot })
+    : t('{browsers} won’t share their sign-ins with other apps on this computer. Sign in to sites in {agent}’s browser instead.', { browsers, agent: bot })
 }

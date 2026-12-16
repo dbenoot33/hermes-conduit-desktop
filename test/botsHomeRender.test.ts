@@ -91,7 +91,7 @@ describe('the Bots screen search', () => {
       onOpen: () => {}, onOpenRoom: () => {}, onCreateRoom: async () => ({}), side: {}
     } as never))
     expect(html).toContain('bot-side-search')
-    expect(html).toContain('Search bots')
+    expect(html).toContain('Search agents')
   })
 })
 
@@ -139,14 +139,14 @@ describe('Pinned bots band (hermes-conduit#3728, desktop#1088)', () => {
 
   it('draws the pinned bots as tiles in their own band, then All bots as rows', async () => {
     const html = await render([pinnedBot('atlas', true), pinnedBot('ledger', false), pinnedBot('quill', false)])
-    const band = html.slice(html.indexOf('bot-side-pins'), html.indexOf('All bots'))
+    const band = html.slice(html.indexOf('bot-side-pins'), html.indexOf('All agents'))
     expect(band).toContain('bot-side-bot bot-side-pin')
     expect(band).toContain('atlas')
     expect(band).not.toContain('ledger')
-    expect(html.slice(html.indexOf('All bots'))).toContain('ledger')
+    expect(html.slice(html.indexOf('All agents'))).toContain('ledger')
     // Only a pinned face's middle starts a room, so a tile let go on the rest of it moves there.
     expect(band).toContain('bot-side-face-core')
-    expect(html.slice(html.indexOf('All bots'))).not.toContain('bot-side-face-core')
+    expect(html.slice(html.indexOf('All agents'))).not.toContain('bot-side-face-core')
   })
 
   it('steps Move Earlier and Move Later within a bot\'s own part, never across the band', () => {
@@ -160,7 +160,7 @@ describe('Pinned bots band (hermes-conduit#3728, desktop#1088)', () => {
     for (const pinned of [false, true]) {
       const html = await render([pinnedBot('atlas', pinned), pinnedBot('ledger', pinned)])
       expect(html).not.toContain('bot-side-pins')
-      expect(html).not.toContain('All bots')
+      expect(html).not.toContain('All agents')
     }
   })
 })

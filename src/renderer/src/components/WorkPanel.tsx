@@ -642,7 +642,7 @@ export function WorkPanel({ profile, hidden, botName, snapshot, error, onReload,
   )
 
   return (
-    <aside ref={panelRef} className="ws-panel work-panel" style={hidden ? { display: 'none' } : undefined} aria-hidden={hidden || undefined} aria-label={t('{bot}’s work', { bot: botName })}>
+    <aside ref={panelRef} className="ws-panel work-panel" style={hidden ? { display: 'none' } : undefined} aria-hidden={hidden || undefined} aria-label={t('{agent}’s work', { agent: botName })}>
       {tabs}
       <div className="ws-head">
         {resolved ? (
@@ -658,7 +658,7 @@ export function WorkPanel({ profile, hidden, botName, snapshot, error, onReload,
             <Icon name="back" />
           </button>
         ) : null}
-        <span className="ws-title">{resolved ? t('Resolved') : t('{bot}’s work', { bot: botName })}</span>
+        <span className="ws-title">{resolved ? t('Resolved') : t('{agent}’s work', { agent: botName })}</span>
         <span className="spacer" />
         <button className="staged-remove" aria-label={t('Refresh')} title={t('Refresh')} onClick={changed}>
           ↻
@@ -676,7 +676,7 @@ export function WorkPanel({ profile, hidden, botName, snapshot, error, onReload,
         ) : !snapshot ? (
           error ? (
             <div className="work-empty">
-              <p className="meta">{t("Couldn't reach this bot's work. Try again in a moment.")}</p>
+              <p className="meta">{t("Couldn't reach this agent's work. Try again in a moment.")}</p>
               <button className="secondary" onClick={onReload}>
                 {t('Try Again')}
               </button>
@@ -707,7 +707,7 @@ export function WorkPanel({ profile, hidden, botName, snapshot, error, onReload,
               // Processes still running with no workstream (a Bot Chat can start one itself) aren't "No work yet".
               <p className="meta">
                 {snapshot.policy === 'off'
-                  ? t('{bot} does everything in its Bot Chat itself. Work that’s already running carries on.', { bot: botName })
+                  ? t('{agent} does everything in its Agent Chat itself. Work that’s already running carries on.', { agent: botName })
                   : t('No work yet')}
               </p>
             ) : null}

@@ -56,13 +56,12 @@ export function PetHatch({ profile, botTitle, onKept }: { profile: string; botTi
 
   return (
     <div className="pet-hatch" role="group" aria-label={t('Hatch a New Pet')}>
-      {forOther ? <p className="meta">{t('Hatching a pet for {bot}.', { bot: hatch.botTitle || hatch.profile })}</p> : null}
+      {forOther ? <p className="meta">{t('Hatching a pet for {agent}.', { agent: hatch.botTitle || hatch.profile })}</p> : null}
       {hatch.step === 'idle' || hatch.step === 'failed' ? (
         <>
           <p className="meta">
-            {t(
-              'Describe the pet, or give a picture for it to look like. Hermes’ image model draws four looks for {bot} to pick from; hatching one takes a few minutes.',
-              { bot: botTitle }
+            {t('Describe the pet, or give a picture for it to look like. Hermes’ image model draws four looks for {agent} to pick from; hatching one takes a few minutes.',
+              { agent: botTitle }
             )}
           </p>
           <input
@@ -182,8 +181,8 @@ export function PetHatch({ profile, botTitle, onKept }: { profile: string; botTi
                 })
               }
             >
-              {t('Keep for {bot}', {
-                bot: forOther ? hatch.botTitle || hatch.profile : botTitle
+              {t('Keep for {agent}', {
+                agent: forOther ? hatch.botTitle || hatch.profile : botTitle
               })}
             </button>
           </div>

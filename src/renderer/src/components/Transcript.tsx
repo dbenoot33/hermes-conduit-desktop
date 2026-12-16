@@ -988,7 +988,7 @@ export function BriefCard({ bot, task, words, followUp, at }: { bot: string; tas
   return (
     <div className="cron-report brief-card">
       <div className="cron-report-head">
-        <strong className="brief-from">{followUp ? t('{bot} passes on', { bot }) : t('Brief from {bot}', { bot })}</strong>
+        <strong className="brief-from">{followUp ? t('{agent} passes on', { agent: bot }) : t('Brief from {agent}', { agent: bot })}</strong>
         <span className="spacer" />
         <button className="link" aria-expanded={open} onClick={() => setOpen(o => !o)}>
           {open ? t('Show less') : t('Show all')}

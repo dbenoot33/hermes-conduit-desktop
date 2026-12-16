@@ -69,7 +69,7 @@ export function BotDefaultFolder({ bot, botName, host }: { bot: string; botName:
           onDone={() => setPicking(false)}
         />
       ) : null}
-      <p className="meta">{t('{bot}’s new chats and workstreams work here unless you move a chat or a workstream is given a folder.', { bot: botName })}</p>
+      <p className="meta">{t('{agent}’s new chats and workstreams work here unless you move a chat or a workstream is given a folder.', { agent: botName })}</p>
     </section>
   )
 }

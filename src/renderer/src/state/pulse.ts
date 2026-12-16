@@ -349,7 +349,7 @@ export function likeLastTimeText(card: PulseCard, learned: DoItTarget | undefine
   const ownByDefault = doItOpensOwnChat(card)
   const usualBot = ownByDefault ? null : saved
   if (learned.kind === 'bot')
-    return usualBot === learned.name ? null : t("Do it goes to {name}'s Bot Chat, like last time", { name: learned.title })
+    return usualBot === learned.name ? null : t("Do it goes to {name}'s Agent Chat, like last time", { name: learned.title })
   if (learned.kind === 'new') return ownByDefault || usualBot ? t('Do it opens a new chat, like last time') : null
   return ownByDefault ? null : t('Do it opens its chat, like last time')
 }

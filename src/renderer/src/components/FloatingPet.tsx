@@ -303,7 +303,7 @@ export function FloatingPet({ profile, botTitle, activity, requests, needsCount,
       ) : null}
       <button
         className="pet-grab"
-        aria-label={t('{bot}’s pet, {pet}', { bot: botTitle, pet: info.displayName ?? info.slug ?? '' })}
+        aria-label={t('{agent}’s pet, {pet}', { agent: botTitle, pet: info.displayName ?? info.slug ?? '' })}
         aria-expanded={bubble}
         title={info.displayName ?? undefined}
         onPointerDown={onPointerDown}

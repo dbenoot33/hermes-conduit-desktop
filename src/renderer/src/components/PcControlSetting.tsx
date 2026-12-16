@@ -18,7 +18,7 @@ export function PcControlSetting({ state, bots, host }: { state: PcControlState 
       <section className="settings-group">
         <h2>{t('Control from Hermes')}</h2>
         <dl className="settings-card pc-control-setting">
-          <dt data-setting="browser.pcControl">{t('Let bots control this computer')}</dt>
+          <dt data-setting="browser.pcControl">{t('Let agents control this computer')}</dt>
           <dd>
             <p className="meta">{t('Control from Hermes isn’t available on this computer.')}</p>
           </dd>
@@ -35,16 +35,16 @@ export function PcControlSetting({ state, bots, host }: { state: PcControlState 
     <section className="settings-group">
       <h2>{t('Control from Hermes')}</h2>
       <dl className="settings-card pc-control-setting">
-        <dt data-setting="browser.pcControl">{t('Let bots control this computer')}</dt>
+        <dt data-setting="browser.pcControl">{t('Let agents control this computer')}</dt>
         <dd>
           <label className="toggle">
             <input type="checkbox" role="switch" checked={state.on} onChange={e => set({ on: e.target.checked })} />
-            {t('Bots you pick can see this screen, click and type, wherever their Hermes runs')}
+            {t('Agents you pick can see this screen, click and type, wherever their Hermes runs')}
           </label>
-          <p className="meta">{t('Each chat asks you here first. A bar on top of your screen shows while a bot is in control, with Stop ({keys}).', { keys: state.platform === 'mac' ? '⌘⌥⇧S' : 'Ctrl+Alt+Shift+S' })}</p>
+          <p className="meta">{t('Each chat asks you here first. A bar on top of your screen shows while an agent is in control, with Stop ({keys}).', { keys: state.platform === 'mac' ? '⌘⌥⇧S' : 'Ctrl+Alt+Shift+S' })}</p>
           {state.platform === 'linux' && (
             <p className="meta">
-              {t('On Linux, bots see X11 and XWayland windows; an app that draws only through Wayland isn’t visible. The driver needs AT-SPI, and libxi6 on a minimal install.')}
+              {t('On Linux, agents see X11 and XWayland windows; an app that draws only through Wayland isn’t visible. The driver needs AT-SPI, and libxi6 on a minimal install.')}
             </p>
           )}
           {state.on && state.driver === 'downloading' && <p className="meta">{t('Downloading the driver… {percent}%', { percent: Math.round(state.progress * 100) })}</p>}
@@ -60,7 +60,7 @@ export function PcControlSetting({ state, bots, host }: { state: PcControlState 
           )}
           {state.active && (
             <p className="meta">
-              {t('{bot} is controlling this computer', { bot: state.active.bot })}
+              {t('{agent} is controlling this computer', { agent: state.active.bot })}
               {state.active.host ? ` · ${state.active.host}` : ''} <button className="link" onClick={() => window.conduit.pcControl.stop()}>{t('Stop')}</button>
             </p>
           )}
@@ -77,9 +77,9 @@ export function PcControlSetting({ state, bots, host }: { state: PcControlState 
                 aria-label={t('This computer’s name')}
                 onBlur={e => e.target.value !== state.name && set({ name: e.target.value.trim() })}
               />
-              <p className="meta">{t('Bots use it to tell your computers apart.')}</p>
+              <p className="meta">{t('Agents use it to tell your computers apart.')}</p>
             </dd>
-            <dt data-setting="browser.pcBots">{t('Bots allowed')}</dt>
+            <dt data-setting="browser.pcBots">{t('Agents allowed')}</dt>
             <dd>
               {bots.map(bot => (
                 <label key={bot.name} className="toggle">
@@ -87,7 +87,7 @@ export function PcControlSetting({ state, bots, host }: { state: PcControlState 
                   {bot.title || bot.name}
                 </label>
               ))}
-              {!ticked.length && <p className="meta">{t('No bot can ask until you tick one.')}</p>}
+              {!ticked.length && <p className="meta">{t('No agent can ask until you tick one.')}</p>}
               <p className="meta">{t('Ticks count on this dashboard only.')}</p>
             </dd>
           </>

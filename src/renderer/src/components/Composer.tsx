@@ -1372,7 +1372,7 @@ export function Composer({
           </div>
         ) : null}
         {pickedTag ? (
-          <div className="slash-suggestions mention-suggestions" role="listbox" aria-label={mentions ? t('Members') : t('Mention a Bot')}>
+          <div className="slash-suggestions mention-suggestions" role="listbox" aria-label={mentions ? t('Members') : t('Mention a Agent')}>
             {tagged.map((choice, i) => (
               <button
                 key={`${choice.tag}-${i}`}
@@ -1605,8 +1605,8 @@ export function Composer({
             <span className="message-more composer-mention">
               <button
                 className="attach mention-button"
-                aria-label={t('Mention a Bot')}
-                title={t('Mention a Bot')}
+                aria-label={t('Mention a Agent')}
+                title={t('Mention a Agent')}
                 aria-haspopup="menu"
                 aria-expanded={mentionMenu}
                 disabled={disabled}
@@ -1618,7 +1618,7 @@ export function Composer({
                 @
               </button>
               {mentionMenu ? (
-                <div className="host-menu message-menu mention-menu" role="menu" aria-label={t('Mention a Bot')}>
+                <div className="host-menu message-menu mention-menu" role="menu" aria-label={t('Mention a Agent')}>
                   {/* One line per bot, its name ending in "…" when long; the @handle in its tooltip, both read aloud (desktop#1156). */}
                   {mentionBots.map(bot => (
                     <button key={bot.name} role="menuitem" title={`@${mentionTag(bot)}`} aria-label={`${bot.title}, @${mentionTag(bot)}`} onClick={() => mentionBot(bot)}>

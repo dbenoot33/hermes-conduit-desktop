@@ -20,11 +20,11 @@ describe('a header menu with a search field', () => {
       menu: menu(),
       title: 'New chat in',
       items: [],
-      search: { value: 'zz', onChange: change, placeholder: 'Search bots', empty: 'No bots match' }
+      search: { value: 'zz', onChange: change, placeholder: 'Search agents', empty: 'No agents match' }
     })))
     const input = host.querySelector('input')!
     expect(document.activeElement).toBe(input)
-    expect(host.textContent).toContain('No bots match')
+    expect(host.textContent).toContain('No agents match')
     act(() => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
       setter.call(input, 'curie')

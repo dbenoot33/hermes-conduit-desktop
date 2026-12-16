@@ -101,13 +101,13 @@ export function RoomInviteCard({
     const unlisted = [...picked].filter(p => !invite.profiles.includes(p))
     if (unlisted.length) {
       setPicked(new Set([...picked].filter(p => invite.profiles.includes(p))))
-      return setError(t("Some of the bots you picked can't join this room any more."))
+      return setError(t("Some of the agents you picked can't join this room any more."))
     }
     const joining = joiningAgents(
       listed.filter(bot => picked.has(bot.name)),
       Object.fromEntries(invite.profiles.map(p => [p, choicesOf(p)]))
     )
-    if (!joining) return setError(t("Two of these bots would claim the same @handle. Rename one bot's title, then try again."))
+    if (!joining) return setError(t("Two of these agents would claim the same @handle. Rename one agent's title, then try again."))
     void answer(joining)
   }
 
@@ -136,11 +136,11 @@ export function RoomInviteCard({
 
         {invite.status === 'waiting' ? (
           <>
-            <h3>{t('Your bots')}</h3>
+            <h3>{t('Your agents')}</h3>
             {places === 0 && bots ? (
-              <p className="meta">{t('This room has no places left for your bots.')}</p>
+              <p className="meta">{t('This room has no places left for your agents.')}</p>
             ) : !listed.length ? (
-              <p className="meta">{bots ? t('None of your bots can join this room.') : t('Loading…')}</p>
+              <p className="meta">{bots ? t('None of your agents can join this room.') : t('Loading…')}</p>
             ) : null}
             {listed.map(bot => {
               const isPicked = picked.has(bot.name)
@@ -183,8 +183,8 @@ export function RoomInviteCard({
                 </div>
               )
             })}
-            <p className="meta">{t('Places for your bots: {count}', { count: places })}</p>
-            <p className="meta">{t('Each bot starts with its choices from your last room with the same people, else its defaults.')}</p>
+            <p className="meta">{t('Places for your agents: {count}', { count: places })}</p>
+            <p className="meta">{t('Each agent starts with its choices from your last room with the same people, else its defaults.')}</p>
             <div className="invite-answers">
               <button className="primary" disabled={!!busy || !canJoin(pickedCount, invite.places)} onClick={join}>
                 {busy === 'join' ? t('Working…') : t('Join')}
@@ -201,10 +201,10 @@ export function RoomInviteCard({
           </>
         ) : (
           <>
-            {invite.justMe ? <p className="meta">{t('You joined without your bots: you read this room and post in it yourself.')}</p> : null}
+            {invite.justMe ? <p className="meta">{t('You joined without your agents: you read this room and post in it yourself.')}</p> : null}
             {invite.joined.length ? (
               <>
-                <h3>{t('Your bots')}</h3>
+                <h3>{t('Your agents')}</h3>
                 {invite.joined.map(agent => (
                   <p key={agent.profile}>{agent.displayName}</p>
                 ))}

@@ -46,7 +46,7 @@ describe('the one-time tips (the phone’s TipKit tips)', () => {
   it('shows one tip at a time, the gestures’ first, and the shape’s once that one is closed', () => {
     draw({ wanted: true, rooms: true }, { wanted: true })
     expect(shown()).toEqual(['botsGestures'])
-    expect(host.textContent).toContain('drop it on another bot to start a group chat')
+    expect(host.textContent).toContain('drop it on another agent to start a group chat')
     act(() => button('Close').click())
     expect(shown()).toEqual(['avatarShape'])
     expect(doneTips()).toEqual(new Set(['botsGestures']))

@@ -224,14 +224,14 @@ export function PulsePage({ pulse, onOpenChat, onOpenBoard, chips = [], onPickHo
     const learnedBot = !pick && !bots && card.doItLike?.route === 'bot' ? card.doItLike.profile || 'Hermes' : null
     if ((savedName || learnedBot) && !bots) {
       onReloadBots?.()
-      setNote(t("{name}'s Bot Chat is still loading. Try again in a moment.", { name: learnedBot ?? savedName ?? '' }))
+      setNote(t("{name}'s Agent Chat is still loading. Try again in a moment.", { name: learnedBot ?? savedName ?? '' }))
       return
     }
     const saved = savedName ? menuBots.find(bot => bot.name === savedName) : undefined
     // A saved bot since renamed, deleted or hidden: say so here, where the note stays on screen, rather than open a
     // new chat in its place.
     if (savedName && !saved) {
-      setNote(t("Couldn't find {name}'s Bot Chat on this dashboard. Pick another in Settings > Pulse > Do it, or right-click Do it.", { name: savedName }))
+      setNote(t("Couldn't find {name}'s Agent Chat on this dashboard. Pick another in Settings > Pulse > Do it, or right-click Do it.", { name: savedName }))
       return
     }
     const picked: DoItTarget | undefined =

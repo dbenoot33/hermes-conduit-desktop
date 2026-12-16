@@ -15,7 +15,7 @@ describe('teammate messages', () => {
   it('reads a message_agent call and a terminal run as a delivery', () => {
     expect(delivery('message_agent', JSON.stringify({ target: '@Atlas', message: ' check the logs ' }))).toEqual({ target: 'atlas', message: 'check the logs' })
     expect(delivery('message_agent', '{}')).toBeNull()
-    const command = `hermes -p scout chat --in ~ -c "Bot Chat" --create-if-missing -Q -q "Message from 🤖 Atlas (@atlas): look at \\"this\\""`
+    const command = `hermes -p scout chat --in ~ -c "Agent Chat" --create-if-missing -Q -q "Message from 🤖 Atlas (@atlas): look at \\"this\\""`
     expect(delivery('terminal', JSON.stringify({ command }))).toEqual({ target: 'scout', message: 'look at "this"' })
     expect(delivery('terminal', JSON.stringify({ command: 'ls -la' }))).toBeNull()
     expect(delivery('read_file', '{}')).toBeNull()

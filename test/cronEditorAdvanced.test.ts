@@ -71,7 +71,7 @@ describe('the scheduled-job editor’s Advanced section (desktop#1406)', () => {
     expect(picks(host)[2]).toBe('Change monitorScript')
     expect(scripts(host)).toEqual(['pre.sh', 'changes.sh'])
     expect(host.querySelector<HTMLInputElement>('.job-advanced input[placeholder="https://"]')).toBeNull()
-    expect(text(host)).toContain('The monitor runs first, and the bot runs only when its output changes.')
+    expect(text(host)).toContain('The monitor runs first, and the agent runs only when its output changes.')
     expect(monitorToggle(host).checked).toBe(true)
     // The profile's skills, with the job's own that the list doesn't have kept.
     expect([...host.querySelectorAll('.job-skills label')].map(label => label.textContent)).toEqual(['docs', 'email', 'gone'])

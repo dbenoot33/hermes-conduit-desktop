@@ -235,7 +235,7 @@ export function botChatResetRefused(botChat: boolean, attachments: readonly unkn
  * (issue 806), or a slash command, whose new chat, model sheet and prefill are the chat on screen's (desktop#804).
  */
 export function offScreenCallRefusal(botChat: boolean, attachments: readonly unknown[], text: string): string | null {
-  if (botChatResetRefused(botChat, attachments, text)) return t('This bot chat never resets. Remove the attachments to compact it instead.')
+  if (botChatResetRefused(botChat, attachments, text)) return t('This agent chat never resets. Remove the attachments to compact it instead.')
   if (looksLikeSlashCommand(text) && !attachments.length) return t("Open the call's chat to use a slash command.")
   return null
 }

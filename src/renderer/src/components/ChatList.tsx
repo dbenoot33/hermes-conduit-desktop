@@ -1024,7 +1024,7 @@ export function ChatList({
           menu={newChatMenu}
           title={t('New chat in')}
           items={shownBots.map(bot => ({ key: bot.name, label: bot.title || bot.name, onClick: () => onNewChat(bot.name) }))}
-          search={{ value: botQuery, onChange: setBotQuery, placeholder: t('Search bots'), empty: t('No bots match') }}
+          search={{ value: botQuery, onChange: setBotQuery, placeholder: t('Search agents'), empty: t('No agents match') }}
         />
         {onHide ? <HideListButton onHide={onHide} /> : null}
       </div>

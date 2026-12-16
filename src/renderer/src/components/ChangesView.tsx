@@ -262,7 +262,7 @@ export function ChangesView({
       <div className="bench-empty">
         <Icon name="branch" />
         <h3>{t('This folder isn’t a Git repository')}</h3>
-        <p className="meta">{t('Start one to see what changes here, commit it and push it, from Conduit or the bot.')}</p>
+        <p className="meta">{t('Start one to see what changes here, commit it and push it, from Conduit or the agent.')}</p>
         <button className="primary" disabled={busy !== null} onClick={() => void act('init')}>
           {t('Start a Repository')}
         </button>

@@ -121,7 +121,7 @@ export function Inbox({
         ) : items.length === 0 ? (
           <div className="empty">
             <p>{t('Inbox is empty.')}</p>
-            <p className="meta">{t('Scheduled jobs that deliver to Inbox appear here so you can catch up without cluttering Bot Chat.')}</p>
+            <p className="meta">{t('Scheduled jobs that deliver to Inbox appear here so you can catch up without cluttering Agent Chat.')}</p>
           </div>
         ) : (
           <ul className="inbox-list" role="list">

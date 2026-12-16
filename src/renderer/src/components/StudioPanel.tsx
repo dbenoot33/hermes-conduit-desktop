@@ -115,7 +115,7 @@ export function StudioPanel({ view, host, profile, tabs, onClose }: { view: Stud
             <textarea
               rows={2}
               value={text}
-              placeholder={t('A change at this frame, for the bot now')}
+              placeholder={t('A change at this frame, for the agent now')}
               onChange={e => setText(e.target.value)}
               onKeyDown={e => {
                 if (e.key === 'Enter' && !e.shiftKey) {

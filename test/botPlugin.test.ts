@@ -98,7 +98,7 @@ describe('turnOnPluginForNewBot', () => {
       throw new Error('Hermes refused to turn the plugin on: recalled')
     })
     expect(await turnOnPluginForNewBot(http, 'furina', true)).toBe(
-      "The Conduit plugin wasn't turned on for this bot: Hermes refused to turn the plugin on: recalled Edit the bot to try again."
+      "The Conduit plugin wasn't turned on for this agent: Hermes refused to turn the plugin on: recalled Edit the agent to try again."
     )
   })
   it("gives the host steps where the dashboard can't turn it on", async () => {

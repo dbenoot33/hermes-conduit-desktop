@@ -2551,7 +2551,7 @@ describe('Hermes bots through their plugin', () => {
     p.pinChat(id, 'film-1', 's-1', 'Opening · Studio')
     expect(p.agentById(id)).toMatchObject({ chat: 'film-1', home: 's-1', sessionId: 'film-1', chatName: 'Opening · Studio' })
     // its Bot Chat calls again: Studio still reaches it in the film's chat, and the brief says so
-    const joined = await hp.call('join', {}, { session: 's-2', chat: 'Bot Chat' })
+    const joined = await hp.call('join', {}, { session: 's-2', chat: 'Agent Chat' })
     expect(p.agentById(id)?.sessionId).toBe('film-1')
     expect(String(joined.data?.brief)).toContain('Opening · Studio')
     expect(String(joined.data?.brief)).toContain("finish what you're doing here")

@@ -277,7 +277,7 @@ function WindowChat({ request, status }: { request: ChatWindowRequest; status: C
   useEffect(() => onRestartAsked(asked => void confirmGatewayRestart(asked)), [])
   useChatOnScreen(profile, [chat.liveId, chat.storedId], running, !docked || dockedShown, connected, host, docked ? pageWatched : undefined)
 
-  // A Bot Chat goes by its bot's name: Hermes titles every one "Bot Chat".
+  // A Bot Chat goes by its bot's name: Hermes titles every one "Agent Chat".
   // A name given from this window's menu shows at once: Hermes sends no title for a rename.
   const [renamed, setRenamed] = useState<string | null>(null)
   const title = botChat ? botTitle : cleanTitle(renamed ?? (chat.title || request.title || '')) || t('Chat')
@@ -749,7 +749,7 @@ function WindowChat({ request, status }: { request: ChatWindowRequest; status: C
     async (text: string, attachments: StagedAttachment[] = [], options: { takeOver?: boolean; spoken?: boolean } & SendExtras = {}) => {
       // A bot's one chat never resets: /new compacts it, and a compaction carries no attachments.
       if (botChatResetRefused(botChat, attachments, text)) {
-        notice(t('This bot chat never resets. Remove the attachments to compact it instead.'), 'error')
+        notice(t('This agent chat never resets. Remove the attachments to compact it instead.'), 'error')
         return SEND_REFUSED
       }
       if (looksLikeSlashCommand(text) && !attachments.length) {
@@ -824,8 +824,8 @@ function WindowChat({ request, status }: { request: ChatWindowRequest; status: C
           subtitle={
             workItem
               ? {
-                  text: t('{bot}’s work · {ref}', { bot: botTitle, ref: workItem.ref }),
-                  title: t('Back to {bot}', { bot: botTitle }),
+                  text: t('{agent}’s work · {ref}', { agent: botTitle, ref: workItem.ref }),
+                  title: t('Back to {agent}', { agent: botTitle }),
                   back: !!bot?.botChatId,
                   onClick: () => {
                     if (bot?.botChatId) openOther(bot.botChatId, botTitle, { botChat: true })
@@ -849,7 +849,7 @@ function WindowChat({ request, status }: { request: ChatWindowRequest; status: C
           browser={browserBot ? browserHeaderButton(browserOpens, browserBot, { shown: shownTab === 'browser', show: open => openTab(open ? 'browser' : null) }) : undefined}
           screen={
             screenSupported
-              ? { label: t("Bot's Screen"), on: screenOpen, onClick: () => window.conduit.openScreenWindow({ profile: screenProfile, botName: botTitle, ...(host ? { host } : {}) }) }
+              ? { label: t("Agent's Screen"), on: screenOpen, onClick: () => window.conduit.openScreenWindow({ profile: screenProfile, botName: botTitle, ...(host ? { host } : {}) }) }
               : undefined
           }
           panel={

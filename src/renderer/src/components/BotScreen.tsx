@@ -329,7 +329,7 @@ export function BotScreen({
       if (next) apply(next)
     })
   const stop = async () => {
-    if (!(await ask(`${t('Stop the screen?')}\n\n${t("The bot's open windows close. It starts again the next time it's needed.")}`))) return
+    if (!(await ask(`${t('Stop the screen?')}\n\n${t("The agent's open windows close. It starts again the next time it's needed.")}`))) return
     void perform(async () => {
       const answer = await display('display.stop')
       detach()
@@ -410,7 +410,7 @@ export function BotScreen({
       return (
         <div className="screen-note">
           <h2>{t('No screen on this host')}</h2>
-          <p className="meta">{t("A bot's screen needs Hermes on a Linux host and a recent Hermes.")}</p>
+          <p className="meta">{t("An agent's screen needs Hermes on a Linux host and a recent Hermes.")}</p>
         </div>
       )
     if (typeof state === 'object')
@@ -494,7 +494,7 @@ export function BotScreen({
     if (status.imageSwitch)
       return (
         <div className="screen-note">
-          <h2>{t("The bot's sandbox needs the desktop image")}</h2>
+          <h2>{t("The agent's sandbox needs the desktop image")}</h2>
           <p className="meta">
             {t('Its sandbox runs {current}. The screen needs {target}. Switching keeps its files; packages installed inside it come back on use.', {
               current: status.imageSwitch.current,

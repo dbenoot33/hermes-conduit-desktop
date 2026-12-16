@@ -304,7 +304,7 @@ export function AppearancePage({
 
       <section className="pset-section">
         <h2 data-setting="appearance.faceShape">{t('Avatar shape')}</h2>
-        <p className="meta">{t('Choose the shape of bot and profile pictures and group chat icons. People’s own pictures stay round.')}</p>
+        <p className="meta">{t('Choose the shape of agent and profile pictures and group chat icons. People’s own pictures stay round.')}</p>
         <div className="face-shape-choices" role="group" aria-label={t('Avatar shape')}>
           {FACE_SHAPES.map(shape => (
             <button

@@ -95,7 +95,7 @@ export function workLines(work: GatewayWork, now = Date.now()): string[] {
     let name: string
     if (unit.kind === 'chat') {
       const bot = unit.bot ?? 'Hermes'
-      name = unit.title ? t('{bot}: {title}', { bot, title: unit.title }) : t('{bot}: a chat', { bot })
+      name = unit.title ? t('{agent}: {title}', { agent: bot, title: unit.title }) : t('{agent}: a chat', { agent: bot })
     } else if (unit.kind === 'cron') {
       name = t('Scheduled job {name}', { name: unit.title ?? unit.jobId ?? '?' })
     } else {

@@ -33,11 +33,11 @@ export function ThisComputerSetting({ bots, host }: { bots: readonly { name: str
     <section className="settings-group">
       <h2>{t('Run on this computer')}</h2>
       <dl className="settings-card this-computer-setting">
-        <dt data-setting="browser.thisComputer">{t('Let bots run commands on this computer')}</dt>
+        <dt data-setting="browser.thisComputer">{t('Let agents run commands on this computer')}</dt>
         <dd>
           <label className="toggle">
             <input type="checkbox" role="switch" checked={state.on} onChange={e => set({ on: e.target.checked })} />
-            {t('Bots you pick can run commands and read and edit files here, from a Hermes on another computer')}
+            {t('Agents you pick can run commands and read and edit files here, from a Hermes on another computer')}
           </label>
           <p className="meta">{t('Each chat asks you first. Hermes’ own approvals still apply to every command. Needs Hermes 1.0.3 or newer.')}</p>
           {state.on && !state.shellReady && (
@@ -50,20 +50,20 @@ export function ThisComputerSetting({ bots, host }: { bots: readonly { name: str
           {state.on && state.shellReady && (
             <p className="meta">
               {state.screen
-                ? t('Bots with Hermes’ computer_use tool can also see and use the screen with Control from Hermes’ driver. Its bar shows who while they do, with Stop.')
+                ? t('Agents with Hermes’ computer_use tool can also see and use the screen with Control from Hermes’ driver. Its bar shows who while they do, with Stop.')
                 : t('To let them also see and use the screen, download the driver under Control from Hermes.')}
             </p>
           )}
           {(state.running > 0 || state.asking > 0) && (
             <p className="meta">
-              {state.running > 0 ? t('Commands running here: {count}', { count: state.running }) : t('A bot is asking to run here')}{' '}
+              {state.running > 0 ? t('Commands running here: {count}', { count: state.running }) : t('An agent is asking to run here')}{' '}
               <button className="link" onClick={() => window.conduit.thisComputer.stop()}>{t('Stop')}</button>
             </p>
           )}
         </dd>
         {state.on && (
           <>
-            <dt data-setting="browser.thisComputerBots">{t('Bots allowed')}</dt>
+            <dt data-setting="browser.thisComputerBots">{t('Agents allowed')}</dt>
             <dd>
               {bots.map(bot => (
                 <label key={bot.name} className="toggle">
@@ -71,7 +71,7 @@ export function ThisComputerSetting({ bots, host }: { bots: readonly { name: str
                   {bot.title || bot.name}
                 </label>
               ))}
-              {!ticked.length && <p className="meta">{t('No bot can ask until you tick one.')}</p>}
+              {!ticked.length && <p className="meta">{t('No agent can ask until you tick one.')}</p>}
               <p className="meta">{t('Ticks count on this dashboard only. A Hermes on this same computer already works here and isn’t asked.')}</p>
             </dd>
           </>

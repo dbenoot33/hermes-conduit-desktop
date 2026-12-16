@@ -78,7 +78,7 @@ export function IPhoneAppCard({ onDone }: { onDone: () => void }) {
         </>
       ) : (
         <>
-          <p>{t('Conduit on iPhone has the same chats and bots, with notifications, the Apple Watch and CarPlay.')}</p>
+          <p>{t('Conduit on iPhone has the same chats and agents, with notifications, the Apple Watch and CarPlay.')}</p>
           <button
             className="secondary"
             onClick={() => {

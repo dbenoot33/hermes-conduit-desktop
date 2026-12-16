@@ -112,7 +112,7 @@ export function useRooms(connected: boolean, host = '') {
   const create = useCallback(
     async (roomId: string, name: string, bots: Bot[]): Promise<Room> => {
       const members = roomMembers(bots)
-      if (!members) throw new Error(t('Two of these bots would have the same @handle. Rename one, then try again.'))
+      if (!members) throw new Error(t('Two of these agents would have the same @handle. Rename one, then try again.'))
       const result = await gateway.rpc<{ room?: unknown }>('groups.create', { room_id: roomId, name, members })
       const room = roomFromWire(result?.room)
       if (!room) throw new Error(t('Hermes didn’t say what room it made.'))

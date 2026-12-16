@@ -710,7 +710,7 @@ export function BotsHome({
   };
   const deleteCategory = async (name: string) => {
     setHeadingMenu(null);
-    if (!(await ask(`${t("Delete {name}?", { name })}\n\n${t("Its bots move to Other, and its group chats back to Group chats.")}`, { confirm: t("Delete Category"), destructive: true }))) return;
+    if (!(await ask(`${t("Delete {name}?", { name })}\n\n${t("Its agents move to Other, and its group chats back to Group chats.")}`, { confirm: t("Delete Category"), destructive: true }))) return;
     categories?.refileRooms?.(name, null);
     fileTiles(fileable.filter((tile) => sameCategory(tile.bot.category?.name, name)), null);
   };
@@ -998,10 +998,10 @@ export function BotsHome({
             })}
             <span className="meta">
               {draftCount < ROOM_MIN_MEMBERS
-                ? t('Drop or click one more bot.')
+                ? t('Drop or click one more agent.')
                 : draftCount >= ROOM_MAX_MEMBERS
                   ? t('Six is the most a room holds.')
-                  : t('Click or drop more bots to add them.')}
+                  : t('Click or drop more agents to add them.')}
             </span>
           </div>
           <input
@@ -1051,7 +1051,7 @@ export function BotsHome({
           {menuOwn ? (
           <>
           <button role="menuitem" onClick={() => onEdit(menu.bot)}>
-            {t("Edit Bot")}
+            {t("Edit Agent")}
           </button>
           {canMove ? (
             <>
@@ -1076,7 +1076,7 @@ export function BotsHome({
               </button>
               {canDelete(menu.bot) ? (
                 <button role="menuitem" className="danger" disabled={busy} onClick={() => act("delete", menu.bot)}>
-                  {t("Delete Bot")}
+                  {t("Delete Agent")}
                 </button>
               ) : null}
             </>
@@ -1283,7 +1283,7 @@ export function BotsHome({
         <h1>{t("Agents")}</h1>
         <div className="chatlist-search bot-side-search" onMouseDown={(e) => e.currentTarget.querySelector("input")?.focus()}>
           <Icon name="search" />
-          <input aria-label={t("Search bots")} value={botQuery} onChange={(e) => setBotQuery(e.target.value)} placeholder={t("Search bots")} />
+          <input aria-label={t("Search agents")} value={botQuery} onChange={(e) => setBotQuery(e.target.value)} placeholder={t("Search agents")} />
           {searching ? (
             <button className="chatlist-search-clear" aria-label={t("Clear search")} title={t("Clear search")} onClick={() => setBotQuery("")}>
               <Icon name="close" />
@@ -1291,7 +1291,7 @@ export function BotsHome({
           ) : null}
         </div>
         {onNewBot ? (
-          <button className="round" aria-label={t("New Bot")} title={t("New Bot")} onClick={onNewBot} disabled={busy}>
+          <button className="round" aria-label={t("New Agent")} title={t("New Agent")} onClick={onNewBot} disabled={busy}>
             <Icon name="plus" />
           </button>
         ) : null}
@@ -1330,9 +1330,9 @@ export function BotsHome({
         onPointerDown={() => botSideScroll.touched()}
         onKeyDown={() => botSideScroll.touched()}
       >
-        {bots === null && !error ? <div className="empty">{t("Loading your bots…")}</div> : null}
-        {error ? <div className="empty">{t("Couldn’t load your bots: {error}", { error })}</div> : null}
-        {searching && !foundTiles.length && !foundHidden.length ? <div className="empty">{t("No bots match")}</div> : null}
+        {bots === null && !error ? <div className="empty">{t("Loading your agents…")}</div> : null}
+        {error ? <div className="empty">{t("Couldn’t load your agents: {error}", { error })}</div> : null}
+        {searching && !foundTiles.length && !foundHidden.length ? <div className="empty">{t("No agents match")}</div> : null}
         {band ? (
           <div className="bot-side-pins" role="group" aria-label={t("Pinned")}>
             <div className="bot-side-section-head">
@@ -1345,7 +1345,7 @@ export function BotsHome({
         ) : null}
         {band && !sections ? (
           <div className="bot-side-section-head bot-side-all">
-            <h2>{t("All bots")}</h2>
+            <h2>{t("All agents")}</h2>
           </div>
         ) : null}
         {sections
@@ -1373,7 +1373,7 @@ export function BotsHome({
                 </button>
               ) : null}
             </div>
-            {rooms?.length === 0 && otherRooms.length === 0 && !draft && canDrag ? <p className="meta hint bot-side-hint">{t("Drag one bot onto another to start a group chat.")}</p> : null}
+            {rooms?.length === 0 && otherRooms.length === 0 && !draft && canDrag ? <p className="meta hint bot-side-hint">{t("Drag one agent onto another to start a group chat.")}</p> : null}
             {otherRoomsBefore.map(otherRoomRow)}
             {(drafts ?? []).map((d) => roomRow(d.id, glyph(d.status === "ended" ? "bell" : "clock"), d.name, draftLine(d), () => onOpenDraft?.(d), { className: `draft-tile ${d.status}` }))}
             {(copies ?? []).map((copy) =>

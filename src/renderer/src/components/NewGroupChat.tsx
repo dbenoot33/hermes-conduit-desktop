@@ -97,7 +97,7 @@ export function NewGroupChat({
     try {
       if (overLinks) {
         const agents = draftAgents(pickedBots)
-        if (!agents) throw new Error(t('Two of these bots would have the same @handle. Rename one, then try again.'))
+        if (!agents) throw new Error(t('Two of these agents would have the same @handle. Rename one, then try again.'))
         const bring: Record<string, string[]> = {}
         for (const bot of pickedFar) (bring[bot.linkId] ??= []).push(bot.profile)
         const links = invited.map(p => p.id)
@@ -142,7 +142,7 @@ export function NewGroupChat({
           onChange={e => setName(e.target.value)}
           onKeyDown={e => e.key === 'Enter' && void create()}
         />
-        <h3>{invited.length ? t('Your bots') : t('Members (2–6)')}</h3>
+        <h3>{invited.length ? t('Your agents') : t('Members (2–6)')}</h3>
         {bots.map(bot => {
           const on = picked.has(bot.name)
           const pickable = on || canPickBot(pickedBots.length + pickedFar.length, invited.length)
@@ -176,7 +176,7 @@ export function NewGroupChat({
           )
         })}
         {ownBots.length ? (
-          <p className="meta">{t('A room can bring bots from one of your other Hermes beside at least one of your bots here, and then invites no one else. They join by themselves.')}</p>
+          <p className="meta">{t('A room can bring agents from one of your other Hermes beside at least one of your agents here, and then invites no one else. They join by themselves.')}</p>
         ) : null}
         <p className="meta">{t('Group chats run on this gateway. The gateway drives each member’s turn — closing Conduit never stops a room.')}</p>
         {people.length ? (
@@ -199,7 +199,7 @@ export function NewGroupChat({
               )
             })}
             <p className="meta">{t('Each person gets an invite on their Hermes. The room starts once they’ve all answered, or when you start it.')}</p>
-            <p className="meta">{t('A room holds up to 6 agents: your bots, and at least one for each person.')}</p>
+            <p className="meta">{t('A room holds up to 6 agents: your agents, and at least one for each person.')}</p>
           </>
         ) : startsUnavailable && peopleOffered ? (
           <>

@@ -120,10 +120,10 @@ export function BotWorkSettings({ bot, botName, providers, host }: Props) {
         </label>
         <p className="meta">
           {on
-            ? t('{bot} starts a chat of its own for longer tasks, works on them in the background, and tells you in its Bot Chat when they’re done.', {
-                bot: botName
+            ? t('{agent} starts a chat of its own for longer tasks, works on them in the background, and tells you in its Agent Chat when they’re done.', {
+                agent: botName
               })
-            : t('{bot} does everything in its Bot Chat itself. Work that’s already running carries on.', { bot: botName })}
+            : t('{agent} does everything in its Agent Chat itself. Work that’s already running carries on.', { agent: botName })}
         </p>
         {on ? (
           <>
@@ -161,8 +161,8 @@ export function BotWorkSettings({ bot, botName, providers, host }: Props) {
                   </Select>
                 </div>
                 <p className="meta">
-                  {t('{bot} does up to {steps} steps of a task in its Bot Chat. A task that needs more carries on in the background.', {
-                    bot: botName,
+                  {t('{agent} does up to {steps} steps of a task in its Agent Chat. A task that needs more carries on in the background.', {
+                    agent: botName,
                     steps: String(settings.quickSteps)
                   })}
                 </p>
@@ -184,7 +184,7 @@ export function BotWorkSettings({ bot, botName, providers, host }: Props) {
               </Select>
             </div>
             <p className="meta">
-              {t('When this many are running, {bot} waits for one to finish or sends new work to one that’s already on it.', { bot: botName })}
+              {t('When this many are running, {agent} waits for one to finish or sends new work to one that’s already on it.', { agent: botName })}
             </p>
           </>
         ) : null}
@@ -218,7 +218,7 @@ export function BotWorkSettings({ bot, botName, providers, host }: Props) {
             <ModelChooser
               value={modelValue}
               providers={providers}
-              defaultLabel={t('Same as Bot Chat')}
+              defaultLabel={t('Same as Agent Chat')}
               label={t('Workstream Model')}
               disabled={saving}
               // Hermes' per-session reasoning, as on the phone: on Same as Bot Chat, the Bot Chat's model at this level.

@@ -71,7 +71,7 @@ export function PetWindow({ profile }: { profile: string }) {
   const screen = window.screen as Screen & { availLeft?: number }
   const mirror = window.screenX + width / 2 < (screen.availLeft ?? 0) + screen.availWidth / 2
   const botTitle = pet?.botTitle ?? profile
-  const label = t('{bot}’s pet, {pet}', { bot: botTitle, pet: info.displayName ?? info.slug ?? '' })
+  const label = t('{agent}’s pet, {pet}', { agent: botTitle, pet: info.displayName ?? info.slug ?? '' })
 
   const point = (e: React.PointerEvent) => ({ x: e.screenX, y: e.screenY })
   const onPointerDown = (e: React.PointerEvent) => {

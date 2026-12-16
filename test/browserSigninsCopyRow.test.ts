@@ -65,7 +65,7 @@ describe('what the sign-ins row says for the bot in view (desktop#1162)', () => 
   const rowNote = () => host.querySelector('[data-setting="browser.signins"]')?.nextElementSibling?.querySelector('.meta')?.textContent ?? ''
 
   const pickBot = async (title: string) => {
-    const trigger = host.querySelector<HTMLButtonElement>('button.conduit-select[aria-label="Bot"]')
+    const trigger = host.querySelector<HTMLButtonElement>('button.conduit-select[aria-label="Agent"]')
     expect(trigger, 'the Bot dropdown').toBeTruthy()
     await act(async () => trigger!.click())
     const option = [...document.body.querySelectorAll<HTMLElement>('[role="option"]')].find(each => (each.textContent ?? '').includes(title))

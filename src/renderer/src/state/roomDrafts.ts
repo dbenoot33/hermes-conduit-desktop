@@ -211,7 +211,7 @@ export function draftLine(draft: RoomDraft): string {
 export function personStatus(person: DraftPerson): string | null {
   switch (person.status) {
     case 'joined':
-      return person.justMe ? t('Joined without their bots') : t('Joined with {names}', { names: namesList(person.agents) })
+      return person.justMe ? t('Joined without their agents') : t('Joined with {names}', { names: namesList(person.agents) })
     case 'left':
       return t('Left')
     case 'waiting':

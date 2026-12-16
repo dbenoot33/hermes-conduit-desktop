@@ -83,7 +83,7 @@ export function PetPicker({ profile, botTitle, host }: { profile: string; botTit
   const shown = useMemo(() => (gallery ? rankedPets(gallery, query) : []), [gallery, query])
 
   if (served === false) {
-    return <p className="meta">{t('This Hermes has no pets yet. Update Hermes to give {bot} one.', { bot: botTitle })}</p>
+    return <p className="meta">{t('This Hermes has no pets yet. Update Hermes to give {agent} one.', { agent: botTitle })}</p>
   }
 
   const pick = async (slug: string | null) => {
@@ -94,7 +94,7 @@ export function PetPicker({ profile, botTitle, host }: { profile: string; botTit
       else await turnOffPet(profile, host)
       setGallery(g => (g ? { ...g, active: slug ?? '', enabled: !!slug, pets: g.pets.map(p => (p.slug === slug ? { ...p, installed: true } : p)) } : g))
     } catch (e) {
-      setError(slug ? t('Hermes couldn’t give {bot} that pet: {error}', { bot: botTitle, error: e instanceof Error ? e.message : String(e) }) : t('Hermes couldn’t put the pet away: {error}', { error: e instanceof Error ? e.message : String(e) }))
+      setError(slug ? t('Hermes couldn’t give {agent} that pet: {error}', { agent: botTitle, error: e instanceof Error ? e.message : String(e) }) : t('Hermes couldn’t put the pet away: {error}', { error: e instanceof Error ? e.message : String(e) }))
     } finally {
       setBusy(null)
     }
@@ -175,7 +175,7 @@ export function PetPicker({ profile, botTitle, host }: { profile: string; botTit
             onChange={e => setQuery(e.target.value)}
           />
           {!gallery && !error ? <p className="meta">{t('Loading…')}</p> : null}
-          {gallery && !shown.length ? <p className="meta">{query ? t('No pets match “{query}”.', { query }) : t('The gallery couldn’t be read, and {bot} has no pets installed.', { bot: botTitle })}</p> : null}
+          {gallery && !shown.length ? <p className="meta">{query ? t('No pets match “{query}”.', { query }) : t('The gallery couldn’t be read, and {agent} has no pets installed.', { agent: botTitle })}</p> : null}
           <div className="pet-grid" role="group" aria-label={t('Pets')}>
             {shown.map(entry => (
               <PetChoice
@@ -357,7 +357,7 @@ export function PetsSetting({ bot }: { bot: { name: string; title: string } | nu
   return (
     <section className="pset-section">
       <h2 data-setting="appearance.pets">{t('Pets')}</h2>
-      <p className="meta">{t('A small animated pet for each bot, from Hermes’ petdex gallery. It reacts to what the bot is doing: thinking, running a step, waiting on you, done.')}</p>
+      <p className="meta">{t('A small animated pet for each agent, from Hermes’ petdex gallery. It reacts to what the agent is doing: thinking, running a step, waiting on you, done.')}</p>
       <label className="toggle" data-setting="appearance.showPets">
         <input type="checkbox" role="switch" checked={shown} onChange={e => showPets(e.target.checked)} />
         {t('Show pets on this computer')}
@@ -365,7 +365,7 @@ export function PetsSetting({ bot }: { bot: { name: string; title: string } | nu
       {shown ? (
         <label className="toggle" data-setting="appearance.petPictures">
           <input type="checkbox" role="switch" checked={pictures} onChange={e => showPetsAsPictures(e.target.checked)} />
-          {t('Use pets as bots’ pictures')}
+          {t('Use pets as agents’ pictures')}
         </label>
       ) : null}
       {shown ? (
@@ -402,10 +402,10 @@ export function PetsSetting({ bot }: { bot: { name: string; title: string } | nu
       {shown ? (
         <label className="toggle" data-setting="appearance.petsRoam">
           <input type="checkbox" role="switch" checked={roams} onChange={e => letPetsRoam(e.target.checked)} />
-          {t('Let the pet wander the window while its bot rests')}
+          {t('Let the pet wander the window while its agent rests')}
         </label>
       ) : null}
-      <p className="pet-for">{t("{bot}’s pet", { bot: title })}</p>
+      <p className="pet-for">{t("{agent}’s pet", { agent: title })}</p>
       <PetPicker profile={profile} botTitle={title} />
     </section>
   )

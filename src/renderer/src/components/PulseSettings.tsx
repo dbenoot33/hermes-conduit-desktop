@@ -365,8 +365,7 @@ export function PulseSettings({
               </Select>
             </div>
             <p className="meta">
-              {t(
-                "Where Do it opens for a card from no chat, such as one from your calendar, and for one from a messaging app's chat or a chat quiet for three days: a new chat, or a bot's Bot Chat. Right-click Do it to pick another for one card, its own chat included."
+              {t("Where Do it opens for a card from no chat, such as one from your calendar, and for one from a messaging app's chat or a chat quiet for three days: a new chat, or an agent's Agent Chat. Right-click Do it to pick another for one card, its own chat included."
               )}
             </p>
             {capabilities?.includes('pulse_do_it_like') ? (

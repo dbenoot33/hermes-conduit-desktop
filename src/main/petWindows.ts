@@ -158,7 +158,7 @@ export class PetWindows {
     else if (what === 'needs') this.deps.tell({ profile, what: 'needs' })
     else {
       Menu.buildFromTemplate([
-        { label: t('Ask {bot}…', { bot: botTitle }), click: () => this.deps.ask(profile) },
+        { label: t('Ask {agent}…', { agent: botTitle }), click: () => this.deps.ask(profile) },
         { label: t('Show Conduit'), click: () => this.deps.toggleApp() },
         { type: 'separator' },
         { label: t('Back in the Window'), click: () => this.deps.tell({ profile, what: 'dock' }) }
@@ -208,7 +208,7 @@ export class PetWindows {
       alwaysOnTop: true,
       hasShadow: false,
       acceptFirstMouse: true,
-      title: t('{bot}’s pet', { bot: pet.botTitle }),
+      title: t('{agent}’s pet', { agent: pet.botTitle }),
       backgroundColor: '#00000000',
       // As Quick Ask: Linux's compositors often can't draw a see-through window.
       transparent: process.platform !== 'linux',

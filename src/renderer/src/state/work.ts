@@ -337,13 +337,13 @@ export function statusWord(status: string): string {
 export function statusText(item: WorkItem): string {
   if (item.closed && ['needs_you', 'interrupted', 'starting', 'running', 'waiting'].includes(item.status)) return t('Resolved')
   if (item.kind === 'workstream' && !item.closed && item.screenAsk) return t('Needs you')
-  const other = item.bot || t('Another bot')
+  const other = item.bot || t('Another agent')
   if (item.kind === 'ask_out') {
-    if (item.status === 'waiting') return t('Waiting on {bot}', { bot: other })
-    if (item.status === 'done') return t('{bot} answered', { bot: other })
+    if (item.status === 'waiting') return t('Waiting on {agent}', { agent: other })
+    if (item.status === 'done') return t('{agent} answered', { agent: other })
     return statusWord(item.status)
   }
-  if (item.kind === 'ask_in') return item.status === 'done' ? t('Answered') : t('{bot} asks', { bot: other })
+  if (item.kind === 'ask_in') return item.status === 'done' ? t('Answered') : t('{agent} asks', { agent: other })
   return statusWord(item.status)
 }
 
@@ -373,7 +373,7 @@ export function actionTitle(action: WorkAction): string {
 
 /** What Keep {bot} out of this means, under its button (the phone's handOverCaption). */
 export function handOverCaption(manage: 'leave_alone' | 'coordinate', botName: string): string {
-  return manage === 'leave_alone' ? t('{bot} won’t message or stop it. You still can.', { bot: botName }) : t('{bot} can message or stop it again.', { bot: botName })
+  return manage === 'leave_alone' ? t('{agent} won’t message or stop it. You still can.', { agent: botName }) : t('{agent} can message or stop it again.', { agent: botName })
 }
 
 export function manageTitle(manage: WorkManage, botName: string): string {
@@ -385,9 +385,9 @@ export function manageTitle(manage: WorkManage, botName: string): string {
     case 'resolve':
       return t('Resolve')
     case 'leave_alone':
-      return t('Keep {bot} out of this', { bot: botName })
+      return t('Keep {agent} out of this', { agent: botName })
     case 'coordinate':
-      return t('Let {bot} coordinate this', { bot: botName })
+      return t('Let {agent} coordinate this', { agent: botName })
     default:
       return t('Reopen')
   }
