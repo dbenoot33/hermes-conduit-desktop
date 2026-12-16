@@ -249,4 +249,15 @@ describe('clips Hermes 1.0.4 sent natively', () => {
     })
     expect(cleanUserText('Nothing attached at: all').text).toBe('Nothing attached at: all')
   })
+
+  it('previews a clip turn the dashboard folded onto one line by its words, else the clip', () => {
+    expect(previewText('[Audio attached at: /root/.hermes/cache/images/clip_song.mp3 | 3.1s] What is this song?')).toBe('What is this song?')
+    expect(
+      previewText(
+        '[Video attached at: /c/clip_walk.mov | 2m05s] [Video frames from /c/clip_walk.mov | 2 frames; soundtrack] [screenshot] [screenshot] [audio omitted: not kept in saved history] Where was this?'
+      )
+    ).toBe('Where was this?')
+    expect(previewText("[The user attached an audio file at: /tmp/memo.m4a] What's in this attachment?")).toBe('memo.m4a')
+    expect(previewText('[Audio attached at: /c/clip_song.mp3 | 3.1s]')).toBe('clip_song.mp3')
+  })
 })

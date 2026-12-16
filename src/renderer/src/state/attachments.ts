@@ -227,7 +227,10 @@ export function isNativeClip(name: string): boolean {
 /** `media.attach_bytes` doesn't exist (a Hermes before 1.0.4) or won't take the file as a clip: it goes as a file. */
 export function isNativeClipRefusal(error: unknown): boolean {
   const code = (error as { code?: unknown } | null)?.code
-  if (code === -32601 || code === 4016 || code === 4018 || code === 4001) return true
+  if (code === -32601 || code === 4016 || code === 4018) return true
+  // The session authority's contract check; its other 4001s (resume
+  // required, a stale revision) would refuse a file too.
+  if (code === 4001) return (error as { reason?: unknown }).reason === 'invalid_params'
   const message = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase()
   return message.includes('-32601') || message.includes('method not found') || message.includes('unknown method') || message.includes('no such method')
 }
@@ -273,8 +276,9 @@ export async function uploadAttachments(
           if (path) {
             if (authority) outcome.images.push({ path, mime: result.mime || a.mime })
             else outcome.heldImagePaths.push(path)
+            continue
           }
-          continue
+          // Staged without a path to name: it goes as a file, never dropped.
         } catch (error) {
           if (!isNativeClipRefusal(error)) throw error
         }

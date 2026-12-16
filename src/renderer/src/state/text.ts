@@ -316,6 +316,10 @@ export function baseName(path: string): string {
 /** The same references at the start of a preview the dashboard already folded onto one line. */
 const FOLDED_REFERENCE = /^@(file|url|folder|image):(?:`([^`\r\n]*)(?:`|$)|"([^"\r\n]*)(?:"|$)|'([^'\r\n]*)(?:'|$)|([^\s`"']+))(?:\s+|$)/
 
+/** Hermes' clip lines (above) at the start of a preview the dashboard folded onto one line: a path for a chip, or null for a line that names none. */
+const FOLDED_CLIP =
+  /^(?:\[(?:Audio|Video) attached at: ([^\]|]+?)(?: \| [^\]|]*)?\]|\[The user attached (?:an audio file|a video) at: ([^\]]+)\]|\[Video frames from [^\]]+\](?:\s*\[(?:screenshot|image)\])*|\[audio omitted: not kept in saved history\])(?:\s+|$)/
+
 /** One line for the chat list: the words, else the first attachment's name. */
 export function previewText(raw: string): string {
   // A compaction's summary is nobody's last line; a preview can be cut off before its delimiter.
@@ -341,6 +345,15 @@ export function previewText(raw: string): string {
     attachments.push({ kind: match[1] as Attachment['kind'], value: match[2] ?? match[3] ?? match[4] ?? match[5] ?? '' })
     text = text.slice(match[0].length)
   }
+  let foldedClip = false
+  for (let match = FOLDED_CLIP.exec(text); match; match = FOLDED_CLIP.exec(text)) {
+    const path = (match[1] ?? match[2])?.trim()
+    if (path) attachments.push({ kind: 'file', value: path })
+    foldedClip = true
+    text = text.slice(match[0].length)
+  }
+  // A clip sent without words gets Hermes' own caption.
+  if (foldedClip && attachments.length && text.trim() === "What's in this attachment?") text = ''
   // A folded preview has the stored context on the same line as the words.
   // It can be cut off anywhere, even inside the marker.
   if (attachments.length || CONTEXT_REFERENCE.test(raw)) text = text.replace(/\s*---(?:\s[\s\S]*)?$/, '')

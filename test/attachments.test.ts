@@ -176,6 +176,29 @@ describe('uploadAttachments', () => {
     expect(broken.calls.map(c => c.method)).toEqual(['media.attach_bytes'])
   })
 
+  it('sends a clip as a file when Hermes stages it without a path, or refuses its shape', async () => {
+    const pathless = gateway({
+      'media.attach_bytes': () => ({ attached: true }),
+      'file.attach': () => ({ attached: true, path: '/up/song.mp3' })
+    })
+    const out = await uploadAttachments(pathless.rpc, 's1', undefined, true, [{ ...doc('song.mp3'), mime: 'audio/mpeg' }])
+    expect(out).toEqual({ references: ['@file:/up/song.mp3'], images: [], heldImagePaths: [] })
+    const contract = gateway({
+      'media.attach_bytes': () => {
+        throw Object.assign(new Error('invalid params'), { code: 4001, reason: 'invalid_params' })
+      },
+      'file.attach': () => ({ attached: true, path: '/up/song.mp3' })
+    })
+    expect((await uploadAttachments(contract.rpc, 's1', undefined, true, [{ ...doc('song.mp3'), mime: 'audio/mpeg' }])).references).toEqual(['@file:/up/song.mp3'])
+    const unresumed = gateway({
+      'media.attach_bytes': () => {
+        throw Object.assign(new Error('resume required'), { code: 4001, reason: 'permission_denied' })
+      }
+    })
+    await expect(uploadAttachments(unresumed.rpc, 's1', undefined, true, [{ ...doc('song.mp3'), mime: 'audio/mpeg' }])).rejects.toThrow('resume required')
+    expect(unresumed.calls.map(c => c.method)).toEqual(['media.attach_bytes'])
+  })
+
   it('takes back held pictures when a later file fails', async () => {
     const { rpc, calls } = gateway({
       'image.attach_bytes': () => ({ attached: true, path: '/img/cat.png' }),
