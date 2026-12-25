@@ -23,6 +23,6 @@ describe('a workbench Browser tab where no passkey window opens (desktop#1143)',
   it('says why in the tab, offering the user’s browser only for a web page', async () => {
     const { benchPasskeyNote } = await import('../src/renderer/src/state/benchPasskey')
     expect(benchPasskeyNote('web')).toContain('open the page in your browser')
-    expect(benchPasskeyNote('host')).toBe('Passkeys can’t open in Conduit’s browser on this computer. Choose another way to sign in.')
+    expect(benchPasskeyNote('host')).toBe('Passkeys can’t open in CollaborativeIA’s browser on this computer. Choose another way to sign in.')
   })
 })

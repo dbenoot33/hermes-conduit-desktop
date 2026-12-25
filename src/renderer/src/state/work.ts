@@ -4,9 +4,12 @@
  * profile, followed by ref (W1, W2). The plugin's /workstreams routes list
  * them and take the user's own actions, which skip the Bot Chat's model.
  */
+import { parseCoordination, type CoordinationItem } from './coordination'
 import { t } from '../../../shared/i18n'
 import { dashboardProfilePath } from './dashboardProfile'
 import { reasoningLabel, reasoningWord } from './models'
+import type { BotWork } from './useWork'
+import type { WorkChat } from './workSide'
 
 export const WORK = '/api/plugins/conduit_push/workstreams'
 
@@ -35,6 +38,8 @@ export interface WorkItem {
   ref: string
   kind: WorkKind
   status: string
+  assignmentState?: string
+  coordinatorRows?: import('./transcript').CoordinatorReceipt[]
   title: string
   goal: string
   sessionId: string
@@ -53,12 +58,21 @@ export interface WorkItem {
   /** The model the bot named for this workstream at its start, as the user's words asked (app issue 2788),
    *  with its reasoning ("claude-opus-5-5 · xhigh"); "" when it runs on the Workstream Model. */
   model: string
+  /** The other bot of an ask; one on the user's other Hermes is named with it ("Nahida on Linux"). */
   bot: string
+  /** The user's other Hermes an ask's other bot is on, over a Link they marked as their own (notifier issue
+   *  1617); "" for a bot here. */
+  far: string
+  /** An ask to the other Hermes has reached that bot's Bot Chat; false until its receipt comes. Always true for
+   *  a bot here, and for an ask from there. */
+  delivered: boolean
   screenAsk: string
   approval: WorkApproval | null
   actions: WorkAction[]
   manage: WorkManage[]
   updatedAt: number
+  /** Started from a call, whose own chat has it; left out while it wasn't. */
+  fromCall?: boolean
 }
 
 export interface WorkSnapshot {
@@ -76,19 +90,21 @@ export interface WorkSnapshot {
   /** What the bot asked the user and waits on past its turn (work_propose, and clarify questions kept after
    *  they ran out): its Bot Chat's, and its other chats'. */
   questions: WorkQuestion[]
+  /** What the bot did over the last day to keep the work in step. */
+  coordination: CoordinationItem[]
 }
 
 /** An open question the bot asked, as the plugin's question_card draws it (notifier 0.189.0). */
 export interface WorkQuestion {
-  /** Its id (P7): the answer goes to /workstreams/<id>/approve, decline or answer. */
+  /** Its id (P7): the answer goes to /workstreams/<id>/approve, decline, answer, words or dismiss. */
   id: string
   refs: string[]
   /** The titles of the workstreams it's about, joined. */
   title: string
   text: string
   at: number
-  /** Approve and Decline, or one button per choice; none when it's answered in its chat in words. */
-  actions: ('approve' | 'decline' | 'answer' | 'dismiss')[]
+  /** Approve and Decline, or one button per choice; words when its card takes the user's own answer (plugin 0.306.0+). */
+  actions: ('approve' | 'decline' | 'answer' | 'words' | 'dismiss')[]
   choices: string[]
   recommended: string
   /** Auto coordination: the bot goes ahead on its recommendation unless the user picks another. */
@@ -99,7 +115,13 @@ export interface WorkQuestion {
 
 /** How the user answers a question: the route's action and its body. */
 /** Dismiss takes a question off the list with no answer (plugin 0.195.0+, hermes-conduit issue 3105). */
-export type QuestionAnswer = { kind: 'approve' } | { kind: 'decline' } | { kind: 'dismiss' } | { kind: 'choice'; choice: string }
+/** Words: the user's own answer past its choices or its yes or no (plugin 0.306.0+, hermes-conduit issue 4965). */
+export type QuestionAnswer =
+  | { kind: 'approve' }
+  | { kind: 'decline' }
+  | { kind: 'dismiss' }
+  | { kind: 'choice'; choice: string }
+  | { kind: 'words'; text: string }
 
 type Row = Record<string, unknown>
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
@@ -119,14 +141,41 @@ function modelLabel(value: unknown): string {
   return model ? (effort ? `${model} · ${effort}` : model) : ''
 }
 
+/** Which of the chat's rows Conduit wrote, as the host proved them: the coordinator's, and (a newer host's `note_rows`) other bots' answers and other workstreams' facts. */
+function noteReceipts(...lists: unknown[]): { coordinatorRows?: import('./transcript').CoordinatorReceipt[] } {
+  const kinds = [['start', 'send'], ['answer', 'peer']]
+  const joined = joinedReceipts(lists[2])
+  // One entry that can't be read proves nothing, and takes no other's proof with it.
+  const rows = lists.slice(0, 2).flatMap((list, n) =>
+    (Array.isArray(list) ? list : []).filter(
+      (x): x is import('./transcript').CoordinatorReceipt =>
+        !!x && Number.isSafeInteger(x.row_id) && x.row_id > 0 && Number.isSafeInteger(x.bytes) && x.bytes > 0 && kinds[n]!.includes(x.kind)
+    )
+  )
+  return rows.length + joined.length ? { coordinatorRows: [...rows, ...joined] } : {}
+}
+
+/** The rows Hermes joined from several messages (`joined_rows`), whose parts and the line breaks between them add up to the row. */
+function joinedReceipts(list: unknown): import('./transcript').CoordinatorReceipt[] {
+  const size = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0
+  return (Array.isArray(list) ? list : []).filter((x): x is import('./transcript').CoordinatorReceipt => {
+    if (!x || x.kind !== 'joined' || !size(x.row_id) || !x.row_id || !size(x.bytes) || !Array.isArray(x.parts) || !x.parts.length) return false
+    const parts = x.parts as { kind?: unknown; bytes?: unknown }[]
+    if (!parts.every(p => p && size(p.bytes) && ['start', 'send', 'answer', 'peer', 'user'].includes(p.kind as string))) return false
+    return parts.reduce((sum, p) => sum + (p.bytes as number), parts.length - 1) === x.bytes
+  })
+}
+
 export function parseItem(row: Row): WorkItem | null {
   const ref = str(row.ref).trim()
   if (!ref) return null
   const approval = row.approval && typeof row.approval === 'object' ? (row.approval as Row) : null
   return {
     ref,
+    ...(row.kind === 'workstream' ? noteReceipts(row.coordinator_rows, row.note_rows, row.joined_rows) : {}),
     kind: KINDS.includes(row.kind as WorkKind) ? (row.kind as WorkKind) : 'workstream',
     status: str(row.status),
+    ...(row.kind === 'workstream' && str(row.assignment_state) ? { assignmentState: str(row.assignment_state) } : {}),
     title: str(row.title).trim(),
     goal: str(row.goal).trim(),
     sessionId: str(row.session_id),
@@ -137,7 +186,7 @@ export function parseItem(row: Row): WorkItem | null {
     result: str(row.result),
     error: str(row.error),
     checklist: rows(row.checklist)
-      .map(step => ({ text: str(step.text).trim(), state: (['done', 'doing'].includes(str(step.state)) ? str(step.state) : 'todo') as StepState }))
+      .map(step => ({ text: str(step.step).trim() || str(step.text).trim(), state: (['done', 'doing'].includes(str(step.state)) ? str(step.state) : 'todo') as StepState }))
       .filter(step => step.text),
     step: str(row.step),
     agents: Math.max(0, Math.round(num(row.agents))),
@@ -145,6 +194,8 @@ export function parseItem(row: Row): WorkItem | null {
     branch: str(row.branch),
     model: modelLabel(row.model),
     bot: str(row.bot),
+    far: row.kind === 'workstream' ? '' : str(row.far).trim(),
+    delivered: row.kind !== 'ask_out' || row.delivered !== false,
     screenAsk: str(row.screen_ask),
     approval:
       approval && str(approval.request_id)
@@ -157,11 +208,12 @@ export function parseItem(row: Row): WorkItem | null {
         : null,
     actions: (Array.isArray(row.actions) ? row.actions : []).filter((a): a is WorkAction => ACTIONS.includes(a as WorkAction)),
     manage: (Array.isArray(row.manage) ? row.manage : []).filter((m): m is WorkManage => MANAGE.includes(m as WorkManage)),
-    updatedAt: num(row.updated_at) * 1000
+    updatedAt: num(row.updated_at) * 1000,
+    ...(['phone', 'watch'].includes(str(row.from_call)) ? { fromCall: true } : {})
   }
 }
 
-const QUESTION_ACTIONS = ['approve', 'decline', 'answer', 'dismiss'] as const
+const QUESTION_ACTIONS = ['approve', 'decline', 'answer', 'words', 'dismiss'] as const
 const strings = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && s.trim() !== '') : [])
 
 /** A question card's row, or null when it isn't an open question. */
@@ -199,7 +251,11 @@ export function parseQuestions(list: unknown): WorkQuestion[] {
   return out
 }
 
-/** Answered in its chat in words: a kept clarify question with no choices offers its card no buttons. */
+/**
+ * A kept clarify question with no choices: it offers its card no buttons, so
+ * its answer is words, on the card when the plugin lists "words" (0.306.0+),
+ * otherwise in its chat.
+ */
 export const answersInWords = (question: WorkQuestion) =>
   question.actions.includes('answer') && question.choices.length === 0
 
@@ -215,6 +271,15 @@ export function questionButtons(question: WorkQuestion): { answer: QuestionAnswe
   return []
 }
 
+/**
+ * Whether an open question takes the user's own words on its card, past its
+ * choices or its yes or no, like the "Other" of Hermes' clarify: the plugin
+ * lists "words" among its actions (0.306.0+, hermes-conduit issue 4965).
+ */
+export function canAnswerInOwnWords(question: WorkQuestion): boolean {
+  return question.actions.includes('words')
+}
+
 /** Whether an open question offers Dismiss: the plugin lists it among the question's actions (0.195.0+). */
 export function canDismiss(question: WorkQuestion): boolean {
   return question.actions.includes('dismiss')
@@ -222,7 +287,9 @@ export function canDismiss(question: WorkQuestion): boolean {
 
 /** The route's action and body for an answer. */
 export function answerRequest(answer: QuestionAnswer): { action: string; body: Record<string, unknown> } {
-  return answer.kind === 'choice' ? { action: 'answer', body: { choice: answer.choice } } : { action: answer.kind, body: {} }
+  if (answer.kind === 'choice') return { action: 'answer', body: { choice: answer.choice } }
+  if (answer.kind === 'words') return { action: 'words', body: { text: answer.text } }
+  return { action: answer.kind, body: {} }
 }
 
 /** The card's headline: what it's about, as the phone's. */
@@ -236,6 +303,58 @@ export function goingAheadText(question: WorkQuestion): string | null {
   return question.recommended
     ? t('Going ahead with “{choice}” unless you pick another', { choice: question.recommended })
     : t('Going ahead unless you say no')
+}
+
+/**
+ * The workstream chats each route last listed, with the revision the plugin
+ * named the list with. The list names every workstream the bot ever started,
+ * so a read echoes the revision and the plugin leaves the list out while it's
+ * unchanged (notifier issue 1732). Most recently read last.
+ */
+const heldSessions = new Map<string, { rev: string; ids: unknown[] }>()
+export const HELD_SESSIONS_MAX = 64
+
+/**
+ * Reads a bot's work list at `path` (`key`: whose it is, a host and the path),
+ * asking for its workstream chats only if they changed since the list held,
+ * and answers with that list put back. An answer that leaves out a list this
+ * app doesn't hold is never read as none (its workstreams would show in the
+ * Chats list): the list is asked for again plainly, and refused if that
+ * answer leaves it out too.
+ */
+export async function readWork(key: string, path: string, get: (path: string) => Promise<unknown>): Promise<unknown> {
+  const held = heldSessions.get(key)
+  const asked = held ? `${path}${path.includes('?') ? '&' : '?'}sessions_rev=${encodeURIComponent(held.rev)}` : path
+  const answer = await get(asked)
+  if (!answer || typeof answer !== 'object') return answer
+  const o = answer as Row
+  const rev = str(o.workstream_sessions_rev)
+  if (Array.isArray(o.workstream_sessions) || !rev) {
+    heldSessions.delete(key)
+    if (rev && Array.isArray(o.workstream_sessions)) {
+      heldSessions.set(key, { rev, ids: o.workstream_sessions })
+      for (const old of heldSessions.keys()) {
+        if (heldSessions.size <= HELD_SESSIONS_MAX) break
+        heldSessions.delete(old)
+      }
+    }
+    return answer
+  }
+  if (held?.rev === rev) {
+    heldSessions.delete(key)
+    heldSessions.set(key, held)
+    return { ...o, workstream_sessions: held.ids }
+  }
+  // Left out a list this app doesn't hold: asked again plainly, once, so the
+  // panel shows no error for it.
+  heldSessions.delete(key)
+  if (asked !== path) return readWork(key, path, get)
+  throw new Error('The work list left out workstream chats this app doesn’t hold')
+}
+
+/** Forgets every held list (tests). */
+export function forgetHeldSessions(): void {
+  heldSessions.clear()
 }
 
 export function parseWork(raw: unknown): WorkSnapshot {
@@ -259,11 +378,20 @@ export function parseWork(raw: unknown): WorkSnapshot {
     background: Math.max(0, num(counts.background)),
     resolvedCount: num(o.resolved_count),
     sessionIds: (Array.isArray(o.workstream_sessions) ? o.workstream_sessions : []).filter((id): id is string => typeof id === 'string' && !!id),
-    questions: parseQuestions(o.coordination && typeof o.coordination === 'object' ? (o.coordination as Row).items : undefined)
+    questions: parseQuestions(o.coordination && typeof o.coordination === 'object' ? (o.coordination as Row).items : undefined),
+    coordination: parseCoordination(o.coordination && typeof o.coordination === 'object' ? (o.coordination as Row).items : undefined)
   }
 }
 
-export const isWorking = (item: WorkItem) => item.status === 'starting' || item.status === 'running'
+/** Its turn ended and it waits on something, such as a build or another bot's answer: the plugin keeps it running, and it reads Waiting. */
+export const isHeldUp = (item: WorkItem) =>
+  item.kind === 'workstream' && item.status === 'running' && (item.assignmentState === 'waiting' || item.assignmentState === 'recovering')
+
+export const isWorking = (item: WorkItem) => (item.status === 'starting' || item.status === 'running') && !isHeldUp(item)
+
+/** Its turn is over and nothing is awaited: its bot still has to read what it left, so it reads neither Waiting nor Needs you. */
+export const isForItsBot = (item: WorkItem) =>
+  item.kind === 'workstream' && !item.closed && item.status === 'waiting' && item.assignmentState === 'blocked'
 
 /** Still the bot's or the user's to finish; a screen ask keeps a done row here until it's answered. */
 export const isActive = (item: WorkItem) =>
@@ -294,8 +422,11 @@ export function shownTitle(item: WorkItem): string {
 
 /** What it's doing now: waiting for agents it started, else its checklist's step in progress, else the tool step it's on. */
 export function doing(item: WorkItem): string | null {
-  if (!isWorking(item) && item.status !== 'needs_you') return null
-  if (isWorking(item) && item.agents > 0) return t('Waiting for {count} background agents', { count: item.agents })
+  // Put away while it said it needed the user: nothing is going on in it.
+  if (item.closed || (!isWorking(item) && !isHeldUp(item) && item.status !== 'needs_you')) return null
+  if ((isWorking(item) || isHeldUp(item)) && item.agents > 0) return t('Waiting for {count} background agents', { count: item.agents })
+  // The step it stopped at isn't under way: it reads Waiting.
+  if (isHeldUp(item)) return null
   return item.checklist.find(step => step.state === 'doing')?.text ?? (item.step || null)
 }
 
@@ -337,10 +468,12 @@ export function statusWord(status: string): string {
 export function statusText(item: WorkItem): string {
   if (item.closed && ['needs_you', 'interrupted', 'starting', 'running', 'waiting'].includes(item.status)) return t('Resolved')
   if (item.kind === 'workstream' && !item.closed && item.screenAsk) return t('Needs you')
+  if (isHeldUp(item)) return statusWord('waiting')
+  if (isForItsBot(item)) return t('Agent will check')
   const other = item.bot || t('Another agent')
   if (item.kind === 'ask_out') {
-    if (item.status === 'waiting') return t('Waiting on {agent}', { agent: other })
-    if (item.status === 'done') return t('{agent} answered', { agent: other })
+    if (item.status === 'waiting') return item.delivered ? t('Waiting on {bot}', { bot: other }) : t('Not delivered to {bot} yet', { bot: other })
+    if (item.status === 'done') return t('{bot} answered', { bot: other })
     return statusWord(item.status)
   }
   if (item.kind === 'ask_in') return item.status === 'done' ? t('Answered') : t('{agent} asks', { agent: other })
@@ -383,7 +516,7 @@ export function manageTitle(manage: WorkManage, botName: string): string {
     case 'unpin':
       return t('Unpin')
     case 'resolve':
-      return t('Resolve')
+      return t('Mark as resolved')
     case 'leave_alone':
       return t('Keep {agent} out of this', { agent: botName })
     case 'coordinate':
@@ -423,27 +556,32 @@ export function workRefusal(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** At most this many finished workstreams under the open bot, newest first; its Work column has the rest. */
-const RECENT_SHOWN = 5
+/** Whether two reads would draw the same workstream rows. */
+export function sameWorkChats(a: readonly WorkChat[] = [], b: readonly WorkChat[] = []): boolean {
+  if (a === b) return true
+  return a.length === b.length && a.every((one, i) => (Object.keys(one) as (keyof WorkChat)[]).every(key => one[key] === b[i]![key]))
+}
 
-/** The open bot's workstreams for the sidebar: pinned and active first (what needs you on top), then a few recent ones. */
-export function sideWorkstreams(snapshot: WorkSnapshot | null | undefined): WorkItem[] {
-  const items = (snapshot?.items ?? []).filter(item => item.kind === 'workstream' && !!item.sessionId)
-  const { pinned, active, recent } = sections(items)
-  return [...pinned, ...active, ...recent.slice(0, RECENT_SHOWN)]
+/** Whether two maps of bots' work say the same. The step under a name counts too, or a bot's line keeps its first step for the whole run. */
+export function sameBotWork(a: ReadonlyMap<string, BotWork>, b: ReadonlyMap<string, BotWork>): boolean {
+  if (a.size !== b.size) return false
+  for (const [bot, work] of a) {
+    const other = b.get(bot)
+    if (!other || other.working !== work.working || other.needsYou !== work.needsYou || (other.doing ?? null) !== (work.doing ?? null)) return false
+    if (!sameWorkChats(work.chats, other.chats)) return false
+    const [ids, otherIds] = [work.sessions ?? [], other.sessions ?? []]
+    if (ids.length !== otherIds.length || ids.some((id, i) => id !== otherIds[i])) return false
+  }
+  return true
 }
 
 /** Whether a read says what the state already does. */
 export function sameWork(
-  current: { sessions: ReadonlySet<string>; byBot: ReadonlyMap<string, { working: number; needsYou: number; doing?: string | null }> },
+  current: { sessions: ReadonlySet<string>; byBot: ReadonlyMap<string, BotWork> },
   sessions: ReadonlySet<string>,
-  byBot: ReadonlyMap<string, { working: number; needsYou: number; doing?: string | null }>
+  byBot: ReadonlyMap<string, BotWork>
 ): boolean {
-  if (current.sessions.size !== sessions.size || current.byBot.size !== byBot.size) return false
+  if (current.sessions.size !== sessions.size) return false
   for (const id of sessions) if (!current.sessions.has(id)) return false
-  for (const [bot, work] of byBot) {
-    const was = current.byBot.get(bot)
-    if (!was || was.working !== work.working || was.needsYou !== work.needsYou || (was.doing ?? null) !== (work.doing ?? null)) return false
-  }
-  return true
+  return sameBotWork(current.byBot, byBot)
 }

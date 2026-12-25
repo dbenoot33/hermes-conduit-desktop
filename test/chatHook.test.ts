@@ -24,25 +24,33 @@ let resumes: Record<string, { messages: unknown[]; held?: boolean; info?: Record
 let pendingResumes: (() => void)[] = []
 let holdResumes = false
 let calls: string[] = []
+let rpcCalls: { method: string; params: Record<string, unknown> }[] = []
 let heldCompress: ((result: unknown) => void) | null = null
 let holdCompress = false
+let failures: unknown[] = []
+let resumeLive: string | undefined
 
 beforeEach(() => {
-  forgetTranscripts()
+  failures = []
+  resumeLive = undefined
+  // Kept through a drop now, so an earlier test's chats go by hand.
+  for (const host of ['', 'h1', 'h2']) forgetTranscripts(host)
   forgetChatLengths()
   listeners = []
   resumes = {}
   pendingResumes = []
   holdResumes = false
   calls = []
+  rpcCalls = []
   heldCompress = null
   holdCompress = false
   ;(window as unknown as { conduit: unknown }).conduit = {
     rpcOutcome: (method: string, params: Record<string, unknown>) => {
       calls.push(method)
+      rpcCalls.push({ method, params })
       if (method === 'session.resume') {
         const id = String(params.session_id)
-        const answer = { ok: true, result: { session_id: `live-${id}`, stored_session_id: id, messages: resumes[id]?.messages ?? [], ...(resumes[id]?.info ? { info: resumes[id]!.info } : {}) } }
+        const answer = { ok: true, result: { session_id: resumeLive ?? `live-${id}`, stored_session_id: id, messages: resumes[id]?.messages ?? [], ...(resumes[id]?.info ? { info: resumes[id]!.info } : {}) } }
         if (!holdResumes) return Promise.resolve(answer)
         return new Promise(resolve => pendingResumes.push(() => resolve(answer)))
       }
@@ -50,6 +58,8 @@ beforeEach(() => {
         return new Promise(resolve => (heldCompress = result => resolve({ ok: true, result })))
       }
       if (method === 'session.create') return Promise.resolve({ ok: true, result: { session_id: 'live-new', stored_session_id: 'new' } })
+      if (method === 'message.react' && failures.length) return Promise.resolve(failures.shift())
+      if (method === 'message.react') return Promise.resolve({ ok: true, result: { row_id: params.row_id, reactions: [{ emoji: params.emoji, author: 'user' }] } })
       return Promise.resolve({ ok: true, result: {} })
     },
     httpOutcome: async () => ({ ok: false, error: 'none', code: 404 }),
@@ -71,10 +81,10 @@ afterEach(() => {
 })
 
 const words = (state: { items: { kind: string; text?: string }[] }) => state.items.map(i => i.text ?? i.kind)
-type Props = { storedId: string | null; connected: boolean; url?: string; profile?: string; sessionAuthority?: boolean; folder?: string; draft?: number }
+type Props = { storedId: string | null; connected: boolean; url?: string; profile?: string; sessionAuthority?: boolean; folder?: string; draft?: number; draftProfile?: string }
 // As App calls it: each dashboard keeps its own transcripts (desktop#233).
-const chatInApp = ({ storedId, connected, url, profile, sessionAuthority, folder, draft }: Props) => {
-  const chat = useChat(storedId, profile, sessionAuthority ?? false, connected, false, folder, url, draft)
+const chatInApp = ({ storedId, connected, url, profile, sessionAuthority, folder, draft, draftProfile }: Props) => {
+  const chat = useChat(storedId, profile, sessionAuthority ?? false, connected, false, folder, url, draft, undefined, undefined, draftProfile)
   return { ...chat, transcript: useTranscript(chat.transcriptStore) }
 }
 const mount: typeof renderHook = (hook, props) => {
@@ -84,7 +94,200 @@ const mount: typeof renderHook = (hook, props) => {
 }
 const emit = (event: Event) => act(() => listeners.forEach(l => l(event)))
 
+describe('the session a chat on screen is known by (desktop issue 2007)', () => {
+  it('is never the last chat’s while the page already names the next bot', async () => {
+    const drawn: string[] = []
+    const seen = (props: Props) => {
+      const chat = chatInApp(props)
+      drawn.push(`${props.profile} ${props.storedId}: ${chat.shownSession}`)
+      return chat
+    }
+    const hook = mount(seen, { storedId: 'a', connected: true, profile: 'furina' })
+    await settle()
+    expect(hook.result().shownSession).toBe('live-a')
+    hook.rerender({ storedId: 'b', connected: true, profile: 'raiden' })
+    await settle()
+    expect(hook.result().shownSession).toBe('live-b')
+    hook.rerender({ storedId: null, connected: true, profile: 'herta' })
+    await settle()
+    expect(hook.result().shownSession).toBeNull()
+    expect([...new Set(drawn)]).toEqual(['furina a: null', 'furina a: live-a', 'raiden b: null', 'raiden b: live-b', 'herta null: null'])
+  })
+
+  it('stays a chat’s own as its first message makes it', async () => {
+    const hook = mount(chatInApp, { storedId: null, connected: true, profile: 'furina' })
+    await settle()
+    await act(async () => void (await hook.result().send('hello', [])))
+    await settle()
+    expect(hook.result().shownSession).toBe('live-new')
+    hook.rerender({ storedId: 'new', connected: true, profile: 'furina' })
+    expect(hook.result().shownSession).toBe('live-new')
+  })
+})
+
+describe('tapbacks after a reset or compression', () => {
+  const open = async () => {
+    resumes.a = { messages: [
+      { role: 'assistant', content: 'same', row_id: 2 },
+      { role: 'user', content: 'again' },
+      { role: 'assistant', content: 'same', row_id: 4 }
+    ] }
+    const hook = mount(chatInApp, { storedId: 'a', connected: true, url: 'h1', profile: 'furina' })
+    await settle()
+    rpcCalls = []
+    resumeLive = 'fresh'
+    return hook
+  }
+  const writes = () => rpcCalls.filter(c => c.method === 'message.react').map(c => c.params)
+  const missing = { ok: false, error: 'not_found', code: 4001, reason: 'not_found' }
+
+  it('resumes once in the bot profile and retries only the same row, then uses the new runtime', async () => {
+    const hook = await open()
+    failures.push(missing)
+    await act(async () => hook.result().react('row-2', '👍'))
+    expect(rpcCalls.filter(c => c.method === 'session.resume').map(c => c.params)).toEqual([
+      { session_id: 'a', profile: 'furina', source: 'desktop', cols: 96, omit_messages: true }
+    ])
+    await act(async () => hook.result().react('row-4', '❤️'))
+    const first = { session_id: 'live-a', row_id: 2, author: 'user', emoji: '👍', profile: 'furina' }
+    expect(writes()).toEqual([first, { ...first, session_id: 'fresh' }, { ...first, session_id: 'fresh', row_id: 4, emoji: '❤️' }])
+  })
+
+  it('rolls back an excluded row without redirecting or poisoning later picks', async () => {
+    const hook = await open()
+    failures.push(missing, missing)
+    await act(async () => hook.result().react('row-2', '👍'))
+    expect(hook.result().transcript.items[0]).toMatchObject({ reactions: [] })
+    expect(JSON.stringify(hook.result().transcript)).toContain('Try a newer reply')
+    await act(async () => hook.result().react('row-4', '❤️'))
+    expect(writes().map(p => [p.session_id, p.row_id])).toEqual([['live-a', 2], ['fresh', 2], ['fresh', 4]])
+  })
+
+  it('reads back the whole turn when recovery joins another device mid-reply', async () => {
+    vi.useFakeTimers()
+    try {
+      const hook = await open()
+      const conduit = (window as unknown as { conduit: Record<string, unknown> }).conduit
+      const base = conduit.rpcOutcome as (method: string, params: Record<string, unknown>) => Promise<unknown>
+      conduit.rpcOutcome = (method: string, params: Record<string, unknown>) => {
+        if (method !== 'session.resume') return base(method, params)
+        conduit.rpcOutcome = base
+        return Promise.resolve({ ok: true, result: {
+          session_id: 'fresh', stored_session_id: 'a', running: true, inflight: { assistant: 'first half' }
+        } })
+      }
+      failures.push(missing)
+      await act(async () => hook.result().react('row-2', '👍'))
+      resumes.a = { messages: [...resumes.a!.messages, ...history('other device')] }
+      emit({ type: 'message.delta', session_id: 'fresh', payload: { text: 'last half' } })
+      emit({ type: 'message.complete', session_id: 'fresh', payload: {} })
+      await act(async () => { vi.advanceTimersByTime(2000) })
+      await settle()
+      expect(words(hook.result().transcript)).toContain('re: other device')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not give an earlier live reply the row of a turn joined before its first delta', async () => {
+    resumes.a = { messages: [
+      { role: 'assistant', content: 'saved', row_id: 2 },
+      { role: 'user', content: 'one more' },
+      { role: 'assistant', content: 'previous live reply' }
+    ] }
+    const hook = mount(chatInApp, { storedId: 'a', connected: true, url: 'h1' })
+    await settle()
+    const conduit = (window as unknown as { conduit: Record<string, unknown> }).conduit
+    const base = conduit.rpcOutcome as (method: string, params: Record<string, unknown>) => Promise<unknown>
+    conduit.rpcOutcome = (method: string, params: Record<string, unknown>) => method === 'session.resume'
+      ? Promise.resolve({ ok: true, result: { session_id: 'fresh', stored_session_id: 'a', running: true } })
+      : base(method, params)
+    failures.push(missing)
+    await act(async () => hook.result().react('row-2', '👍'))
+    emit({ type: 'message.complete', session_id: 'fresh', payload: {
+      text: 'new answer', persisted_turn: { final_assistant_row_id: 9 }
+    } })
+    const replies = hook.result().transcript.items.filter(i => i.kind === 'assistant')
+    expect(replies.map(i => [i.text, i.rowId])).toEqual([
+      ['saved', 2], ['previous live reply', undefined], ['new answer', 9]
+    ])
+  })
+
+  it('refreshes without replaying a moving newest target', async () => {
+    resumes.a = { messages: [{ role: 'assistant', content: 'live' }] }
+    const hook = mount(chatInApp, { storedId: 'a', connected: true, url: 'h1' })
+    await settle()
+    resumeLive = 'fresh'
+    failures.push(missing)
+    await act(async () => hook.result().react(hook.result().transcript.items[0]!.key, '👍'))
+    expect(writes()).toEqual([{ session_id: 'live-a', author: 'user', emoji: '👍', newest_role: 'assistant' }])
+    expect(hook.result().transcript.items[0]).toMatchObject({ reactions: [] })
+    expect(JSON.stringify(hook.result().transcript)).toContain('Reopen this chat')
+  })
+
+  it('recovers the dashboard’s explicit missing-session refusal too', async () => {
+    const hook = await open()
+    failures.push({ ok: false, error: 'session not found', code: 4001 })
+    await act(async () => hook.result().react('row-2', '👍'))
+    expect(writes().map(p => [p.session_id, p.row_id])).toEqual([['live-a', 2], ['fresh', 2]])
+  })
+
+  it('never repeats an uncertain toggle or a permission refusal', async () => {
+    const hook = await open()
+    failures.push({ ok: false, error: 'timeout' }, { ...missing, reason: 'permission_denied' })
+    for (const emoji of ['👍', '❤️']) await act(async () => hook.result().react('row-2', emoji))
+    expect(writes()).toHaveLength(2)
+    expect(rpcCalls.some(c => c.method === 'session.resume')).toBe(false)
+  })
+
+  it('does not replay after leaving while resume is pending', async () => {
+    const hook = await open()
+    failures.push(missing)
+    holdResumes = true
+    const pick = hook.result().react('row-2', '👍')
+    await settle()
+    expect(pendingResumes).toHaveLength(1)
+    hook.unmount()
+    mounted = []
+    pendingResumes[0]!()
+    await pick
+    expect(writes()).toHaveLength(1)
+  })
+})
+
 describe("the open chat's profile", () => {
+  it('scopes a reaction to the profile that opened the live chat', async () => {
+    resumes.a = { messages: [{ role: 'assistant', content: 'hello', row_id: 2 }] }
+    const hook = mount(chatInApp, { storedId: 'a', connected: true, url: 'h1', profile: 'furina' })
+    await settle()
+    await act(async () => hook.result().react('row-2', '👍'))
+    expect(rpcCalls.find(call => call.method === 'message.react')?.params).toEqual({
+      session_id: 'live-a', profile: 'furina', author: 'user', emoji: '👍', row_id: 2
+    })
+  })
+
+  it("scopes the opening window reads to the chat's profile", async () => {
+    resumes.a = { messages: [{ role: 'assistant', content: 'hello', row_id: 2 }] }
+    mount(chatInApp, { storedId: 'a', connected: true, url: 'h1', profile: 'furina' })
+    await settle()
+    const usage = rpcCalls.find(call => call.method === 'session.usage')
+    expect(usage?.params).toEqual({ session_id: 'live-a', profile: 'furina' })
+    const breakdown = rpcCalls.find(call => call.method === 'session.context_breakdown')
+    expect(breakdown?.params).toEqual({ session_id: 'live-a', profile: 'furina' })
+  })
+
+  it('does not send a profile for a default chat', async () => {
+    resumes.a = { messages: [{ role: 'assistant', content: 'hello', row_id: 2 }] }
+    const hook = mount(chatInApp, { storedId: 'a', connected: true, url: 'h1' })
+    await settle()
+    await act(async () => hook.result().react('row-2', '👍'))
+    expect(rpcCalls.find(call => call.method === 'message.react')?.params).toEqual({
+      session_id: 'live-a', author: 'user', emoji: '👍', row_id: 2
+    })
+    expect(rpcCalls.find(call => call.method === 'session.usage')?.params).toEqual({ session_id: 'live-a' })
+    expect(rpcCalls.find(call => call.method === 'session.context_breakdown')?.params).toEqual({ session_id: 'live-a' })
+  })
+
   it('stays the one its live session opened in on the render after a pick, then becomes the new one', async () => {
     const renders: { liveId: string | null; profile?: string }[] = []
     const hook = mount(
@@ -121,7 +324,7 @@ describe("the transcript cache's wiring (desktop#218)", () => {
   it.each([
     ['with a chat open', 'b' as string | null],
     ['with none open', null]
-  ])('forgets every kept transcript when the connection drops, %s', async (_label, open) => {
+  ])('still draws a kept transcript after the connection drops, %s (mcchung52, 2026-12-22)', async (_label, open) => {
     resumes.a = { messages: history('one') }
     const hook = mount(chatInApp, { storedId: 'a', connected: true, url: 'h1' })
     await settle()
@@ -132,7 +335,7 @@ describe("the transcript cache's wiring (desktop#218)", () => {
     await settle()
     holdResumes = true
     hook.rerender({ storedId: 'a', connected: true, url: 'h1' })
-    expect(hook.result().transcript.items).toEqual([])
+    expect(words(hook.result().transcript)).toEqual(['one', 're: one'])
   })
 
   it("keeps each dashboard's transcripts apart, and the old one's for coming back", async () => {
@@ -281,7 +484,7 @@ describe('a chat too long to resume whole (Hermes 4130)', () => {
     expect(paths[0]).toContain('/api/sessions/long/messages?order=latest&limit=500&offset=0&include_compacted=true')
     expect(hook.result().error).toBeNull()
     expect(words(hook.result().transcript)).toEqual([
-      'This chat is too long to open whole, so Conduit shows its newest messages.',
+      'This chat is too long to open whole, so CollaborativeIA shows its newest messages.',
       'check my mail',
       'Two new mails.'
     ])
@@ -301,7 +504,7 @@ describe('a chat too long to resume whole (Hermes 4130)', () => {
     })
     const all = words(hook.result().transcript)
     // The note stays on top; the page before goes under it.
-    expect(all.slice(0, 2)).toEqual(['This chat is too long to open whole, so Conduit shows its newest messages.', 'the first words'])
+    expect(all.slice(0, 2)).toEqual(['This chat is too long to open whole, so CollaborativeIA shows its newest messages.', 'the first words'])
     expect(hook.result().olderRows).toBe(false)
   })
 
@@ -833,6 +1036,22 @@ describe("model and run settings before a new chat's first message", () => {
     expect(sentRpc.some(c => c.method === 'config.set')).toBe(false)
   })
 
+  it('keeps New Chat picks when the stored profile key resolves to a renamed profile', async () => {
+    const hook = mount(chatInApp, { storedId: null, connected: true, url: 'h1', profile: 'planner', draftProfile: 'planner' })
+    await act(async () => {
+      await hook.result().setModel('claude-opus-4-6', 'anthropic')
+      await hook.result().setYolo(true)
+    })
+    // The roster resolves planner to riri while this draft stays open.
+    hook.rerender({ storedId: null, connected: true, url: 'h1', profile: 'riri', draftProfile: 'planner' })
+    expect(hook.result().chat.model).toBe('claude-opus-4-6')
+    expect(hook.result().chat.yolo).toBe(true)
+    // Opening a New Chat for another stored profile still starts clean.
+    hook.rerender({ storedId: null, connected: true, url: 'h1', profile: 'furina', draft: 2, draftProfile: 'furina' })
+    expect(hook.result().chat.model).toBeUndefined()
+    expect(hook.result().chat.yolo).toBeUndefined()
+  })
+
   it('clears draft overrides when switching profile or opening another chat', async () => {
     const sentRpc: { method: string; params: Record<string, unknown> }[] = []
     const conduit = (window as unknown as { conduit: { rpcOutcome: (m: string, p: Record<string, unknown>) => Promise<unknown> } }).conduit
@@ -1167,6 +1386,39 @@ describe('/reload-skills (hermes-conduit issue 3695)', () => {
       await hook.result().command('/reload-skills', [])
     })
     expect(catalogChanged).not.toHaveBeenCalled()
+  })
+})
+
+describe('a chat Hermes says it hasn’t got (hermes-conduit 5227)', () => {
+  const refusing = (times: number) => {
+    const conduit = (window as unknown as { conduit: Record<string, unknown> }).conduit
+    const base = conduit.rpcOutcome as (method: string, params: Record<string, unknown>) => Promise<unknown>
+    const asked = { resumes: 0 }
+    conduit.rpcOutcome = (method: string, params: Record<string, unknown>) => {
+      if (method === 'session.resume' && ++asked.resumes <= times) {
+        return Promise.resolve({ ok: false, error: 'session.resume (not_found)', code: 4001, reason: 'not_found' })
+      }
+      return base(method, params)
+    }
+    return asked
+  }
+
+  it('is asked for once more, and opens when it’s there', async () => {
+    const asked = refusing(1)
+    const hook = mount(chatInApp, { storedId: 'a', connected: true, url: 'h1' })
+    await vi.waitFor(() => expect(hook.result().chat.liveId).toBe('live-a'), { timeout: 3_000 })
+    expect(asked.resumes).toBe(2)
+  })
+
+  it('stays refused when it isn’t there the second time', async () => {
+    const asked = refusing(99)
+    const hook = mount(chatInApp, { storedId: 'a', connected: true, url: 'h1' })
+    await vi.waitFor(() => expect(asked.resumes).toBe(2), { timeout: 3_000 })
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 1_500))
+    })
+    expect(asked.resumes).toBe(2)
+    expect(hook.result().chat.liveId).toBeFalsy()
   })
 })
 

@@ -21,6 +21,30 @@ describe('teammate messages', () => {
     expect(delivery('read_file', '{}')).toBeNull()
   })
 
+  it('reads a delivery typed into a background terminal, from the text Hermes’ process tool sends', () => {
+    const typed = (q: string) => `hermes -p atlas chat -Q -q ${q}Message from 🤖 Scout (@scout): flights?${q}\n`
+    for (const name of ['process', 'process_manage']) {
+      for (const action of ['write', 'submit'])
+        for (const q of ['"', "'"])
+          expect(delivery(name, JSON.stringify({ action, session_id: 'proc_1', data: typed(q) }, null, 2)), `${name} ${action} ${q}`).toEqual({ target: 'atlas', message: 'flights?' })
+      // A note about a command, and the tool's other actions, send nothing.
+      expect(delivery(name, JSON.stringify({ action: 'handoff', session_id: 'proc_1', data: typed("'") }))).toBeNull()
+      expect(delivery(name, JSON.stringify({ action: 'poll', session_id: 'proc_1' }))).toBeNull()
+      expect(delivery(name, JSON.stringify({ action: 'submit', session_id: 'proc_1', data: 'yes' }))).toBeNull()
+    }
+  })
+
+  it('makes no delivery of a call that failed (hermes-conduit#5368)', () => {
+    const args = JSON.stringify({ target: 'atlas', message: 'hi' })
+    const command = JSON.stringify({ command: 'hermes -p atlas chat -Q -q "Message from 🤖 Scout (@scout): hi"' })
+    for (const failed of ['{"error":"No bot named atlas"}', '{"output":"","exit_code":127,"error":null}', '{\n  "output": "usage:",\n  "exit_code": 2,\n  "more": "cut he…']) {
+      expect(delivery('message_agent', args, failed), failed).toBeNull()
+      expect(delivery('terminal', command, failed), failed).toBeNull()
+    }
+    for (const sent of [undefined, '', 'sent', '{"output":"on it","exit_code":0,"error":null}', '{"output":"{\\"exit_code\\": 2}","error":""}', '{\n  "output": "on it",\n  "exit_code": 0,\n  "more": "cut he…'])
+      expect(delivery('message_agent', args, sent), sent).toEqual({ target: 'atlas', message: 'hi' })
+  })
+
   it('names a teammate from the roster, and previews a delivery as its words', () => {
     const roster = [
       { name: 'default', title: 'Hermes' },
@@ -39,7 +63,7 @@ describe('teammate replies', () => {
   const sent = (key: string, target: string) => ({ kind: 'tool', key, name: 'message_agent', args: JSON.stringify({ target, message: 'hi' }) })
 
   it('folds the bot’s replies to a delivery it didn’t ask for, until the user writes', () => {
-    const items = [user('u1', 'Hi'), reply('a1'), user('u2', 'Message from 🤖 Atlas (@atlas): the build is red'), reply('a2'), reply('a3'), user('u3', 'thanks'), reply('a4')]
+    const items = [user('u1', 'Hi'), reply('a1'), user('u2', 'Message from 🤖 Atlas (@atlas): the build is red'), { ...reply('note'), commentaryOf: 'row-2' }, reply('a2'), reply('a3'), user('u3', 'thanks'), reply('a4')]
     expect([...teammateReplies(items)]).toEqual([
       ['a2', 'Atlas'],
       ['a3', 'Atlas']
@@ -49,6 +73,9 @@ describe('teammate replies', () => {
   it('leaves the report open when the bot messaged that teammate first, and a reply still streaming', () => {
     const asked = [user('u1', 'Ask Atlas'), sent('t1', 'atlas'), reply('a1'), user('u2', 'Message from 🤖 Atlas (@atlas): done'), reply('a2')]
     expect(teammateReplies(asked).size).toBe(0)
+    // A message that failed asked for nothing: what Atlas writes next is unasked (hermes-conduit#5368).
+    const failed = asked.map(item => (item.kind === 'tool' ? { ...item, result: '{"error":"No bot named atlas"}' } : item))
+    expect([...teammateReplies(failed)]).toEqual([['a2', 'Atlas']])
     // Messaging someone else doesn't count.
     const other = [user('u1', 'Ask Iris'), sent('t1', 'iris'), user('u2', 'Message from 🤖 Atlas (@atlas): hello'), reply('a2'), reply('a3', '…', true)]
     expect([...teammateReplies(other)]).toEqual([['a2', 'Atlas']])

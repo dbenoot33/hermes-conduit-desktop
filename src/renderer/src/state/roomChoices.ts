@@ -42,7 +42,7 @@ export function clippedNote(text: string): string {
   return points.length > NOTE_LIMIT ? points.slice(0, NOTE_LIMIT).join('') : text
 }
 
-const unexpected = () => new Error(t('The Conduit notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
+const unexpected = () => new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
 
 export function roomChoicesClient(http: Http) {
   return {

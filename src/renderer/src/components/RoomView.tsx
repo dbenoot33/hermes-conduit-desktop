@@ -19,12 +19,11 @@ import {
 } from "../state/groups";
 import { RoomSettings } from "./RoomSettings";
 import { RoomPeopleSheet } from "./RoomPeopleSheet";
-import { parsePeople, withPeople, type RoomPerson } from "../state/roomChoices";
+import { withPeople } from "../state/roomChoices";
 import { Fragment } from "react";
 import { useRoom, type RoomApprovalAnswer } from "../state/useGroups";
 import { useRoomCopy } from "../state/useRoomCopies";
-import { ROOM_PEOPLE_PATH, approvalLine, copyHost, copyLine, copyReadOnly, isOver, leaveMessage, outLine, postRow, takesPosts, type CopyApproval, type RoomCopy } from "../state/roomCopies";
-import { gateway } from "../gateway";
+import { approvalLine, copyHost, copyLine, copyReadOnly, isOver, leaveMessage, outLine, postRow, takesPosts, type CopyApproval, type RoomCopy } from "../state/roomCopies";
 import { BotAvatar, LookFace, RoomFaces } from "./BotsHome";
 import { FacePet } from "./FacePet";
 import { memberLook, personLook, type RoomLooks } from "../state/roomLooks";
@@ -43,6 +42,7 @@ import { BytesViewer } from "./FileViewer";
 import { t } from "@shared/i18n";
 import { JumpToLatest } from "./JumpToLatest"
 import { atEnd, keepEndInView } from "../state/scrollEnd";
+import { EndFollower } from "../state/sendMotion";
 import { useScrollReach } from "../state/scrollReach";
 import { keepPlaceOnScale } from "../state/chatScale";
 import { Spinner } from "./Spinner";
@@ -56,8 +56,10 @@ interface Props {
   /** The plugin reads back a stored room file of any type (`room-file-reads`), so a sent file's chip opens it. */
   opensStoredFiles?: boolean;
   /** Group Info's people in a room with other people's agents: your agents' choices (room-rules), Use my data's free/busy, and Take Out (room-leave). */
-  people?: { canSetChoices: boolean; freeBusy: boolean; canLeave: boolean; onChanged: () => void };
+  people?: { canSetChoices: boolean; freeBusy: boolean; canLeave: boolean; onChanged: () => void | Promise<void> };
   bots: Bot[];
+  /** Every name this Hermes' roster holds, hidden bots included (Add Bot's previous-name check). */
+  rosterNames?: readonly string[];
   connected: boolean;
   canStop: boolean;
   /** The room's Hermes keeps files as its messages' own attachments. */
@@ -89,6 +91,8 @@ interface Props {
   looks?: RoomLooks;
   /** Opens a private chat about the room with one of your agents (plugin room-chats), asking for notes with `wrapUp`. */
   onOpenRoomChat?: (agent: RoomChatAgent, wrapUp: boolean) => Promise<void>;
+  /** The newest event of the hosted room's log on screen, as it comes: its unread dot in the bots list goes (state/botsUnread, hermes-conduit issue 4349). */
+  onSeen?: (seq: number) => void;
 }
 
 const noRefresh = async () => undefined;
@@ -252,33 +256,22 @@ function FileChips({ files, roomId, eventId, readsStored, opensStored }: { files
 }
 
 /** A group chat: the user's messages and each bot's under its face and name, read from the room's log. */
-export function RoomView({ room: givenRoom, storesFiles = false, readsStoredFiles = false, opensStoredFiles = false, people, bots, connected, canStop, canAttach, canEditSettings, openSettingsRequest, onSettingsRequestHandled, canContinueDiscussions, canApprove, copy, onRefreshCopies, onDeleteCopy, canPostInCopy = false, copyApprovals = [], copyAnswers = {}, onAnswerCopyApproval, onLeaveCopy, looks, onOpenRoomChat }: Props) {
+export function RoomView({ room: givenRoom, storesFiles = false, readsStoredFiles = false, opensStoredFiles = false, people, bots, rosterNames, connected, canStop, canAttach, canEditSettings, openSettingsRequest, onSettingsRequestHandled, canContinueDiscussions, canApprove, copy, onRefreshCopies, onDeleteCopy, canPostInCopy = false, copyApprovals = [], copyAnswers = {}, onAnswerCopyApproval, onLeaveCopy, looks, onOpenRoomChat, onSeen }: Props) {
+  // A copy reads its log from this Hermes' plugin; a room this Hermes hosts, from the gateway.
+  const hosted = useRoom(copy ? null : givenRoom, connected, storesFiles, !copy && !!people);
   // Who's who in a room this Hermes hosts with linked people: owners, and who left or was taken out.
-  const [whosWho, setWhosWho] = useState<{ roomId: string; people: Map<string, RoomPerson> } | null>(null);
-  const [peopleRead, setPeopleRead] = useState(0);
-  const readsPeople = !copy && givenRoom.linked && connected && !!people;
-  useEffect(() => {
-    if (!readsPeople) return;
-    let live = true;
-    const roomId = givenRoom.roomId;
-    void gateway
-      .http("GET", `${ROOM_PEOPLE_PATH}?room_id=${encodeURIComponent(roomId)}`)
-      .then((answer) => {
-        if (live) setWhosWho({ roomId, people: parsePeople(answer) });
-      })
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [readsPeople, givenRoom.roomId, peopleRead]);
+  const { whosWho, refreshPeople } = hosted;
   const room = useMemo(
     () => (whosWho && whosWho.roomId === givenRoom.roomId && !copy ? { ...givenRoom, members: withPeople(givenRoom.members, whosWho.people) } : givenRoom),
     [givenRoom, whosWho, copy],
   );
-  // A copy reads its log from this Hermes' plugin; a room this Hermes hosts, from the gateway.
-  const hosted = useRoom(copy ? null : givenRoom, connected, storesFiles);
+  // What the log shows is read, its newest event first among them.
+  const newestSeq = hosted.events.length ? hosted.events[hosted.events.length - 1].seq : 0;
+  useEffect(() => {
+    if (newestSeq > 0) onSeen?.(newestSeq);
+  }, [newestSeq, onSeen]);
   const copied = useRoomCopy(copy ?? null, connected, onRefreshCopies ?? noRefresh);
-  const { pending, send, stop, saveContext, continueDiscussion, approvals, answers, approve } = hosted;
+  const { pending, send, stop, saveContext, changeMembers, continueDiscussion, approvals, answers, approve } = hosted;
   const { events, status, loading, error } = copy ? copied : hosted;
   const host = copy ? copy.from.trim() || t("The host") : "";
   const copyYou = copied.you;
@@ -345,12 +338,59 @@ export function RoomView({ room: givenRoom, storesFiles = false, readsStoredFile
   useEffect(() => (scroller.current ? keepPlaceOnScale(scroller.current) : undefined), []);
   const pane = useRef<HTMLElement>(null);
   const pinned = useRef(true);
+  /** The messages already gone to once: one tried again, or left last as a later one lands, isn't a new send. */
+  const sentBefore = useRef<string[]>([]);
   // A reader at the end stays on the newest messages when the scroller shrinks under them (desktop#1341).
   useEffect(() => (scroller.current ? keepEndInView(scroller.current, () => pinned.current) : undefined), []);
+  // Keeps the room at its end, eased for a message sent from here (sendMotion.ts).
+  const follower = useRef<EndFollower | null>(null);
   useLayoutEffect(() => {
+    if (!scroller.current) return;
+    const end = new EndFollower(scroller.current, () => pinned.current);
+    follower.current = end;
+    return () => {
+      end.destroy();
+      follower.current = null;
+    };
+  }, []);
+  // A message sent from here takes the reader to it, wherever in the room they were, as in a chat and on the phone. Only
+  // as it joins the room on screen: a room opened with one still on its way isn't a send.
+  const sending = (copy ? copied.outbox : pending).at(-1)?.eventId;
+  const lastSending = useRef({ room: room.roomId, id: sending });
+  /** A sent message's name in the room's log, once it's there: a room of yours says as it takes it, a copy by its place. */
+  const landedAs = (id: string) => {
+    if (!copy) return hosted.landedAs(id);
+    const post = copied.posts[id]?.status;
+    return post?.kind === "posted" ? copied.events.find((e) => e.seq === post.seq)?.eventId : undefined;
+  };
+  const landedNow = useRef(landedAs);
+  landedNow.current = landedAs;
+  /** The message last sent from here, whose arrival and first signs of an answer the room eases to. */
+  const sentHere = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const was = lastSending.current;
+    lastSending.current = { room: room.roomId, id: sending };
+    if (was.room !== room.roomId) sentHere.current = undefined;
     const el = scroller.current;
-    if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [items, pending, copied.outbox, status.working]);
+    const sent = !!sending && was.room === room.roomId && was.id !== sending && !sentBefore.current.includes(sending);
+    if (sending && !sentBefore.current.includes(sending)) sentBefore.current = [...sentBefore.current.slice(-19), sending];
+    if (el && sent) {
+      pinned.current = true;
+      sentHere.current = sending;
+      // Its row while it sends, then the log's, which takes over where that one was.
+      follower.current?.sent(() => {
+        const landed = landedNow.current(sending);
+        return (
+          el.querySelector<HTMLElement>(`[data-sent="${CSS.escape(sending)}"] .bubble`) ??
+          (landed ? el.querySelector<HTMLElement>(`.user[data-key="${CSS.escape(landed)}"] .bubble`) : null)
+        );
+      });
+    }
+    const mine = sentHere.current;
+    const newest = sending ?? items.at(-1)?.key;
+    const eases = mine !== undefined && (newest === mine || (newest !== undefined && newest === landedNow.current(mine)));
+    if (pinned.current) follower.current?.follow(eases);
+  }, [room.roomId, items, pending, copied.outbox, status.working]);
 
   // A message replying to another: the "Replying to" card, then its own words.
   const [quote, setQuote] = useState<QuoteRequest | null>(null);
@@ -585,7 +625,7 @@ export function RoomView({ room: givenRoom, storesFiles = false, readsStoredFile
           freeBusy={people.freeBusy}
           canLeave={people.canLeave}
           onChanged={() => {
-            setPeopleRead((n) => n + 1);
+            refreshPeople();
             people.onChanged();
           }}
           onClose={() => setPeopleOpen(false)}
@@ -598,6 +638,22 @@ export function RoomView({ room: givenRoom, storesFiles = false, readsStoredFile
           modes={routingChoices(status)}
           mainBot={bots.find((bot) => bot.isDefault)?.title ?? "Hermes"}
           onSave={saveContext}
+          bots={bots}
+          rosterNames={rosterNames}
+          onChangeMembers={
+            copy
+              ? undefined
+              : async (members) => {
+                  // The room's members come from the list: read it again after the change, with the room's new
+                  // revision, and after a refusal too, as one is a room changed elsewhere meanwhile.
+                  try {
+                    await changeMembers(members, givenRoom.revision);
+                  } finally {
+                    // Awaited, so Members turns back on with the new roster and revision in hand.
+                    await people?.onChanged();
+                  }
+                }
+          }
           onClose={() => setSettingsOpen(false)}
         />
       ) : null}
@@ -733,7 +789,7 @@ export function RoomView({ room: givenRoom, storesFiles = false, readsStoredFile
                         </PictureProfile.Provider>
                         <MessageActions
                           copy={copyableReply(item.text)}
-                          menu={[{ label: t('Quote'), onSelect: () => setQuote(quoteRequest({ reply: { author: item.name, text: item.text } })) }]}
+                          menu={[{ label: t('Quote'), onSelect: () => setQuote(quoteRequest({ reply: { author: item.name, text: item.text, ...(item.threadId ? { threadId: item.threadId } : {}) } })) }]}
                         />
                       </div>
                     </div>
@@ -775,6 +831,7 @@ export function RoomView({ room: givenRoom, storesFiles = false, readsStoredFile
             return (
             <div
               key={p.eventId}
+              data-sent={p.eventId}
               className={`user pending${p.failed ? " failed" : ""}`}
             >
               {p.attachments.length ? (
@@ -799,7 +856,7 @@ export function RoomView({ room: givenRoom, storesFiles = false, readsStoredFile
                   {t('Not sent: {reason}', { reason: p.failed })}{" "}
                   <button
                     className="link"
-                    onClick={() => void send(p.text, p.attachments, p.eventId)}
+                    onClick={() => void send(p.text, p.attachments, p.eventId, p.threadId)}
                   >
                     {t('Try again')}
                   </button>
@@ -807,6 +864,8 @@ export function RoomView({ room: givenRoom, storesFiles = false, readsStoredFile
               ) : (
                 <span className="time">{t('Sending…')}</span>
               )}
+              {/* Its actions' room from the start, as in a chat (Transcript.tsx). */}
+              {words.trim() ? <div className="message-actions" aria-hidden="true" /> : null}
             </div>
             );
           })}
@@ -814,7 +873,7 @@ export function RoomView({ room: givenRoom, storesFiles = false, readsStoredFile
             ? copied.outbox.map((o) => {
                 const row = postRow(copied.posts[o.eventId], copied.inFlight.has(o.eventId), copy, canPostInCopy);
                 return (
-                  <div key={o.eventId} className={`user pending${row.state === "sending" ? "" : " failed"}`}>
+                  <div key={o.eventId} data-sent={o.eventId} className={`user pending${row.state === "sending" ? "" : " failed"}`}>
                     <div className="bubble md-bubble">
                       <Markdown text={o.text} />
                     </div>
@@ -856,6 +915,7 @@ export function RoomView({ room: givenRoom, storesFiles = false, readsStoredFile
                         )}
                       </span>
                     )}
+                    <div className="message-actions" aria-hidden="true" />
                   </div>
                 );
               })
@@ -981,10 +1041,10 @@ export function RoomView({ room: givenRoom, storesFiles = false, readsStoredFile
         placeholder={t('Message {name}…', { name: room.name })}
         running={!copy && canStop && status.working}
         disabled={!connected || status.disbanded}
-        onSend={(text, attachments) => {
+        onSend={(text, attachments, extras) => {
           // In a room someone else hosts, your Hermes posts it there, named for you.
           if (copy) void copied.post(text);
-          else void send(text, attachments);
+          else void send(text, attachments, undefined, extras?.replyThreadId);
           if (picked.length) setRecipients([]);
         }}
         onStop={() => void stop()}

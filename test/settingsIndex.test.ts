@@ -24,7 +24,7 @@ function sources(dir = renderer): [string, string][] {
  * `*Setting.tsx` and `*Settings.tsx` it shows, and its pages. A new page
  * goes in this list.
  */
-const NOT_IN_SETTINGS = new Set(['BotWorkSettings.tsx', 'RoomSettings.tsx', 'PluginSettingsForm.tsx', 'LocalLiveAgentSettings.tsx'])
+const NOT_IN_SETTINGS = new Set(['BotWorkSettings.tsx', 'DecisionModelSettings.tsx', 'RoomSettings.tsx', 'PluginSettingsForm.tsx', 'LocalLiveAgentSettings.tsx'])
 const SETTINGS_PAGE_FILES = [
   'AppearancePage.tsx',
   'AppLock.tsx',
@@ -74,7 +74,7 @@ const NOT_SETTINGS = new Set([
   'Model',
   'Kind',
   'Version',
-  "This Hermes can't pause delegation, or Conduit isn't connected.",
+  "This Hermes can't pause delegation, or CollaborativeIA isn't connected.",
   // A list's rows: each skill's or connector's switch, an invite's details, a quota's.
   'On',
   'From',

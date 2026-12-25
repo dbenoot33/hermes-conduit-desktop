@@ -35,6 +35,8 @@ describe('message box folds (desktop#1156)', () => {
     expect(css).toMatch(/\.composer-row:not\(\[data-fold='4'\]\) > \.composer-more\s*\{\s*display:\s*none/)
     // The approval mode's mark stays on the model chip; only its words fold.
     expect(css).toMatch(/\.composer-row\[data-fold='4'\] > \.model-chip > :not\(\.ico\)/)
+    // Send keeps to the right edge of a folded row, also from inside the wrapper that anchors its menu (desktop#2471).
+    expect(css).toMatch(/\.composer-row:not\(\[data-fold='0'\]\) > :is\(\.send, \.composer-send-wrap\)\s*\{\s*margin-left:\s*auto/)
     // No window-width rule hides the hint or shrinks the chips any more.
     expect(css).not.toMatch(/\.composer-row \.chip\s*\{[^}]*flex:\s*0 1 auto/)
   })

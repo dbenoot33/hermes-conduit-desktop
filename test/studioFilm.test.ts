@@ -27,6 +27,17 @@ describe('the film the Stage plays', () => {
     expect(carry(twice, cut('k6', [['b', 30], ['a', 30], ['a', 30]]), 10)).toBe(40)
   })
 
+  it('clamps a trimmed-away render frame, but keeps the relative offset for a different render or rate', () => {
+    const old = { ...cut('k1', [['a', 40]]), fps: 24 }
+    const trimmed = { ...old, key: 'k2', items: [{ ...old.items[0], in: 10, out: 30 }], frames: 20 }
+    expect(carry(old, trimmed, 8)).toBe(0)
+    expect(carry(old, trimmed, 33)).toBe(19)
+    expect(carry(old, trimmed, 13)).toBe(3)
+    expect(carry(old, { ...trimmed, items: [{ ...trimmed.items[0], version: 2 }] }, 13)).toBe(13)
+    expect(carry(old, { ...trimmed, items: [{ ...trimmed.items[0], hash: 'different' }] }, 13)).toBe(13)
+    expect(carry(old, { ...trimmed, fps: 30 }, 13)).toBe(13)
+  })
+
   it('finds a change on the cut shown now: its own frames, else the same shot frames', () => {
     const old = cut('k1', [['a', 30], ['b', 30]])
     const next = cut('k2', [['b', 30], ['a', 30]])

@@ -20,6 +20,8 @@ export function toolTitle(name: string, done: boolean): string {
     annotate_preview: [t('Pointing at the page'), t('Pointed at the page')],
     memory: [t('Updating memory'), t('Updated memory')],
     todo: [t('Updating the plan'), t('Updated the plan')],
+    // Newer Hermes' name for it.
+    todo_list: [t('Updating the plan'), t('Updated the plan')],
     delegate_task: [t('Handing off a task'), t('Handed off a task')]
   }
   const pair = known[name]
@@ -89,7 +91,8 @@ export function stepTitle(step: { phase: string; tool?: string | null }): string
  */
 export function orbForTool(name: string | null | undefined): OrbState {
   const tool = (name ?? '').toLowerCase()
-  if (!tool) return 'working'
+  // The task list, under both its names: not a listing.
+  if (!tool || tool === 'todo' || tool === 'todo_list') return 'working'
   if (/search|read|extract|browser|fetch|recall|lookup|find|grep|list|vision/.test(tool)) return 'searching'
   if (/terminal|exec|code|patch|write|edit|shell|process|run/.test(tool)) return 'solving'
   if (/delegate|message|send|mcp_|handoff/.test(tool)) return 'connecting'

@@ -28,4 +28,13 @@ describe('voice', () => {
   it('speaks the words, not the Markdown', () => {
     expect(spokenText('## Plan\n\n- **Book** the [hotel](https://x.y)\n- Run `make`\n\n```sh\nrm -rf /\n```\nDone, see https://x.y')).toBe('Plan\n\nBook the hotel\nRun make\n\nDone, see')
   })
+
+  it('says a card a reply wrote by its title, never its tags or what is in it', () => {
+    for (const fence of ['```', '~~~']) {
+      const card = `${fence}ui\n<Card title="Tip calculator">\n<Text>Pick a tip</Text>\n</Card>\n${fence}`
+      expect(spokenText(card)).toBe('(There’s a card here.) Tip calculator.')
+      expect(spokenText(`Here:\n\n${card}\n\nDone.`)).toBe('Here:\n\n(There’s a card here.) Tip calculator.\n\nDone.')
+    }
+    expect(spokenText('```ui\n<Card>\n<Text>Pick</Text>\n</Card>\n```')).toBe('(There’s a card here.)')
+  })
 })

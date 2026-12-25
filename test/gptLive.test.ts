@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DelegatedTurn,
+  withVoiceInstructions,
   TurnAssembler,
+  type ServerEvent,
   appendMessages,
   APPEND_MAX_BYTES,
   FRAMELESS_BRIEFING_PREFIX,
@@ -45,6 +48,7 @@ describe('GPT-Live on the host', () => {
       billing: 'subscription',
       briefingApplied: true,
       briefingRest: null,
+      voiceInstructions: null,
       dialect: 'frameless',
       voice: null
     })
@@ -53,6 +57,10 @@ describe('GPT-Live on the host', () => {
     expect(sessionAnswer({ ...answer, briefing_applied: false, briefing_rest: 'x' }, 'subscription')).toMatchObject({ briefingRest: null })
     // Codex's GA endpoint drops the request's briefing.
     expect(sessionAnswer({ ...answer, events: 'ga' }, 'subscription')).toMatchObject({ dialect: 'ga', briefingApplied: false })
+    // hermes-conduit issue 4846: the profile's voice instructions, handed back when the session didn't take the briefing.
+    const block = '<voice_instructions>\nCall me Captain.\n</voice_instructions>'
+    expect(sessionAnswer({ ...answer, events: 'ga', voice_instructions: block }, 'subscription')).toMatchObject({ voiceInstructions: block })
+    expect(sessionAnswer({ ...answer, voice_instructions: block }, 'subscription')).toMatchObject({ voiceInstructions: null })
     expect(() => sessionAnswer(answer, 'api')).toThrow()
     expect(() => sessionAnswer({ ok: false, detail: 'No Codex sign-in' }, 'subscription')).toThrow('No Codex sign-in')
     expect(() => sessionAnswer({ ...answer, transport: { type: 'webrtc', sdp: 'nope' } }, 'subscription')).toThrow()
@@ -76,6 +84,18 @@ describe('GPT-Live events', () => {
     expect(decode('not json')).toBeNull()
   })
 
+  it('only flushes delegated tails on a resumed speech signal', () => {
+    const turns = new TurnAssembler()
+    turns.receive({ type: 'input', text: 'Am I aller' })
+    expect(turns.receive({ type: 'speechStarted' })).toEqual([{ type: 'speechStarted' }])
+    turns.receive({ type: 'input', text: 'gic?' })
+    expect(turns.flush()).toEqual({ type: 'turnDone', role: 'user', transcript: 'Am I allergic?' })
+    turns.receive({ type: 'input', text: 'please' })
+    expect(turns.receive({ type: 'speechStarted' }, true)).toEqual([
+      { type: 'turnDone', role: 'user', transcript: 'please' }, { type: 'speechStarted' }
+    ])
+  })
+
   it('makes the turns the GA events leave out', () => {
     const turns = new TurnAssembler()
     turns.receive({ type: 'input', text: 'Check ' })
@@ -90,6 +110,108 @@ describe('GPT-Live events', () => {
     expect(turns.receive({ type: 'input', text: 'Thanks' })[0]).toEqual({ type: 'turnDone', role: 'assistant', transcript: 'On it.' })
     expect(turns.flush()).toEqual({ type: 'turnDone', role: 'user', transcript: 'Thanks' })
     expect(turns.open).toBe(false)
+  })
+})
+
+/**
+ * The request words as GptLiveCall keeps them: the user's words since the last delegation, with the delegated turn's
+ * late words left out (desktop issue 2040).
+ */
+function requests(dialect: 'ga' | 'frameless', events: (ServerEvent | { type: 'wait'; ms: number })[]) {
+  const turns = new TurnAssembler()
+  const delegated = new DelegatedTurn()
+  let words = { done: '', open: '' }
+  let now = 0
+  const sent: string[] = []
+  const handle = (event: ServerEvent) => {
+    if (event.type === 'input') {
+      if (!delegated.input(dialect, now)) words.open += event.text
+    } else if (event.type === 'output') delegated.output(dialect)
+    else if (event.type === 'turnDone' && event.role === 'user') {
+      if (!delegated.userDone()) words = { done: [words.done, event.transcript.trim() || words.open.trim()].filter(Boolean).join(' '), open: '' }
+    } else if (event.type === 'delegation') {
+      sent.push([words.done, words.open].join(' ').trim())
+      words = { done: '', open: '' }
+      delegated.delegated(dialect, now)
+    }
+  }
+  for (const event of events) {
+    if (event.type === 'wait') {
+      now += event.ms
+      continue
+    }
+    if (dialect === 'frameless') handle(event)
+    else for (const each of turns.receive(event)) handle(each)
+  }
+  return sent
+}
+
+describe('a delegated turn’s late words', () => {
+  it('GA: words written after the delegation end its turn, not the next request (issue 2040)', () => {
+    expect(
+      requests('ga', [
+        { type: 'input', text: 'Check the weather in' },
+        { type: 'delegation', id: 'a', text: '' },
+        { type: 'input', text: ' Boston please' },
+        { type: 'output', text: 'I’ll check.' },
+        { type: 'wait', ms: 5000 },
+        { type: 'input', text: 'And the news' },
+        { type: 'delegation', id: 'b', text: '' }
+      ])
+    ).toEqual(['Check the weather in', 'And the news'])
+  })
+
+  it('earlier events: the turn.done after the delegation is the delegated turn, said once', () => {
+    expect(
+      requests('frameless', [
+        { type: 'input', text: 'Check the weather' },
+        { type: 'delegation', id: 'a', text: '' },
+        { type: 'input', text: ' in Boston' },
+        { type: 'turnDone', role: 'user', transcript: 'Check the weather in Boston' },
+        { type: 'output', text: 'I’ll check.' },
+        { type: 'turnDone', role: 'assistant', transcript: 'I’ll check.' },
+        { type: 'input', text: 'And the news' },
+        { type: 'turnDone', role: 'user', transcript: 'And the news' },
+        { type: 'delegation', id: 'b', text: '' }
+      ])
+    ).toEqual(['Check the weather', 'And the news'])
+  })
+
+  it('earlier events: a turn finished before its delegation leaves the next turn whole', () => {
+    expect(
+      requests('frameless', [
+        { type: 'input', text: 'Check the weather' },
+        { type: 'turnDone', role: 'user', transcript: 'Check the weather' },
+        { type: 'delegation', id: 'a', text: '' },
+        { type: 'input', text: 'And the news' },
+        { type: 'turnDone', role: 'user', transcript: 'And the news' },
+        { type: 'delegation', id: 'b', text: '' }
+      ])
+    ).toEqual(['Check the weather', 'And the news'])
+  })
+
+  it('GA: the user speaking again after the model is a new request, a repeat included', () => {
+    expect(
+      requests('ga', [
+        { type: 'input', text: 'Say hello' },
+        { type: 'delegation', id: 'a', text: '' },
+        { type: 'output', text: 'Sure.' },
+        { type: 'input', text: 'Say hello' },
+        { type: 'delegation', id: 'b', text: '' }
+      ])
+    ).toEqual(['Say hello', 'Say hello'])
+  })
+
+  it('GA: words begun well after the delegation, the model still quiet, are new', () => {
+    expect(
+      requests('ga', [
+        { type: 'input', text: 'Check the repo' },
+        { type: 'delegation', id: 'a', text: '' },
+        { type: 'wait', ms: DelegatedTurn.TAIL_MS + 500 },
+        { type: 'input', text: 'Also the tests' },
+        { type: 'delegation', id: 'b', text: '' }
+      ])
+    ).toEqual(['Check the repo', 'Also the tests'])
   })
 })
 
@@ -200,6 +322,7 @@ describe('voices and the time limit', () => {
     expect(voiceNote('cove', 'marin')).toBe('Your Hermes server used the voice marin instead of cove.')
     expect(voiceNote('cove', null)).toContain("didn't confirm")
     expect(notStartedMessage('hanul', 'subscription')).toContain('Hanul')
+    expect(notStartedMessage('voice_6b28b29734788191a58d43cbf8348781', 'subscription')).toContain('the voice voice_6b28b29734788191a58d43cbf8348781,')
     expect(notStartedMessage('hanul', 'api')).toBe("GPT-Live didn't start the conversation. Try again.")
     expect(limitTitle(0)).toBe('No limit')
     expect(limitTitle(60, 'en')).toBe('1 hr')
@@ -216,7 +339,7 @@ describe('a request Hermes refused (hermes-conduit issue 4376)', () => {
     ] as TranscriptItem[]
     const failure = lastFailureOf(items)
     expect(failure).toBe('This chat belongs to a scheduled task and runs only that.')
-    expect(turnPrompt(lastReplyOf(items), failure)).toContain("Hermes couldn't run that request")
+    expect(turnPrompt(lastReplyOf(items), failure)).toContain("That request couldn't run")
     expect(turnPrompt(lastReplyOf(items), failure)).toContain('runs only that.')
     expect(turnPrompt(null, null)).toBe(NO_REPLY)
     expect(turnPrompt('Booked for eight.', failure)).toContain('Booked for eight.')
@@ -238,5 +361,14 @@ describe('the start watchdog (issue 4487)', () => {
     expect(startDeadlinePassed(false, true)).toBe('no connection')
     expect(startDeadlinePassed(true, false)).toBe('not started')
     expect(startDeadlinePassed(true, true)).toBe('not started')
+  })
+})
+
+describe('the profile voice instructions (hermes-conduit issue 4846)', () => {
+  it('go before the language rule, which still ends the briefing', () => {
+    expect(withVoiceInstructions('[Rules]\nLanguage: speak German.', '<v>\nX\n</v>')).toBe('[Rules]\n<v>\nX\n</v>\nLanguage: speak German.')
+    expect(withVoiceInstructions('[Rules]', ' <v>X</v> ')).toBe('[Rules]\n<v>X</v>')
+    expect(withVoiceInstructions('\nLanguage: speak German.', '<v>X</v>')).toBe('\n<v>X</v>\nLanguage: speak German.')
+    expect(withVoiceInstructions('[Rules]', null)).toBe('[Rules]')
   })
 })

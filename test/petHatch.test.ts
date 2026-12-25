@@ -6,15 +6,15 @@ import { galleryWithout, petActions, petSmoothed, type PetGallery } from '../src
 type Listener = (event: { type: string; payload?: unknown }) => void
 
 /** A window whose gateway answers `answer(method, params)`, and whose events are sent by the test. */
-function stubWindow(answer: (method: string, params: Record<string, unknown>) => unknown) {
+function stubWindow(answer: (method: string, params: Record<string, unknown>, host?: string) => unknown) {
   const listeners = new Set<Listener>()
-  const calls: { method: string; params: Record<string, unknown> }[] = []
+  const calls: { method: string; params: Record<string, unknown>; host?: string }[] = []
   vi.stubGlobal('window', {
     conduit: {
-      rpcOutcome: async (method: string, params: Record<string, unknown>) => {
-        calls.push({ method, params })
+      rpcOutcome: async (method: string, params: Record<string, unknown>, host?: string) => {
+        calls.push({ method, params, ...(host === undefined ? {} : { host }) })
         try {
-          return { ok: true, result: await answer(method, params) }
+          return { ok: true, result: await answer(method, params, host) }
         } catch (error) {
           return {
             ok: false,
@@ -32,6 +32,50 @@ function stubWindow(answer: (method: string, params: Record<string, unknown>) =>
     calls,
     send: (type: string, payload: unknown) => listeners.forEach(l => l({ type, payload })),
     listening: () => listeners.size
+  }
+}
+
+/**
+ * Two Hermites, A and B, behind main's fence (issue 1312): a call pinned to a host that isn't shown is refused with
+ * main's message, and only calls that pass the fence reach the shown dashboard.
+ */
+function twoHosts(
+  shown: { url: string },
+  answer: (method: string, params: Record<string, unknown>) => unknown = method => {
+    if (method === 'pet.generate') return { ok: true, token: 'tok', drafts: [{ index: 0, dataUri: 'data:a' }] }
+    if (method === 'pet.hatch') return { ok: true, slug: 'owl', displayName: 'Owl', pet: { enabled: true } }
+    if (method === 'pet.generate.status') return { available: true }
+    return { ok: true }
+  }
+) {
+  const listeners = new Set<Listener>()
+  const calls: { method: string; params: Record<string, unknown>; host?: string }[] = []
+  /** Where calls that passed the fence landed: the shown host's URL, or `unpinned` for a call that named none. */
+  const delivered: string[] = []
+  vi.stubGlobal('window', {
+    conduit: {
+      rpcOutcome: async (method: string, params: Record<string, unknown>, host?: string) => {
+        calls.push({ method, params, ...(host === undefined ? {} : { host }) })
+        if (host !== undefined && host !== shown.url) {
+          return { ok: false, error: 'That Hermes is no longer shown.' }
+        }
+        delivered.push(host ?? 'unpinned')
+        try {
+          return { ok: true, result: await answer(method, params) }
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : String(error) }
+        }
+      },
+      onEvent: (listener: Listener) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      }
+    }
+  })
+  return {
+    calls,
+    delivered,
+    send: (type: string, payload: unknown) => listeners.forEach(l => l({ type, payload }))
   }
 }
 
@@ -238,6 +282,86 @@ describe('hatching a pet', () => {
       step: 'failed',
       error: 'no image backend'
     })
+  })
+})
+
+describe('a hatch belongs to the Hermes it started on', () => {
+  it('pins every call of a hatch to the host it was drawn on', async () => {
+    const hosts = twoHosts({ url: 'https://a.example' })
+    await draftPet('default', 'a sleepy owl', null, 'Hermes', 'https://a.example')
+    expect($petHatch.get()).toMatchObject({ step: 'picking', host: 'https://a.example' })
+    await hatchPet()
+    expect($petHatch.get().step).toBe('hatched')
+    await keepHatched()
+    expect($petHatch.get().step).toBe('idle')
+    expect(hosts.calls.map(c => `${c.method} ${c.host}`)).toEqual([
+      'pet.generate https://a.example',
+      'pet.hatch https://a.example',
+      'pet.select https://a.example'
+    ])
+    expect(hosts.delivered).toEqual(['https://a.example', 'https://a.example', 'https://a.example'])
+  })
+
+  it('sends the stop of a draft still being drawn to its Hermes too', async () => {
+    const hosts = twoHosts({ url: 'https://a.example' }, method =>
+      method === 'pet.generate' ? new Promise(() => {}) : { ok: true }
+    )
+    void draftPet('default', 'a sleepy owl', null, 'Hermes', 'https://a.example')
+    await Promise.resolve()
+    await Promise.resolve()
+    hosts.send('pet.generate.progress', { token: 'tok-draw', count: 4 })
+    await letGo()
+    expect(hosts.calls.find(c => c.method === 'pet.cancel')).toMatchObject({
+      host: 'https://a.example',
+      params: { profile: 'default', token: 'tok-draw' }
+    })
+  })
+
+  it('refuses Hatch after a switch instead of sending A’s token to the newly shown Hermes', async () => {
+    const shown = { url: 'https://a.example' }
+    const hosts = twoHosts(shown)
+    await draftPet('default', 'a sleepy owl', null, 'Hermes', 'https://a.example')
+    const before = hosts.delivered.length
+    shown.url = 'https://b.example'
+    await hatchPet()
+    expect($petHatch.get()).toMatchObject({
+      step: 'picking',
+      host: 'https://a.example',
+      token: 'tok',
+      error: 'That Hermes is no longer shown.'
+    })
+    expect(hosts.delivered.length).toBe(before)
+    expect(hosts.calls.at(-1)).toMatchObject({ method: 'pet.hatch', host: 'https://a.example' })
+  })
+
+  it('refuses Let It Go and Keep after a switch: no false “let go”, A’s pet stays named as hatched', async () => {
+    const shown = { url: 'https://a.example' }
+    const hosts = twoHosts(shown)
+    await draftPet('default', 'a sleepy owl', null, 'Hermes', 'https://a.example')
+    await hatchPet()
+    expect($petHatch.get()).toMatchObject({ step: 'hatched', pet: { slug: 'owl' } })
+    const before = hosts.delivered.length
+    shown.url = 'https://b.example'
+
+    await letGo()
+    expect(hosts.calls.at(-1)).toMatchObject({ method: 'pet.remove', host: 'https://a.example', params: { slug: 'owl' } })
+    expect($petHatch.get()).toMatchObject({
+      step: 'hatched',
+      host: 'https://a.example',
+      error: 'That Hermes is no longer shown.',
+      pet: { slug: 'owl' }
+    })
+
+    await keepHatched()
+    expect(hosts.calls.at(-1)).toMatchObject({ method: 'pet.select', host: 'https://a.example', params: { slug: 'owl' } })
+    expect($petHatch.get()).toMatchObject({
+      step: 'hatched',
+      host: 'https://a.example',
+      error: 'That Hermes is no longer shown.',
+      pet: { slug: 'owl' }
+    })
+    expect(hosts.delivered.length).toBe(before)
+    expect(hosts.delivered).not.toContain('unpinned')
   })
 })
 

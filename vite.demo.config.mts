@@ -13,7 +13,7 @@ export default defineConfig({
   base: './',
   resolve: { alias: { '@shared': resolve(__dirname, 'src/shared'), '@': resolve(__dirname, 'src/vendor/hermes-ui') } },
   plugins: [react()],
-  define: { __APP_VERSION__: JSON.stringify(version) },
+  define: { __APP_VERSION__: JSON.stringify(version), __PLUGIN_VERSION__: JSON.stringify('') },
   build: {
     outDir: resolve(__dirname, 'out/demo'),
     emptyOutDir: true,

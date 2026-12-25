@@ -158,7 +158,7 @@ export function parseInvite(value: unknown): RoomInvite | null {
 
 export function parseInvites(body: unknown): RoomInvite[] {
   const o = obj(body)
-  if (o?.ok !== true || !Array.isArray(o.invites)) throw new Error(t('The Conduit notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
+  if (o?.ok !== true || !Array.isArray(o.invites)) throw new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
   return o.invites.map(parseInvite).filter((i): i is RoomInvite => i !== null)
 }
 
@@ -293,7 +293,7 @@ export function shareDetail(share: string): string {
     case 'helps':
       return t('What helps the room, but nothing sensitive: no health, money, passwords, or what others told you in private.')
     case 'ask':
-      return t('Before it shares anything personal, it asks you in Conduit.')
+      return t('Before it shares anything personal, it asks you in CollaborativeIA.')
     case 'nothing':
       return t('It shares nothing personal about you, even when asked.')
     default:
@@ -327,7 +327,7 @@ export function roomInvitesClient(http: Http) {
       const going = joining.length > 0 || justMe
       try {
         const answered = parseInvite(obj(await http('POST', `${INVITES_PATH}/answer`, body, MAILBOX_TIMEOUT_MS))?.invite)
-        if (!answered) throw new Error(t('The Conduit notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
+        if (!answered) throw new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
         return { kind: 'answered', invite: answered }
       } catch (error) {
         if ((error as { code?: unknown })?.code === 504)

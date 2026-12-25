@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { t } from '@shared/i18n'
-import { MAX_NOTES_BYTES, MAX_PURPOSE_CHARACTERS, contextSave, type Room, type RoomContext, type Routing } from '../state/groups'
+import { MAX_NOTES_BYTES, MAX_PURPOSE_CHARACTERS, botsToAdd, contextSave, rosterAfter, rosterName, type Room, type RoomContext, type Routing } from '../state/groups'
+import type { Bot } from '../state/bots'
 import { gateway } from '../gateway'
 import { answerKeeper, keptAnswer } from '../state/keptAnswers'
 import { groupRouterSlot, hasOwnModel, type HelperSlot } from '../state/helperModels'
 import { openModelsSettings } from '../state/modelsLink'
-import { inSelectMenu } from './Select'
+import { inSelectMenu, Select } from './Select'
 
 const AUXILIARY = '/api/model/auxiliary'
 
@@ -48,6 +49,109 @@ function RouterModelRow({ mainBot, onOpen }: { mainBot: string; onOpen: () => vo
   )
 }
 
+/**
+ * Members (hermes-conduit#4704): the room's members, each of this Hermes' with Remove (asked first), and Add Bot with
+ * the bots the host can seat. Each change goes as it's picked, apart from Save, through `groups.members.update`, which
+ * Hermes offers from 1.0; the host changes an idle room only, and a bot added reads the room's purpose, notes and
+ * recent messages on its first turn.
+ */
+function RoomMembers({ room, bots, rosterNames, onChange }: { room: Room; bots: readonly Bot[]; rosterNames?: readonly string[]; onChange: (members: Record<string, unknown>[]) => Promise<void> }) {
+  const [served, setServed] = useState<{ edits: boolean; seatable: string[] | null } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [asking, setAsking] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    let retry: ReturnType<typeof setTimeout> | undefined
+    // A read that fails is tried once more, so a passing hiccup doesn't hide Members for the sheet's life.
+    const read = (again: boolean) =>
+      gateway
+        .rpc<{ methods?: unknown; seatable_profiles?: unknown }>('groups.capabilities')
+        .then(raw => {
+          if (!live) return
+          const methods = Array.isArray(raw?.methods) ? raw.methods : []
+          const seatable = Array.isArray(raw?.seatable_profiles) ? raw.seatable_profiles.filter((p): p is string => typeof p === 'string') : null
+          setServed({ edits: methods.includes('groups.members.update'), seatable })
+        })
+        .catch(() => {
+          if (live && again) retry = setTimeout(() => void read(false), 1500)
+        })
+    void read(true)
+    return () => {
+      live = false
+      if (retry) clearTimeout(retry)
+    }
+  }, [])
+  if (!served?.edits) return null
+  const toAdd = botsToAdd(room, bots, served.seatable, rosterNames)
+  const name = rosterName
+  async function change(next: { add?: Bot; remove?: string }) {
+    const rows = rosterAfter(room, next)
+    if (typeof rows === 'string') return setError(rows)
+    setBusy(true)
+    setError(null)
+    try {
+      await onChange(rows)
+      setAsking(null)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <h3>{t('Members')}</h3>
+      <ul className="room-roster">
+        {room.members.map(member => (
+          <li key={member.memberId} className="room-roster-row">
+            <span className="room-roster-name">{name(member)}</span>
+            {member.handle ? <span className="meta">@{member.handle}</span> : null}
+            {!member.peer && room.members.length > 2 ? (
+              asking === member.memberId ? (
+                <span className="room-roster-ask">
+                  <button type="button" className="link danger" disabled={busy} onClick={() => void change({ remove: member.memberId })}>
+                    {t('Remove {name}', { name: name(member) })}
+                  </button>
+                  <button type="button" className="link" disabled={busy} onClick={() => setAsking(null)}>
+                    {t('Cancel')}
+                  </button>
+                </span>
+              ) : (
+                <button type="button" className="link" disabled={busy} onClick={() => setAsking(member.memberId)}>
+                  {t('Remove')}
+                </button>
+              )
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {toAdd.length ? (
+        <Select
+          className="input-ask-field"
+          aria-label={t('Add Agent')}
+          value=""
+          disabled={busy}
+          onChange={picked => {
+            const bot = toAdd.find(b => b.name === picked)
+            if (bot) void change({ add: bot })
+          }}
+        >
+          <option value="">{t('Add Agent')}</option>
+          {toAdd.map(bot => (
+            <option key={bot.name} value={bot.name}>
+              {bot.title}
+            </option>
+          ))}
+        </Select>
+      ) : null}
+      {busy ? <p className="meta" role="status">{t('Saving…')}</p> : null}
+      {error ? <p className="ask-error">{error}</p> : null}
+      <p className="meta">{t('A agent that joins reads the purpose, notes and recent messages on its first turn. The room shows who joined or left.')}</p>
+    </>
+  )
+}
+
 const modeTitle = (mode: Routing) =>
   mode === 'everyone' ? t('Everyone answers') : mode === 'lead' ? t('A lead picks who answers') : t('Pick who answers automatically')
 
@@ -63,6 +167,34 @@ function modeCaption(draft: RoomContext): string {
   }
 }
 
+const LEAD_PUSHES = '/api/plugins/conduit_push/rooms/pushes'
+
+/**
+ * Whether only the lead's replies in the room notify (`/rooms/pushes`, notifier issue 1899), as the room has it and as
+ * picked here; null until the plugin answers, and on one without the setting. The plugin decides each reply's quiet
+ * once, for the phone's push and this app's own notification alike.
+ */
+function useLeadPushes(roomId: string, routes: boolean) {
+  const [kept, setKept] = useState<boolean | null>(null)
+  const [picked, setPicked] = useState<boolean | null>(null)
+  useEffect(() => {
+    if (!routes) return
+    let live = true
+    gateway
+      .http<{ lead_only?: unknown }>('GET', `${LEAD_PUSHES}?room_id=${encodeURIComponent(roomId)}`)
+      .then(raw => {
+        if (!live || typeof raw?.lead_only !== 'boolean') return
+        setKept(raw.lead_only)
+        setPicked(raw.lead_only)
+      })
+      .catch(() => undefined)
+    return () => {
+      live = false
+    }
+  }, [roomId, routes])
+  return { kept, picked, setPicked }
+}
+
 /**
  * A hosted room's Group Settings, after the phone's sheet: its purpose,
  * shared notes, and where the host routes, who answers a message that names
@@ -73,11 +205,20 @@ export function RoomSettings({
   context,
   modes,
   mainBot,
+  bots = [],
+  rosterNames,
   onSave,
+  onChangeMembers,
   onClose
 }: {
   room: Room
   context: RoomContext
+  /** This Hermes' bots, for Add Bot. */
+  bots?: readonly Bot[]
+  /** Every name this Hermes' roster holds, hidden bots included (Add Bot's previous-name check). */
+  rosterNames?: readonly string[]
+  /** Changes the room's members; Members shows only with it, on a host that edits rosters. */
+  onChangeMembers?: (members: Record<string, unknown>[]) => Promise<void>
   /** The Who answers choices the host offers; none on a host before routing. */
   modes: Routing[]
   /** The default profile's bot, whose Group router helper picks in an automatic room. */
@@ -110,20 +251,26 @@ export function RoomSettings({
   const purposeTooLong = draft.purpose.trim().length > MAX_PURPOSE_CHARACTERS
   const notesTooLong = new TextEncoder().encode(draft.notes).length > MAX_NOTES_BYTES
   const leadMissing = draft.routing === 'lead' && !draft.newerRouting && !room.members.some(m => m.memberId === draft.leadMemberId)
-  const edited =
+  const leadPushes = useLeadPushes(room.roomId, modes.includes('lead'))
+  // A lead on another Hermes sends no notifications here, so the plugin keeps every member's.
+  const lead = room.members.find(m => m.memberId === draft.leadMemberId)
+  const offersLeadPushes = leadPushes.picked !== null && draft.routing === 'lead' && !draft.newerRouting && !!lead && !lead.peer
+  const leadPushesEdited = offersLeadPushes && leadPushes.picked !== leadPushes.kept
+  const contextEdited =
     draft.purpose !== context.purpose ||
     draft.notes !== context.notes ||
     draft.routing !== context.routing ||
     draft.leadMemberId !== context.leadMemberId ||
     draft.newerRouting !== context.newerRouting
-  const canSave = edited && !saving && !purposeTooLong && !notesTooLong && !leadMissing
+  const canSave = (contextEdited || leadPushesEdited) && !saving && !purposeTooLong && !notesTooLong && !leadMissing
 
   async function save() {
     if (!canSave) return
     setSaving(true)
     setError(null)
     try {
-      await onSave(contextSave(draft, context))
+      if (contextEdited) await onSave(contextSave(draft, context))
+      if (leadPushesEdited) await gateway.http('PUT', LEAD_PUSHES, { room_id: room.roomId, lead_only: leadPushes.picked })
       onClose()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -152,6 +299,8 @@ export function RoomSettings({
           </button>
         </header>
         {error ? <p className="ask-error">{error}</p> : null}
+
+        {onChangeMembers && !room.disbanded ? <RoomMembers room={room} bots={bots} rosterNames={rosterNames} onChange={onChangeMembers} /> : null}
 
         <h3>{t('Purpose')}</h3>
         <input
@@ -230,6 +379,17 @@ export function RoomSettings({
                     </label>
                   ))}
                 </div>
+                {offersLeadPushes ? (
+                  <>
+                    <label className="room-mode">
+                      <input type="checkbox" checked={leadPushes.picked === true} onChange={e => leadPushes.setPicked(e.target.checked)} />
+                      <span>{t("Notify me only of the lead's replies")}</span>
+                    </label>
+                    <p className="meta">
+                      {t("The other members' replies stay in the room. Their approvals, questions and failed turns still notify you.")}
+                    </p>
+                  </>
+                ) : null}
               </>
             ) : null}
           </>

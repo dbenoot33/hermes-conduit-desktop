@@ -61,7 +61,7 @@ import { PulseLearnedView, PulseLeftOutView } from './PulseLearned'
 import { PulseSettings } from './PulseSettings'
 import { ask } from '../state/dialogs'
 import { PulseAsk } from './PulseAsk'
-import { ASKS_CAPABILITY, PULSE, askUndoNote } from '../state/pulse'
+import { ASKS_CAPABILITY, PULSE, askUndoNote, lostAccessLine } from '../state/pulse'
 import { gateway } from '../gateway'
 import { STATUS_PATH, askPluginStatus, usePulseCapabilities } from '../state/plugin'
 import { useFittedMenu } from '../state/menuFit'
@@ -547,7 +547,7 @@ export function PulsePage({ pulse, onOpenChat, onOpenBoard, chips = [], onPickHo
     body = (
       <div className="needs-empty">
         <Icon name="pulse" />
-        <p>{t('Update the Conduit plugin on this host to use Pulse.')}</p>
+        <p>{t('Update the CollaborativeIA plugin on this host to use Pulse.')}</p>
       </div>
     )
   } else if (availability === 'off' && !feed?.cards.length) {
@@ -741,6 +741,12 @@ export function PulsePage({ pulse, onOpenChat, onOpenBoard, chips = [], onPickHo
                 {feed.trouble}
               </p>
             ) : null}
+            {(feed?.lostAccess ?? []).map(lost => (
+              // A source shared with Pulse that stopped syncing (plugin 0.293.0).
+              <p key={`${lost.source}:${lost.device}:${lost.since}`} className="pset-warn pulse-trouble" role="status">
+                {lostAccessLine(lost, language)}
+              </p>
+            ))}
             {feed?.quietNow ? (
               <div className="pulse-quiet">
                 <div>

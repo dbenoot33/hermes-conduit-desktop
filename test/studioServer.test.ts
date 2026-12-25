@@ -1,7 +1,7 @@
-// Conduit Studio's engine without Electron or FFmpeg: a production with a fake
+// CollaborativeIA Studio's engine without Electron or FFmpeg: a production with a fake
 // renderer and a fake way to reach agents, its MCP tools through the local
 // server, and the window's file addresses.
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync, mkdirSync, statSync, utimesSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync, mkdirSync, readlinkSync, statSync, utimesSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,10 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DATA_DIR, POSTER, Production, STATUS_STALE_MS, glanceOf, type AgentReach, type SceneRenderer } from '../src/main/studio/production'
 import { StudioServer, STUDIO_TOOLS, argsFromText, didOf, type AgentInfo, type StudioHub } from '../src/main/studio/server'
 import { ChatTurns, HermesRelay, TURN_MAX_MS, capped, forRemote, reachWith, remoteMessage, type HermesLink, type StudioCall } from '../src/main/studio/hermes'
+import { actOn } from '../src/main/studio/acts'
 import { KIT_FILE } from '../src/main/studio/kit'
 import { listSources, readCopies, unusedRanges } from '../src/main/studio/sources'
 import { cutKey } from '../src/main/studio/media'
-import { EXPORT_STOPPED, STRIP_H, STRIP_W, cutCopyName, describeAnchor, passAfter, passBefore, stripOf, studioFileUrl, type Agent } from '../src/shared/studio'
+import { EXPORT_STOPPED, STRIP_H, STRIP_W, cutCopyName, describeAnchor, passAfter, passBefore, stripOf, studioFileUrl, studioStillUrl, type Agent } from '../src/shared/studio'
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex')
 
@@ -102,14 +103,14 @@ describe('changes are collected and sent together', () => {
   })
 
   it('nudges an agent in the Room to write the Plan down every few of the person’s words since it last wrote a page', async () => {
-    const { p, pokes } = production()
+    const { p, pokes, reach } = production()
     const a = p.join({ kind: 'claude-code', sessionId: 'studio-claude-plan01', name: 'Claude' })
     await p.chatSay(a.id, 'It opens on the moon')
     await p.chatSay(a.id, 'The narrator is a child')
     expect(pokes.at(-1)!.text).toBe('The narrator is a child')
     await p.chatSay(a.id, 'Keep it under a minute')
     const third = pokes.at(-1)!.text
-    expect(third.startsWith('Keep it under a minute\n\n[Studio: Eric has said 3 things')).toBe(true)
+    expect(third.startsWith('Keep it under a minute\n\n[Studio: Eric has said 3 things in this conversation and you haven’t written a page of the Plan yet.')).toBe(true)
     expect(third).toContain('Start here, Script, Characters and look and Decisions are not written yet.')
     expect(third).toContain('studio_page')
     // the person's line in the Room is their words alone
@@ -117,18 +118,190 @@ describe('changes are collected and sent together', () => {
     await p.chatSay(a.id, 'Warm colours')
     expect(pokes.at(-1)!.text).toBe('Warm colours')
     // a page the agent writes starts the count again, and a written page is no longer named
-    p.writePage('Claude', 'Script', '# Script\n\nNarrator (a child): ...')
+    p.writePage('Claude', 'Script', '# Script\n\nNarrator (a child): ...', { agent: a.id })
     await p.chatSay(a.id, 'one')
     await p.chatSay(a.id, 'two')
     expect(pokes.at(-1)!.text).toBe('two')
+    // words that weren't delivered don't count: the nudge comes with the next ones
+    const poke = reach.poke
+    reach.poke = async () => ({ ok: false, why: 'asleep' })
+    await p.chatSay(a.id, 'lost')
+    reach.poke = poke
     await p.chatSay(a.id, 'three')
-    expect(pokes.at(-1)!.text).toContain('[Studio: Eric has said 3 things')
+    expect(pokes.at(-1)!.text).toContain('[Studio: Eric has said 3 things in this conversation since you last wrote a page of the Plan.')
     expect(pokes.at(-1)!.text).toContain('Start here, Characters and look and Decisions are not written yet.')
-    // a page someone else writes doesn't count as this agent's
+    // a page the person, or another agent of the same name, writes doesn't count as this agent's
     p.writePage('you', 'Decisions', '# Decisions\n\nUnder a minute.')
+    const other = p.join({ kind: 'mcp', name: 'Claude' })
+    p.writePage('Claude', 'Start here', '# Moon\n', { agent: other.id })
     for (const w of ['four', 'five', 'six']) await p.chatSay(a.id, w)
     expect(pokes.at(-1)!.text).toContain('has said 6 things')
-    expect(pokes.at(-1)!.text).toContain('Start here and Characters and look are not written yet.')
+    expect(pokes.at(-1)!.text).toContain('Characters and look is not written yet.')
+  })
+
+  it('counts Room words sent while an earlier poke is still out, and learns who wrote the Plan before it kept count', async () => {
+    const folder = tmp()
+    const { p, pokes, reach } = production(folder)
+    const a = p.join({ kind: 'claude-code', sessionId: 'studio-claude-plan03', name: 'Claude' })
+    await p.chatSay(a.id, 'one')
+    // the first poke of a turn resolves only when the model answers: the next words go meanwhile
+    const poke = reach.poke
+    let answer: () => void = () => {}
+    reach.poke = (agent, text) => {
+      pokes.push({ agent: agent.id, text })
+      return new Promise(r => (answer = () => r({ ok: true })))
+    }
+    const second = p.chatSay(a.id, 'two')
+    reach.poke = poke
+    await p.chatSay(a.id, 'three')
+    answer()
+    await second
+    expect(pokes.filter(x => x.text.includes('[Studio:'))).toHaveLength(1)
+    expect(pokes.at(-1)!.text).toContain('has said 3 things')
+    // a production saved before agents kept planWrote: one that wrote a page is told "since you last wrote"
+    p.writePage('Claude', 'Script', '# Script', { agent: a.id })
+    p.close()
+    const saved = JSON.parse(readFileSync(join(folder, '.conduit-studio', 'state.json'), 'utf8'))
+    for (const x of Object.values(saved.agents) as { planWrote?: boolean; planSaid?: number }[]) {
+      delete x.planWrote
+      x.planSaid = 2
+    }
+    writeFileSync(join(folder, '.conduit-studio', 'state.json'), JSON.stringify(saved))
+    const { p: q, pokes: later } = production(folder)
+    await q.chatSay(a.id, 'four')
+    expect(later.at(-1)!.text).toContain('since you last wrote a page of the Plan')
+  })
+
+  it('gives a failed send’s count back only while nothing came after it, and a rejected poke is not delivered', async () => {
+    const folder = tmp()
+    const { p, pokes, reach } = production(folder)
+    const a = p.join({ kind: 'codex', sessionId: 'codex-plan04-aaaaaa', name: 'Codex' })
+    const poke = reach.poke
+    let fail: () => void = () => {}
+    reach.poke = (agent, text) => {
+      pokes.push({ agent: agent.id, text })
+      return new Promise(r => (fail = () => r({ ok: false, why: 'asleep' })))
+    }
+    const first = p.chatSay(a.id, 'one')
+    reach.poke = poke
+    await p.chatSay(a.id, 'two')
+    await p.chatSay(a.id, 'three')
+    expect(pokes.at(-1)!.text).toContain('has said 3 things')
+    fail()
+    await first
+    // the nudge already went with "three": a late failure of "one" doesn't bring it round again
+    await p.chatSay(a.id, 'four')
+    expect(pokes.at(-1)!.text).toBe('four')
+    reach.poke = async () => {
+      throw new Error('gone')
+    }
+    expect(await p.chatSay(a.id, 'five')).toEqual({ ok: false, why: 'gone' })
+    expect((p.view('', null).chats?.[a.id] ?? []).at(-1)!.text).toBe('Not delivered: gone')
+    reach.poke = poke
+    await p.chatSay(a.id, 'six')
+    expect(pokes.at(-1)!.text).toBe('six')
+    // two agents of one name, saved before agents kept planWrote: neither is taken for the one that wrote
+    const b = p.join({ kind: 'codex', sessionId: 'codex-plan05-bbbbbb', name: 'Codex' })
+    p.writePage('Codex', 'Script', '# Script', { agent: b.id })
+    p.close()
+    const saved = JSON.parse(readFileSync(join(folder, '.conduit-studio', 'state.json'), 'utf8'))
+    for (const x of Object.values(saved.agents) as { planWrote?: boolean; planSaid?: number }[]) {
+      delete x.planWrote
+      x.planSaid = 2
+    }
+    writeFileSync(join(folder, '.conduit-studio', 'state.json'), JSON.stringify(saved))
+    const { p: q, pokes: later } = production(folder)
+    await q.chatSay(a.id, 'seven')
+    expect(later.at(-1)!.text).toContain('you haven’t written a page of the Plan yet')
+  })
+
+  it('gives back both counts when two sends in a row fail, and a non-Error rejection keeps its reason', async () => {
+    const { p, pokes, reach } = production()
+    const a = p.join({ kind: 'codex', sessionId: 'codex-plan06-aaaaaa', name: 'Codex' })
+    const poke = reach.poke
+    const fails: (() => void)[] = []
+    reach.poke = (agent, text) => {
+      pokes.push({ agent: agent.id, text })
+      return new Promise(r => fails.push(() => r({ ok: false, why: 'asleep' })))
+    }
+    const first = p.chatSay(a.id, 'one')
+    const second = p.chatSay(a.id, 'two')
+    fails.shift()!()
+    await first
+    fails.shift()!()
+    await second
+    reach.poke = poke
+    // neither was delivered, so the count starts again at zero: the nudge waits for three more words
+    await p.chatSay(a.id, 'three')
+    expect(pokes.at(-1)!.text).toBe('three')
+    await p.chatSay(a.id, 'four')
+    expect(pokes.at(-1)!.text).toBe('four')
+    await p.chatSay(a.id, 'five')
+    expect(pokes.at(-1)!.text).toContain('has said 3 things')
+    reach.poke = async () => {
+      throw 'asleep'
+    }
+    expect(await p.chatSay(a.id, 'six')).toEqual({ ok: false, why: 'asleep' })
+    expect((p.view('', null).chats?.[a.id] ?? []).at(-1)!.text).toBe('Not delivered: asleep')
+  })
+
+  it('lands a failed send’s give-back on the agent record a same-id join replaced mid-poke', async () => {
+    const { p, pokes, reach } = production()
+    const a = p.join({ kind: 'codex', sessionId: 'codex-plan07-aaaaaa', name: 'Codex' })
+    const poke = reach.poke
+    let fail: () => void = () => {}
+    reach.poke = (agent, text) => {
+      pokes.push({ agent: agent.id, text })
+      return new Promise(r => (fail = () => r({ ok: false, why: 'asleep' })))
+    }
+    const first = p.chatSay(a.id, 'one')
+    // the same session joins again while the poke is out: its record is replaced
+    const fresh = p.join({ kind: 'codex', sessionId: 'codex-plan07-aaaaaa', name: 'Codex' })
+    expect(fresh).not.toBe(a)
+    fail()
+    await first
+    reach.poke = poke
+    await p.chatSay(a.id, 'two')
+    await p.chatSay(a.id, 'three')
+    expect(pokes.at(-1)!.text).toBe('three')
+    await p.chatSay(a.id, 'four')
+    expect(pokes.at(-1)!.text).toContain('has said 3 things')
+  })
+
+  it('carries a gone agent’s planWrote to the same-name agent that rejoins under a new id', async () => {
+    const { p, pokes, gone } = production()
+    const a = p.join({ kind: 'codex', sessionId: 'codex-plan08-aaaaaa', name: 'Codex' })
+    p.writePage('Codex', 'Script', '# Script', { agent: a.id })
+    gone.add(a.id)
+    const b = p.join({ kind: 'codex', sessionId: 'codex-plan08-bbbbbb', name: 'Codex' })
+    expect(b.id).not.toBe(a.id)
+    expect(b.planWrote).toBe(true)
+    for (const w of ['one', 'two', 'three']) await p.chatSay(b.id, w)
+    expect(pokes.at(-1)!.text).toContain('has said 3 things in this conversation since you last wrote a page of the Plan')
+  })
+
+  it('queues a note when deliver’s poke throws instead of leaving the rejection unhandled', async () => {
+    const { p, reach } = production()
+    const a = p.join({ kind: 'claude-code', sessionId: 'studio-claude-throw1', name: 'Claude' })
+    reach.poke = async () => {
+      throw new Error('gone')
+    }
+    await p.addChange({ where: 'stage', t: 1, text: 'Brighter', now: true, to: a.id })
+    const note = p.view('', null).notes[0]
+    expect(note.delivery).toBe('queued (gone); the agent gets it when it next checks')
+    expect(note.pokes).toBe(1)
+    expect((p.view('', null).chats?.[a.id] ?? []).slice(-2).map(l => l.text)).toEqual([
+      'Sent B-1: 1 change',
+      'Not delivered yet: gone. Claude gets it when it next checks.'
+    ])
+  })
+
+  it('tells agents to write the Plan down in the turn a thing is settled, in both briefs and studio_page', () => {
+    const { p } = production()
+    const a = p.join({ kind: 'claude-code', sessionId: 'studio-claude-plan02', name: 'Claude' })
+    expect(p.brief(false, { agent: a.id })).toContain('write it on its page in that same turn, not at the end')
+    expect(p.brief(true, { agent: a.id })).toContain('write it on its page in that same turn, not at the end')
+    expect(STUDIO_TOOLS.find(t => t.name === 'studio_page')!.description).toContain("in the turn it's settled")
   })
 
   it('keeps the Room’s conversation with an agent Studio runs: the person’s words as its turn, its own words, and what Studio sent', async () => {
@@ -681,6 +854,53 @@ describe('the person adds what they made elsewhere', () => {
     await new Promise(r => setTimeout(r, 30))
     p.importInbox()
     expect(add).toHaveBeenCalledTimes(4)
+  })
+})
+
+describe('shelf clips show a still, not a player', () => {
+  it.skipIf(!hasFfmpeg)('makes one still per clip version, serves it with the key, and none for a still, a stranger or a shorter clip it can\'t seek', async () => {
+    const folder = tmp()
+    const { p } = production(folder, { tools: true })
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=320x180:r=24', '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-y', join(folder, 'take.mp4')])
+    // a 0.2 s card: half a second in is past its end, so its first frame is the still
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=320x180:r=24', '-t', '0.2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-y', join(folder, 'card.mp4')])
+    writeFileSync(join(folder, 'sky.png'), PNG)
+    const take = p.publish('Nahida', join(folder, 'take.mp4'), { title: 'Take' })
+    const card = p.publish('Nahida', join(folder, 'card.mp4'), { title: 'Card' })
+    const sky = p.publish('Nahida', join(folder, 'sky.png'), { title: 'Sky' })
+    const rel = (f: string) => f.slice(p.data.length + 1).replace(/\\/g, '/')
+    const [a, b] = await Promise.all([p.shelfStill(rel(take.file)), p.shelfStill(rel(take.file))])
+    expect(a).toBe(b)
+    expect(a && statSync(a).size).toBeGreaterThan(0)
+    expect(a!.startsWith(join(p.data, 'stills'))).toBe(true)
+    expect(await p.shelfStill(rel(card.file))).toMatch(/\.jpg$/)
+    expect(await p.shelfStill(rel(sky.file))).toBeNull()
+    // a clip in the data folder that isn't on the shelf (a render) gets none
+    mkdirSync(join(p.data, 'renders'), { recursive: true })
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=320x180:r=24', '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-y', join(p.data, 'renders', 'r.mp4')])
+    expect(await p.shelfStill('renders/r.mp4')).toBeNull()
+    expect(await p.shelfStill('../take.mp4')).toBeNull()
+
+    const server = new StudioServer({ byId: (id: string) => (id === p.id ? p : undefined) } as unknown as StudioHub)
+    await server.start([join(tmp(), 'endpoint.json')])
+    try {
+      const get = (path: string) => fetch(`http://127.0.0.1:${server.port}${path}`)
+      const ok = await get(`/p/${p.id}/still/${rel(take.file)}?k=${server.key}`)
+      expect(ok.status).toBe(200)
+      expect(ok.headers.get('content-type')).toBe('image/jpeg')
+      expect((await get(`/p/${p.id}/still/${rel(take.file)}`)).status).toBe(401)
+      expect((await get(`/p/${p.id}/still/${rel(sky.file)}?k=${server.key}`)).status).toBe(404)
+      expect((await get(`/p/nope/still/${rel(take.file)}?k=${server.key}`)).status).toBe(404)
+    } finally {
+      server.stop()
+    }
+  })
+
+  it('addresses a still beside the file on this computer, and none for a film on the Hermes host', () => {
+    const here = { folder: 'C:\\films\\promo', files: 'http://127.0.0.1:9/p/x/file?k=abc' }
+    expect(studioStillUrl(here, 'C:\\films\\promo\\.conduit-studio\\shelf\\a b.mp4')).toBe('http://127.0.0.1:9/p/x/still/shelf/a%20b.mp4?k=abc')
+    expect(studioStillUrl({ ...here, files: 'http://127.0.0.1:9/h/x/file?k=abc' }, 'C:\\films\\promo\\.conduit-studio\\shelf\\a.mp4')).toBeNull()
+    expect(studioStillUrl(here, null)).toBeNull()
   })
 })
 
@@ -1354,8 +1574,11 @@ describe('clip scenes', () => {
     for (let i = 0; i < 50 && !tries(); i++) await new Promise(r => setTimeout(r, 20))
     expect(tries().n).toBe(1)
     const first = tries().at
-    await new Promise(r => setTimeout(r, 3300))
-    // the retry fired on its own and failed again: the next wait is longer
+    // a timer can fire a millisecond before the clock says its wait is over: it reads the clip all the same
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(first - 1)
+    // the retry fires on its own some 3 s later (a busy CI machine can be late to it) and fails again: the next wait is longer
+    for (let i = 0; i < 300 && tries().n < 2; i++) await new Promise(r => setTimeout(r, 25))
+    clock.mockRestore()
     expect(tries().n).toBe(2)
     expect(tries().at - first).toBeGreaterThan(5500)
   }, 10_000)
@@ -1526,6 +1749,122 @@ describe('the shelf', () => {
     expect(p.shelfItems()).toHaveLength(2)
   })
 
+  it('says where the Cut lags behind what was approved, to agents in notes, the plan and the Room', async () => {
+    const { p, pokes, reach } = production()
+    const src = tmp()
+    for (const [f, b] of [['one.mp4', 'one'], ['two.mp4', 'two'], ['song.mp3', 'la'], ['ref.png', 'look']]) writeFileSync(join(src, f), b)
+    const a = p.join({ kind: 'codex', sessionId: 'codex-steps01-aaaaaa', name: 'Codex' })
+    const v1 = p.publish('Codex', join(src, 'one.mp4'), { title: 'Opening', slot: 'Opening', agent: a.id, role: 'source' })
+    expect(p.outOfStep()).toEqual([])
+    p.approveAsset(v1.id)
+    // approved source footage and no Cut at all offers the two ways to start, never inserting every approved file
+    p.setBoardFrom([{ id: 'b1', title: 'Door opens' }, { id: 'b2', title: 'She looks up' }], 'Codex')
+    expect(p.outOfStep()).toEqual(['There\'s no Cut yet: the plan has no shots, though Eric approved source “Opening” and the shot list has 2 shots. Offer Eric “Build editable draft” from chosen beats and source ranges, or “Shelf comparison only”; don\'t add every approved file to a timeline.'])
+    expect(p.facts().join('\n')).not.toContain('Nothing is made yet')
+    p.setPlanFrom({ scenes: [{ id: 's1', asset: 'Opening', version: 1 }] }, { files: true, by: 'Codex' })
+    expect(p.outOfStep()).toEqual([])
+    // a newer take the person approves doesn't reach the Cut by itself
+    const v2 = p.publish('Codex', join(src, 'two.mp4'), { title: 'Opening', slot: 'Opening', agent: a.id, role: 'source' })
+    p.approveAsset(v2.id)
+    // approved music nothing plays; a still that's only a reference never counts
+    p.approveAsset(p.publish('Codex', join(src, 'song.mp3'), { title: 'Song', slot: 'Song', agent: a.id, role: 'audio' }).id)
+    p.approveAsset(p.publish('Codex', join(src, 'ref.png'), { title: 'Look', slot: 'Look', agent: a.id, role: 'reference' }).id)
+    const lag = p.outOfStep()
+    expect(lag).toEqual(['Shot s1 plays version 1 of “Opening”; Eric approved version 2.', 'Approved and not in the Cut: “Song”.'])
+    expect(p.facts()).toEqual(expect.arrayContaining(lag))
+    expect(p.view('', null).outOfStep).toEqual(lag)
+    expect((p.openNotes(a.id) as { out_of_step?: { lines: string[] } }).out_of_step?.lines).toEqual(lag)
+    // the Room says it once, and again only when it changes
+    await p.chatSay(a.id, 'hi')
+    expect(pokes.at(-1)!.text).toContain('[Studio: the Cut is behind what Eric approved. Shot s1 plays version 1')
+    expect(pokes.at(-1)!.text).not.toContain('Put each in the plan')
+    await p.chatSay(a.id, 'and?')
+    expect(pokes.at(-1)!.text).toBe('and?')
+    p.setPlanFrom({ scenes: [{ id: 's1', asset: 'Opening', version: 2 }], music: 'Song' }, { files: true, by: 'Codex' })
+    expect(p.outOfStep()).toEqual([])
+    // a clip layered over a shot plays too, and lags like a shot when a newer take is approved
+    writeFileSync(join(src, 'glow.mp4'), 'glow')
+    writeFileSync(join(src, 'glow2.mp4'), 'glow2')
+    p.approveAsset(p.publish('Codex', join(src, 'glow.mp4'), { title: 'Glow', slot: 'Glow', agent: a.id, role: 'overlay' }).id)
+    expect(p.outOfStep()).toEqual(['Approved and not in the Cut: “Glow”.'])
+    p.setPlanFrom({ scenes: [{ id: 's1', asset: 'Opening', version: 2, ops: [{ op: 'layer', asset: 'Glow', version: 1 }] }], music: 'Song' }, { files: true, by: 'Codex' })
+    expect(p.outOfStep()).toEqual([])
+    p.approveAsset(p.publish('Codex', join(src, 'glow2.mp4'), { title: 'Glow', slot: 'Glow', agent: a.id, role: 'overlay' }).id)
+    expect(p.outOfStep()).toEqual(['The layer on shot s1 plays version 1 of “Glow”; Eric approved version 2.'])
+    p.setPlanFrom({ scenes: [{ id: 's1', asset: 'Opening', version: 2, ops: [{ op: 'layer', asset: 'Glow', version: 2 }] }], music: 'Song' }, { files: true, by: 'Codex' })
+    expect(p.outOfStep()).toEqual([])
+    await p.chatSay(a.id, 'good')
+    expect(pokes.at(-1)!.text).toContain('[Studio: Eric has said 3 things')
+    expect(pokes.at(-1)!.text).not.toContain('the Cut is behind')
+    // a send that fails just after the lag cleared gives the old one back, so its return isn't told twice
+    const layered = (version: number) =>
+      p.setPlanFrom({ scenes: [{ id: 's1', asset: 'Opening', version: 2, ops: [{ op: 'layer', asset: 'Glow', version }] }], music: 'Song' }, { files: true, by: 'Codex' })
+    layered(1)
+    await p.chatSay(a.id, 'the glow?')
+    expect(pokes.at(-1)!.text).toContain('the Cut is behind')
+    layered(2)
+    const poke = reach.poke
+    reach.poke = async () => ({ ok: false, why: 'asleep' })
+    await p.chatSay(a.id, 'lost')
+    reach.poke = poke
+    layered(1)
+    await p.chatSay(a.id, 'still?')
+    expect(pokes.at(-1)!.text).not.toContain('the Cut is behind')
+  })
+
+  it('Shelf confirmation refuses a stale batch before approving any slot', async () => {
+    const { p } = production()
+    const file = join(tmp(), 'sample.png')
+    const publish = (slot: string, data: string) => {
+      writeFileSync(file, data)
+      const { id, version } = p.publish('Artist', file, { title: slot, slot, saidApproved: true })
+      return { id, slot, version }
+    }
+    const first = publish('Sky', 'one')
+    const next = publish('Sea', 'two')
+    const request = { op: 'confirm-said' as const, targets: [first, next] }
+    const newer = publish('Sea', 'three')
+    await actOn(p, request)
+    expect(p.shelfItems().filter(e => e.approved)).toEqual([])
+    expect(await actOn(p, { ...request, targets: [newer, first] })).toBe(2)
+    expect(p.shelfItems().filter(e => e.approved).map(e => e.id)).toEqual([newer.id, first.id])
+  })
+
+  it('Shelf confirmation requires distinct visible targets and distinguishes slots sharing a file', async () => {
+    const { p } = production()
+    const file = join(tmp(), 'shared.png')
+    writeFileSync(file, PNG)
+    const sky = p.publish('Artist', file, { title: 'Sky', saidApproved: true })
+    const sea = p.publish('Artist', file, { title: 'Sea', saidApproved: true })
+    expect(sea.id).toBe(sky.id)
+    const confirm = (targets: typeof sky[]) => actOn(p, { op: 'confirm-said', targets })
+    for (const targets of [[], [sky, sky], [{ ...sky, slot: 'Absent' }], [{ ...sky, version: 3 }], [{ ...sky, id: 'missing' }]]) {
+      expect(await confirm(targets)).toBe(0)
+    }
+    expect(p.shelfItems().some(e => e.approved)).toBe(false)
+    expect(await confirm([sky])).toBe(1)
+    expect(sky.approved).toBe(true)
+    expect(sea.approved).toBe(false)
+    expect(await confirm([sky])).toBe(0)
+  })
+
+  it('Shelf confirmation never substitutes another slot for a single reviewed version', async () => {
+    const { p } = production()
+    const file = join(tmp(), 'shared.png')
+    writeFileSync(file, PNG)
+    const sky = p.publish('Artist', file, { title: 'Sky' })
+    const sea = p.publish('Artist', file, { title: 'Sea' })
+    const request = { op: 'approve-asset' as const, id: sky.id, slot: sky.slot, version: sky.version }
+    // a version that isn't there says so, rather than pass for approved
+    expect(await actOn(p, { ...request, version: 2 })).toBe(false)
+    expect(p.shelfItems().some(e => e.approved)).toBe(false)
+    expect(await actOn(p, request)).toBe(true)
+    expect(sky.approved).toBe(true)
+    expect(sea.approved).toBe(false)
+    await actOn(p, { op: 'approve-asset', id: sea.id })
+    expect(sea.approved).toBe(true)
+  })
+
   it('keeps what an agent says was approved in its chat apart until the person confirms it', () => {
     const { p } = production()
     const src = tmp()
@@ -1537,9 +1876,9 @@ describe('the shelf', () => {
     // the same file again, now said approved: marked, not a new version
     expect(p.publish('Nahida', join(src, 'b.png'), { title: 'Sea', slot: 'Sea', saidApproved: true }).unchanged).toBe(true)
     expect(p.shelfItems().find(e => e.id === b.id)?.saidApproved).toBe(true)
-    expect(p.confirmSaid()).toBe(2)
+    expect(p.confirmSaid([a, b])).toBe(2)
     expect(p.shelfItems().every(e => e.approved && !e.saidApproved)).toBe(true)
-    expect(p.confirmSaid()).toBe(0)
+    expect(p.confirmSaid([a, b])).toBe(0)
   })
 
   it('confirms the newest version said approved in a slot, and an approval clears what was said of the others', () => {
@@ -1548,13 +1887,13 @@ describe('the shelf', () => {
     for (const f of ['a', 'b', 'c']) writeFileSync(join(src, f + '.png'), f)
     const v1 = p.publish('Nahida', join(src, 'a.png'), { title: 'Sky', slot: 'Sky', saidApproved: true })
     const v2 = p.publish('Nahida', join(src, 'b.png'), { title: 'Sky', slot: 'Sky', saidApproved: true })
-    expect(p.confirmSaid()).toBe(1)
+    expect(p.confirmSaid([v2])).toBe(1)
     expect(p.pickAsset('Sky')?.id).toBe(v2.id)
     expect(p.shelfItems().find(e => e.id === v1.id)).toMatchObject({ approved: false, saidApproved: false })
     const v3 = p.publish('Nahida', join(src, 'c.png'), { title: 'Sky', slot: 'Sky', saidApproved: true })
     p.approveAsset(v1.id)
     expect(p.shelfItems().find(e => e.id === v3.id)?.saidApproved).toBe(false)
-    expect(p.confirmSaid()).toBe(0)
+    expect(p.confirmSaid([v3])).toBe(0)
     expect(p.pickAsset('Sky')?.id).toBe(v1.id)
   })
 
@@ -1821,6 +2160,407 @@ describe('the shelf', () => {
   })
 })
 
+describe('editorial roles and the start of a Cut', () => {
+  const files = () => {
+    const src = tmp()
+    for (const f of ['ref1.png', 'ref2.png', 'ref3.png', 'shot.mp4', 'take2.mp4', 'still.png', 'master.mp4', 'glow.mp4', 'oath.wav', 'room.wav', 'plate.mp4']) writeFileSync(join(src, f), f)
+    return src
+  }
+
+  it('never asks to insert references alone, and names only a source beside them', () => {
+    const { p } = production()
+    const src = files()
+    for (const [f, slot] of [['ref1.png', 'Look 1'], ['ref2.png', 'Look 2'], ['ref3.png', 'Look 3']] as const)
+      p.approveAsset(p.publish('Nahida', join(src, f), { title: slot, slot, role: 'reference' }).id)
+    // refs-only empty: no insertion request at all
+    expect(p.outOfStep()).toEqual([])
+    const source = p.publish('Nahida', join(src, 'shot.mp4'), { title: 'Shore', slot: 'Shore', role: 'source' })
+    p.approveAsset(source.id)
+    // refs + approved source: only the source is named
+    expect(p.outOfStep()).toEqual([
+      "There's no Cut yet: the plan has no shots, though Eric approved source “Shore”. Offer Eric “Build editable draft” from chosen beats and source ranges, or “Shelf comparison only”; don't add every approved file to a timeline."
+    ])
+  })
+
+  it('treats a still explicitly published as a source as an eligible shot, not a reference', () => {
+    const { p } = production()
+    const src = files()
+    p.approveAsset(p.publish('Nahida', join(src, 'shot.mp4'), { title: 'Shore', slot: 'Shore', role: 'source' }).id)
+    p.approveAsset(p.publish('Nahida', join(src, 'still.png'), { title: 'Poster', slot: 'Poster', role: 'source' }).id)
+    p.setPlanFrom({ scenes: [{ id: 's1', asset: 'Shore', version: 1 }] }, { files: true, by: 'Codex' })
+    expect(p.outOfStep()).toEqual(['Approved and not in the Cut: “Poster”.'])
+    // the same still as a reference is never named as material
+    const { p: q } = production()
+    q.approveAsset(q.publish('Nahida', join(src, 'still.png'), { title: 'Poster', slot: 'Poster', role: 'reference' }).id)
+    expect(q.outOfStep()).toEqual([])
+  })
+
+  it('offers compare/reconstruct for an approved master, tracked by its source Cut, never append', () => {
+    const { p } = production()
+    const src = files()
+    const m = p.publish('Nahida', join(src, 'master.mp4'), { title: 'Master 1440p', slot: 'Master 1440p', role: 'master', sourceCut: 'cut-old' })
+    p.approveAsset(m.id)
+    expect(p.outOfStep()).toEqual([
+      "Approved master “Master 1440p” v1 (exported from Cut cut-old) is a finished cut, not footage to insert. Compare it with the Working Cut, or reconstruct the Cut from its inputs; don't append the master."
+    ])
+    expect(p.outOfStep().join(' ')).not.toMatch(/Make the Cut from|not in the Cut/)
+    // its source Cut is tracked apart from approval: a master of the Working Cut as it is now is in step
+    ;(p as unknown as { s: { cuts: { working?: { key: string; items: object[]; frames: number } } } }).s.cuts.working = { key: 'cut-old', items: [], frames: 0 }
+    expect(p.outOfStep()).toEqual([])
+  })
+
+  it('keeps the stale-version alert when a newer take is approved over the one the Cut plays', () => {
+    const { p } = production()
+    const src = files()
+    p.approveAsset(p.publish('Nahida', join(src, 'shot.mp4'), { title: 'Shore', slot: 'Shore', role: 'source' }).id)
+    p.setPlanFrom({ scenes: [{ id: 's1', asset: 'Shore', version: 1 }] }, { files: true, by: 'Codex' })
+    p.approveAsset(p.publish('Nahida', join(src, 'take2.mp4'), { title: 'Shore', slot: 'Shore', role: 'source' }).id)
+    expect(p.outOfStep()).toEqual(['Shot s1 plays version 1 of “Shore”; Eric approved version 2.'])
+  })
+
+  it('does not call a used overlay or sound idle', () => {
+    const { p } = production()
+    const src = files()
+    p.approveAsset(p.publish('Nahida', join(src, 'glow.mp4'), { title: 'Glow', slot: 'Glow', role: 'overlay' }).id)
+    p.approveAsset(p.publish('Nahida', join(src, 'oath.wav'), { title: 'The Oath', slot: 'The Oath', role: 'audio' }).id)
+    expect(p.outOfStep()).toEqual(['Approved and not in the Cut: “The Oath”, “Glow”.'])
+    p.setPlanFrom({ scenes: [{ id: 's1', ops: [{ op: 'layer', asset: 'Glow', version: 1 }] }], music: 'The Oath' }, { files: true, by: 'Codex' })
+    expect(p.outOfStep()).toEqual([])
+  })
+
+  it('asks to classify an approved clip whose role is missing instead of inserting it', () => {
+    const { p } = production()
+    const src = files()
+    p.approveAsset(p.publish('Nahida', join(src, 'shot.mp4'), { title: 'Mystery', slot: 'Mystery' }).id)
+    expect(p.outOfStep()).toEqual(['Approved, not classified: “Mystery”. Ask Eric to classify each slot (reference, source, overlay, audio, review or master) before anything is put in the Cut.'])
+    p.classify('Mystery', 'source')
+    expect(p.outOfStep()).toEqual([
+      "There's no Cut yet: the plan has no shots, though Eric approved source “Mystery”. Offer Eric “Build editable draft” from chosen beats and source ranges, or “Shelf comparison only”; don't add every approved file to a timeline."
+    ])
+  })
+
+  it('carries a role on the slot across versions and validates publish and classify', () => {
+    const { p } = production()
+    const src = files()
+    const v1 = p.publish('Nahida', join(src, 'shot.mp4'), { title: 'Shore', slot: 'Shore', role: 'source' })
+    expect(v1.role).toBe('source')
+    const v2 = p.publish('Nahida', join(src, 'take2.mp4'), { title: 'Shore', slot: 'Shore' })
+    expect(v2.role).toBe('source')
+    expect(() => p.publish('Nahida', join(src, 'still.png'), { title: 'Bad', slot: 'Bad', role: 'footage' })).toThrow(/role is one of/)
+    expect(() => p.publish('Nahida', join(src, 'still.png'), { title: 'Bad', slot: 'Bad', sourceCut: 'k' })).toThrow(/belongs to a master/)
+    expect(p.classify('Shore', 'overlay')).toMatchObject({ slot: 'Shore', role: 'overlay', versions: [1, 2] })
+    expect(p.shelfView().filter(e => e.slot === 'Shore').every(e => e.role === 'overlay')).toBe(true)
+    expect(() => p.classify('Nope', 'source')).toThrow(/nothing on the shelf/)
+    expect(() => p.classify('Shore', 'master', { sourceCut: 'k', version: 9 })).toThrow(/no version 9/)
+    expect(p.classify('Shore', 'master', { sourceCut: 'cut-1', version: 2 })).toMatchObject({ role: 'master', sourceCut: 'cut-1' })
+    expect(p.shelfItems().find(e => e.version === 2)?.sourceCut).toBe('cut-1')
+    // without a version, a master's source Cut goes to the approved version (the one outOfStep reads), else the newest
+    p.approveAsset(p.shelfItems().find(e => e.version === 1)!.id)
+    p.classify('Shore', 'master', { sourceCut: 'cut-2' })
+    expect(p.shelfItems().find(e => e.version === 1)?.sourceCut).toBe('cut-2')
+    // reclassifying away from master clears every version's source Cut
+    p.classify('Shore', 'source')
+    expect(p.shelfItems().filter(e => e.slot === 'Shore').every(e => e.sourceCut === undefined)).toBe(true)
+    // the Room nudge only tells the agent to update a scene when a stale version is actually playing
+    expect(p.stepNote(['Shot s1 plays version 1 of “Shore”; Eric approved version 2.'])).toContain('Update a scene that plays an older approved version')
+    expect(p.stepNote(['Approved master “Final” v1 is a finished cut, not footage to insert.'])).not.toContain('Update a scene')
+  })
+
+  it('offers Build editable draft or Shelf comparison only at the first review with footage and no Cut', () => {
+    const { p } = production()
+    const src = files()
+    expect(p.noCutOffer()).toBeUndefined()
+    const a = p.join({ kind: 'codex', sessionId: 'codex-start01-aaaaaa', name: 'Codex' })
+    p.publish('Codex', join(src, 'shot.mp4'), { title: 'Shore', slot: 'Shore', role: 'source' })
+    expect(p.noCutOffer()).toEqual({
+      choices: ['Build editable draft', 'Shelf comparison only'],
+      note: "There's footage and no Cut yet. Ask Eric to choose “Build editable draft” from chosen beats and their source ranges, or “Shelf comparison only”. Never derive a timeline by adding every approved file; once they authorize a draft, work by scene edits and Stage review, and offer suggest for changes that are their call."
+    })
+    expect((p.openNotes(a.id) as { no_cut?: { choices: string[] } }).no_cut?.choices).toEqual(['Build editable draft', 'Shelf comparison only'])
+    expect(p.brief(false, { agent: a.id })).toContain('Build editable draft')
+    expect(p.brief(true, { agent: a.id })).toContain('Build editable draft')
+    p.setPlanFrom({ scenes: [{ id: 's1', asset: 'Shore', version: 1 }] }, { files: true, by: 'Codex' })
+    expect(p.noCutOffer()).toBeUndefined()
+    expect((p.openNotes(a.id) as { no_cut?: unknown }).no_cut).toBeUndefined()
+  })
+
+  it('links beats to source-range scenes in one transaction, with a dry-run diff', () => {
+    const { p } = production()
+    const src = files()
+    p.approveAsset(p.publish('Nahida', join(src, 'shot.mp4'), { title: 'Shore', slot: 'Shore', role: 'source' }).id)
+    p.setBoardFrom([{ id: 'b1', title: 'Door opens' }, { id: 'b2', title: 'She looks up' }], 'Codex')
+    const link = [
+      { beat: 'b1', scene: 's1', asset: 'Shore', in_s: 1, out_s: 3 },
+      { beat: 'b2', scene: 's2', asset: 'Shore', in_s: 0, out_s: 2 }
+    ]
+    const dry = p.dryRunPlan({ link }, { files: true })
+    expect(dry).toMatchObject({
+      dry_run: true,
+      scenes: { added: ['s1', 's2'], removed: [], changed: [] },
+      beats: [{ beat: 'b1', before: null, after: 's1' }, { beat: 'b2', before: null, after: 's2' }],
+      links: [{ beat: 'b1', scene: 's1' }, { beat: 'b2', scene: 's2' }]
+    })
+    // a dry run writes nothing
+    expect(p.plan().scenes).toEqual([])
+    expect(p.board().map(b => b.scene)).toEqual([undefined, undefined])
+    // a refused link writes neither the plan nor the Board
+    expect(() => p.setPlanFrom({ link: [{ beat: 'nope', scene: 's1', asset: 'Shore' }] }, { files: true, by: 'Codex' })).toThrow(/no beat nope/)
+    expect(p.plan().scenes).toEqual([])
+    expect(p.board().map(b => b.scene)).toEqual([undefined, undefined])
+    const done = p.setPlanFrom({ link }, { files: true, by: 'Codex' })
+    expect(done.linked).toEqual([{ beat: 'b1', scene: 's1' }, { beat: 'b2', scene: 's2' }])
+    expect(p.plan().scenes.map(x => x.id)).toEqual(['s1', 's2'])
+    expect(p.board().map(b => b.scene)).toEqual(['s1', 's2'])
+    expect(p.planView().scenes[0]).toMatchObject({ asset: 'Shore', version: 1, in_s: 1, out_s: 3 })
+    // changing a linked scene's range reports it as changed, and re-linking the same beat updates the Board
+    const again = p.dryRunPlan({ link: [{ beat: 'b1', scene: 's1', in_s: 1.5 }] }, { files: true })
+    expect(again).toMatchObject({ scenes: { added: [], removed: [], changed: ['s1'] } })
+    expect(again).not.toHaveProperty('beats')
+    // moving a scene without changing its fields is still a change the dry run reports
+    const moved = p.dryRunPlan({ edit: [{ id: 's2', after: null }] }, { files: true })
+    expect(moved).toMatchObject({ scenes: { added: [], removed: [], changed: [], reordered: true } })
+    // moving and editing a scene in one edit reports both
+    const movedAndChanged = p.dryRunPlan({ edit: [{ id: 's2', after: null, out_s: 5 }] }, { files: true })
+    expect(movedAndChanged).toMatchObject({ scenes: { added: [], removed: [], changed: ['s2'], reordered: true } })
+    expect(p.plan().scenes.map(x => x.id)).toEqual(['s1', 's2'])
+  })
+
+  it('flags duplicate scene ids a hand-edited plan lists twice in a dry run instead of reporting no change', () => {
+    const { p } = production()
+    const src = files()
+    p.approveAsset(p.publish('Nahida', join(src, 'shot.mp4'), { title: 'Shore', slot: 'Shore', role: 'source' }).id)
+    const scenes = [
+      { id: 's1', asset: 'Shore', version: 1 },
+      { id: 's2', asset: 'Shore', version: 1 }
+    ]
+    p.setPlanFrom({ scenes }, { files: true, by: 'Codex' })
+    // a hand edit repeats a scene id; plan() keeps both entries, so the id-keyed diff would call this unchanged
+    const cut = join(p.folder, '.conduit-studio', 'cut.json')
+    const raw = JSON.parse(readFileSync(cut, 'utf8')) as { scenes: unknown[] }
+    raw.scenes = [...raw.scenes, raw.scenes[0]]
+    writeFileSync(cut, JSON.stringify(raw))
+    const dry = p.dryRunPlan({ scenes }, { files: true })
+    expect(dry).toMatchObject({ scenes: { added: [], removed: [], changed: [], duplicate_ids: ['s1'] } })
+    // the real call rewrites the plan without the repeated scene, so the flagged dry run matches what it does
+    p.setPlanFrom({ scenes }, { files: true, by: 'Codex' })
+    expect(p.plan().scenes.map(x => x.id)).toEqual(['s1', 's2'])
+    // a clean plan's diff carries no duplicate_ids
+    expect(p.dryRunPlan({ edit: [{ id: 's2', after: null }] }, { files: true })).not.toHaveProperty('scenes.duplicate_ids')
+  })
+
+})
+
+describe('Stage observability and Start here', () => {
+  it('reads Stage state and scene-local frames without moving the Stage', async () => {
+    const { p, renderer } = production()
+    const calls: { url: string; times: number[] }[] = []
+    const fake = renderer.frames
+    renderer.frames = async (url, times, opts) => {
+      calls.push({ url, times })
+      return fake(url, times, opts)
+    }
+    // with no scene on the Stage, both version fields read 0, never null
+    expect(p.stageState()).toMatchObject({ scene: null, version: 0, scenes: [] })
+    p.setPlanFrom({ rate: 24, scenes: [{ id: 's13' }, { id: 's14' }] }, { files: true, by: 'Codex' })
+    p.setStage({ scene: 's13', w: 1280, h: 720, dur: 4 })
+    const st = p.stageState()
+    expect(st).toMatchObject({ read_only: true, scene: 's13', version: 1, fps: 24, size: { w: 1280, h: 720 }, dur: 4 })
+    expect(st.page).toContain('127.0.0.1:5173')
+    expect(st.url).toContain('s13')
+    expect(st.scenes).toEqual([
+      { id: 's13', version: 1, on_stage: true },
+      { id: 's14', version: 1 }
+    ])
+    expect(st.note).toMatch(/playhead is not kept/i)
+    // scene-local frame 32 at 24 fps is 32/24 s into s13, read from the scene itself
+    const local = await p.framesFor({ scene: 's13', frame: 32 })
+    expect(local).toMatchObject({ scene: 's13', fps: 24 })
+    expect(local.frames).toEqual([{ scene: 's13', version: local.version, frame: 32, time_s: +((32 / 24).toFixed(4)) }])
+    expect(calls.at(-1)!.times).toEqual([+((32 / 24).toFixed(6))])
+    expect(calls.at(-1)!.url).toContain('s13')
+    expect(local.images[0].caption).toMatch(/^scene s13 v\d+ at 1\.33 s \(frame 32 at 24 fps\)$/)
+    // seconds into the scene land on the same scene-local frame
+    const bySec = await p.framesFor({ scene: 's13', at_s: 1.5 })
+    expect(bySec.frames[0]).toMatchObject({ scene: 's13', frame: 36, time_s: 1.5 })
+    // read-only: neither call moved the Stage's selected scene
+    expect(p.stageState().scene).toBe('s13')
+    expect(p.view('', null).stageScene).toBe('s13')
+    // a frame alone has no scene to count from: refuse it instead of showing the Cut's contact sheet
+    await expect(p.framesFor({ frame: 3 })).rejects.toThrow(/^frame needs scene/)
+    await expect(p.framesFor({ scene: 'nope', frame: 1 })).rejects.toThrow(/no scene nope/)
+    await expect(p.framesFor({ scene: 's13' })).rejects.toThrow(/give at_s.*or frame/)
+    await expect(p.framesFor({ scene: 's13', frame: -1 })).rejects.toThrow(/whole frame number/)
+    await expect(p.framesFor({ scene: 's13', frame: 1.5 })).rejects.toThrow(/whole frame number/)
+    await expect(p.framesFor({ scene: 's13', frame: 1, at_s: 1 })).rejects.toThrow(/not both/)
+    await expect(p.framesFor({ scene: 's13', frame: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] })).rejects.toThrow(/up to 12/)
+  })
+
+  it('reports version 0 for the Stage scene and plan scenes Studio has no state for', () => {
+    const folder = tmp()
+    mkdirSync(join(folder, '.conduit-studio'), { recursive: true })
+    writeFileSync(
+      join(folder, '.conduit-studio', 'state.json'),
+      JSON.stringify({ v: 1, stage: { w: 1280, h: 720, dur: 0, scene: 'unrendered' } })
+    )
+    writeFileSync(join(folder, '.conduit-studio', 'cut.json'), JSON.stringify({ page: null, scenes: [{ id: 'unrendered' }], music: null }))
+    const { p } = production(folder)
+    const st = p.stageState()
+    expect(st).toMatchObject({ scene: 'unrendered', version: 0 })
+    expect(st.scenes).toEqual([{ id: 'unrendered', version: 0, on_stage: true }])
+  })
+
+  it('bounds scene-local frames to the scene and applies sc.in only where its source starts at 0', async () => {
+    const { p, renderer } = production()
+    const calls: { url: string; times: number[] }[] = []
+    const fake = renderer.frames
+    renderer.frames = async (url, times, opts) => {
+      calls.push({ url, times })
+      return fake(url, times, opts)
+    }
+    // a code scene from 2 s to 4 s is 2 s long at its own start, and reads from source time 2
+    p.setPlanFrom({ rate: 24, scenes: [{ id: 'code', in_s: 2, out_s: 4 }] }, { files: true, by: 'Codex' })
+    const last = await p.framesFor({ scene: 'code', frame: 47 })
+    expect(last.frames[0]).toMatchObject({ scene: 'code', frame: 47 })
+    expect(calls.at(-1)!.times).toEqual([+(2 + 47 / 24).toFixed(6)])
+    expect(calls.at(-1)!.url).toContain('code')
+    await expect(p.framesFor({ scene: 'code', frame: 48 })).rejects.toThrow(/scene code is 2 s long/)
+    await expect(p.framesFor({ scene: 'code', at_s: 2 })).rejects.toThrow(/scene code is 2 s long/)
+    await p.framesFor({ scene: 'code', at_s: 0.5 })
+    expect(calls.at(-1)!.times).toEqual([2.5])
+    // a raw clip uses its file's length when the clip is longer than out
+    const folder = tmp()
+    writeFileSync(join(folder, 'clip.mp4'), 'clip')
+    const clip = production(folder).p
+    const asked: number[][] = []
+    ;(clip as any).shots = async (_id: string, times: number[]) => (asked.push(times), times.map(() => PNG))
+    const abs = join(folder, 'clip.mp4')
+    ;(clip as any).lengths.set(abs, { stamp: (clip as any).stampOf(abs), s: 5 })
+    clip.setPlanFrom({ rate: 24, scenes: [{ id: 'c', file: 'clip.mp4', in_s: 1, out_s: 4 }] }, { files: true, by: 'Codex' })
+    await clip.framesFor({ scene: 'c', frame: 71 })
+    expect(asked.at(-1)).toEqual([+(1 + 71 / 24).toFixed(6)])
+    await expect(clip.framesFor({ scene: 'c', frame: 72 })).rejects.toThrow(/scene c is 3 s long/)
+    await expect(clip.framesFor({ scene: 'c', at_s: 3 })).rejects.toThrow(/scene c is 3 s long/)
+    // a range render command renders the scene from its start: out - in, no sc.in offset
+    ;(p as any).shots = async (_id: string, times: number[]) => (asked.push(times), times.map(() => PNG))
+    p.setPlanFrom(
+      { rate: 24, scenes: [{ id: 'r', in_s: 2, out_s: 5, render: { cmd: 'sh', args: ['{from}', '{to}', '{out}'] } }] },
+      { files: true, by: 'Codex' }
+    )
+    await p.framesFor({ scene: 'r', at_s: 1 })
+    expect(asked.at(-1)).toEqual([1])
+    await expect(p.framesFor({ scene: 'r', frame: 72 })).rejects.toThrow(/scene r is 3 s long/)
+    await expect(p.framesFor({ scene: 'r', at_s: 3 })).rejects.toThrow(/scene r is 3 s long/)
+    expect((await p.framesFor({ scene: 'r', frame: 71 })).frames[0]).toMatchObject({ scene: 'r', frame: 71 })
+    // a finished render's own frame count sets the scene's length ahead of out
+    ;(p as any).s.scenes.r = {
+      id: 'r', hash: 'h', version: 1, approved: null, error: null,
+      renders: [{ hash: 'h', version: 1, file: join(folder, 'r.mp4'), frames: 48, at: 1, fps: 24 }]
+    }
+    expect((await p.framesFor({ scene: 'r', frame: 47 })).seconds).toBe(2)
+    await expect(p.framesFor({ scene: 'r', frame: 48 })).rejects.toThrow(/scene r is 2 s long/)
+    await expect(p.framesFor({ scene: 'r', at_s: 2 })).rejects.toThrow(/scene r is 2 s long/)
+    // a non-range render command also starts at 0, so sc.in offsets it
+    p.setPlanFrom(
+      { rate: 24, scenes: [{ id: 'full', in_s: 1, out_s: 3, render: { cmd: 'sh', args: ['{out}'] } }] },
+      { files: true, by: 'Codex' }
+    )
+    await p.framesFor({ scene: 'full', at_s: 0.5 })
+    expect(asked.at(-1)).toEqual([1.5])
+  })
+
+  it('ignores a stale render for the scene length and a non-positive length', async () => {
+    const { p } = production()
+    const asked: number[][] = []
+    ;(p as any).shots = async (_id: string, times: number[]) => (asked.push(times), times.map(() => PNG))
+    // a range render command from 2 s to 5 s is 3 s long; the scene was edited since its only render (1 s at another
+    // hash), so the stale render must not set the length and refuse frames the Cut already plays
+    p.setPlanFrom(
+      { rate: 24, scenes: [{ id: 'r', in_s: 2, out_s: 5, render: { cmd: 'sh', args: ['{from}', '{to}', '{out}'] } }] },
+      { files: true, by: 'Codex' }
+    )
+    ;(p as any).s.scenes.r = {
+      id: 'r', hash: 'new', version: 2, approved: null, error: null,
+      renders: [{ hash: 'old', version: 1, file: '/nonexistent/r.mp4', frames: 24, at: 1, fps: 24 }]
+    }
+    const stale = await p.framesFor({ scene: 'r', at_s: 2.5 })
+    expect(asked.at(-1)).toEqual([2.5])
+    // the stale render no longer sets the scene length, so no seconds is reported for it
+    expect(stale.seconds).toBeUndefined()
+    await expect(p.framesFor({ scene: 'r', at_s: 3 })).rejects.toThrow(/scene r is 3 s long/)
+    // a clip replaced by a shorter file while the plan keeps a larger in: min(1, 4) - 2 is negative, not a bound
+    const folder = tmp()
+    writeFileSync(join(folder, 'short.mp4'), 'clip')
+    const clip = production(folder).p
+    const clipAsked: number[][] = []
+    ;(clip as any).shots = async (_id: string, times: number[]) => (clipAsked.push(times), times.map(() => PNG))
+    const abs = join(folder, 'short.mp4')
+    ;(clip as any).lengths.set(abs, { stamp: (clip as any).stampOf(abs), s: 1 })
+    clip.setPlanFrom({ rate: 24, scenes: [{ id: 'c', file: 'short.mp4', in_s: 2, out_s: 4 }] }, { files: true, by: 'Codex' })
+    await clip.framesFor({ scene: 'c', frame: 0 })
+    expect(clipAsked.at(-1)).toEqual([2])
+  })
+
+  it('reads the Board once in facts, shelfView, outOfStep and the no-Cut offer', () => {
+    const { p } = production()
+    const src = tmp()
+    for (const f of ['tone.wav', 'plate.mp4']) writeFileSync(join(src, f), f)
+    p.publish('Nahida', join(src, 'tone.wav'), { title: 'Tone', slot: 'Tone' })
+    p.publish('Nahida', join(src, 'plate.mp4'), { title: 'Plate', slot: 'Plate', role: 'source' })
+    p.setBoardFrom([{ id: 'b1', title: 'Door opens', refs: ['Tone'] }], 'Codex')
+    let n = 0
+    const real = p.board.bind(p)
+    ;(p as any).board = () => (n++, real())
+    try {
+      p.facts()
+      expect(n).toBe(1)
+      p.shelfView()
+      expect(n).toBe(2)
+      p.outOfStep()
+      expect(n).toBe(3)
+      p.noCutOffer()
+      expect(n).toBe(4)
+    } finally {
+      delete (p as any).board
+    }
+  })
+
+  it('shows slot and version in Start here and counts technical inputs apart from review requests', () => {
+    const { p } = production()
+    const src = tmp()
+    for (const f of ['oath.wav', 'plate.mp4', 'room.wav', 'ref1.png']) writeFileSync(join(src, f), f)
+    const oath = p.publish('Nahida', join(src, 'oath.wav'), { title: 'The Oath', slot: 'The Oath', role: 'audio' })
+    p.approveAsset(oath.id)
+    p.setPlanFrom({ music: 'The Oath' }, { files: true, by: 'Codex' })
+    const facts = p.facts()
+    expect(facts).toContain('Music: “The Oath” v1.')
+    expect(facts.join('\n')).not.toContain(oath.sha)
+    expect(p.shelfView().find(e => e.id === oath.id)?.role).toBe('audio')
+    // technical inputs (sources, overlays, sounds) are not review requests, while approval status stays as it was
+    p.publish('Nahida', join(src, 'plate.mp4'), { title: 'Plate', slot: 'Plate', role: 'source' })
+    p.publish('Nahida', join(src, 'room.wav'), { title: 'Room tone', slot: 'Room tone', role: 'audio' })
+    const look = p.publish('Nahida', join(src, 'ref1.png'), { title: 'Look', slot: 'Look', role: 'reference' })
+    const waiting = p.facts()
+    expect(waiting).toContain('1 shelf asset waiting for Eric’s review.')
+    expect(waiting.join('\n')).toContain('2 technical inputs not approved yet (sources, overlays and sounds); they can be planned without a review.')
+    expect(p.shelfItems().find(e => e.id === look.id)?.approved).toBe(false)
+    expect(p.shelfItems().filter(e => ['Plate', 'Room tone'].includes(e.slot)).every(e => !e.approved)).toBe(true)
+  })
+
+  it('counts a beat-referenced audio slot as a review request and technical inputs apart in facts', () => {
+    const { p } = production()
+    const src = tmp()
+    for (const f of ['tone.wav', 'plate.mp4']) writeFileSync(join(src, f), f)
+    const tone = p.publish('Nahida', join(src, 'tone.wav'), { title: 'Tone', slot: 'Tone' })
+    p.publish('Nahida', join(src, 'plate.mp4'), { title: 'Plate', slot: 'Plate', role: 'source' })
+    p.setBoardFrom([{ id: 'b1', title: 'Door opens', refs: ['Tone'] }], 'Codex')
+    // the beat ref makes the sound a reference, not an audio input: it waits for review while the source is technical
+    expect(p.shelfView().find(e => e.id === tone.id)?.role).toBe('reference')
+    const facts = p.facts()
+    expect(facts).toContain('1 shelf asset waiting for Eric’s review.')
+    expect(facts.join('\n')).toContain('1 technical input not approved yet (sources, overlays and sounds); they can be planned without a review.')
+  })
+})
+
 describe('the MCP server', () => {
   let p: Production
   let server: StudioServer
@@ -1865,6 +2605,55 @@ describe('the MCP server', () => {
     expect(r.error).toBe(true)
     expect(r.text).toContain('plain words in this conversation')
     expect(p.view('', null).notes).toHaveLength(0)
+  })
+
+  it('answers studio_plan with what the Cut lacks of what was approved', async () => {
+    writeFileSync(join(cwd, 'song.wav'), 'song')
+    const pub = await call('studio_publish', { path: 'song.wav', title: 'Song', slot: 'Song', role: 'audio' })
+    p.approveAsset(pub.json.id)
+    expect((await call('studio_plan')).json.out_of_step).toEqual(['Approved and not in the Cut: “Song”.'])
+    writeFileSync(join(cwd, 'a.mp4'), 'clip')
+    expect((await call('studio_plan', { scenes: [{ id: 'a', file: 'a.mp4' }] })).json.out_of_step).toEqual(['Approved and not in the Cut: “Song”.'])
+    expect((await call('studio_plan', { music: 'Song' })).json).not.toHaveProperty('out_of_step')
+  })
+
+  it('exposes read-only stage_state and scene-local frames through the MCP tools', async () => {
+    p.setPlanFrom({ rate: 24, scenes: [{ id: 's13' }] }, { files: true, by: 'Codex' })
+    p.setStage({ scene: 's13', w: 1280, h: 720, dur: 2 })
+    const st = await call('studio_stage_state')
+    expect(st.json).toMatchObject({ read_only: true, scene: 's13', version: 1, fps: 24, size: { w: 1280, h: 720 }, dur: 2 })
+    expect(st.json.scenes).toEqual([{ id: 's13', version: 1, on_stage: true }])
+    const fr = await call('studio_frames', { scene: 's13', frame: 32 })
+    expect(fr.json.frames[0]).toMatchObject({ scene: 's13', frame: 32, time_s: 1.3333 })
+    expect(fr.content.some(c => c.type === 'text' && /scene s13 v\d+ at 1\.33 s \(frame 32 at 24 fps\)/.test(c.text ?? ''))).toBe(true)
+    expect((await call('studio_frames', { scene: 'nope', frame: 1 })).error).toBe(true)
+    expect(p.stageState().scene).toBe('s13')
+  })
+
+  it('takes editorial roles on publish, classifies slots and links beats with a dry run', async () => {
+    writeFileSync(join(cwd, 'clip.mp4'), 'clip')
+    writeFileSync(join(cwd, 'master.mp4'), 'master')
+    const pub = await call('studio_publish', { path: 'clip.mp4', title: 'Shore', slot: 'Shore', role: 'source' })
+    expect(pub.json.role).toBe('source')
+    const m = await call('studio_publish', { path: 'master.mp4', title: 'Final', slot: 'Final', role: 'master', source_cut: 'cut-9' })
+    expect(m.json).toMatchObject({ role: 'master', source_cut: 'cut-9' })
+    p.approveAsset(m.json.id)
+    expect((await call('studio_find', { query: 'Final' })).json.assets[0]).toMatchObject({ role: 'master', source_cut: 'cut-9' })
+    expect((await call('studio_classify', { slot: 'Shore', role: 'overlay' })).json).toMatchObject({ ok: true, slot: 'Shore', role: 'overlay' })
+    expect((await call('studio_classify', { slot: 'Shore', role: 'master', source_cut: 'cut-9' })).json.role).toBe('master')
+    expect((await call('studio_classify', { slot: 'Shore', role: 'nope' })).error).toBe(true)
+    expect(didOf('studio_plan', { edit: [{ id: 'a' }], dry_run: true }, { dry_run: true })).toBeNull()
+    expect(didOf('studio_classify', { slot: 'Shore', role: 'source' }, {})).toEqual({ kind: 'plan', what: 'classified Shore as source' })
+    p.approveAsset(pub.json.id)
+    p.setBoardFrom([{ id: 'b1', title: 'Door opens' }], 'Codex')
+    p.classify('Shore', 'source')
+    const dry = await call('studio_plan', { dry_run: true, link: [{ beat: 'b1', scene: 's1', asset: 'Shore', in_s: 0, out_s: 2 }] })
+    expect(dry.json).toMatchObject({ dry_run: true, scenes: { added: ['s1'] }, beats: [{ beat: 'b1', before: null, after: 's1' }] })
+    expect(p.plan().scenes).toEqual([])
+    const linked = await call('studio_plan', { link: [{ beat: 'b1', scene: 's1', asset: 'Shore', in_s: 0, out_s: 2 }] })
+    expect(linked.json.linked).toEqual([{ beat: 'b1', scene: 's1' }])
+    expect(p.plan().scenes.map(x => x.id)).toEqual(['s1'])
+    expect(p.board()[0].scene).toBe('s1')
   })
 
   it('reads and changes the Cut\'s plan with studio_plan: files in the folder, code scenes and shelf music', async () => {
@@ -2094,7 +2883,7 @@ describe('the MCP server', () => {
 
   it('joins the agent on its first call and hands it its notes with pictures', async () => {
     const join1 = await call('studio_join')
-    expect(join1.json.brief).toContain('Conduit Studio')
+    expect(join1.json.brief).toContain('CollaborativeIA Studio')
     const agentId = join1.json.you as string
     await p.addChange({ where: 'stage', t: 1, text: 'Bigger', now: true, to: agentId })
     const notes = await call('studio_notes')
@@ -2250,6 +3039,19 @@ describe('the MCP server', () => {
     // the same file again, said approved in the agent's chat: marked for the person to confirm, never approved
     expect((await call('studio_publish', { path: 'art/bg.png', title: 'Background', slot: 'Closing card', approved_in_chat: true })).json.unchanged).toBe(true)
     expect(p.shelfItems()[0]).toMatchObject({ saidApproved: true, approved: false })
+    // published without its prompt, the agent is told to give it; given on the same file again, it's kept and the nudge stops
+    expect(pub.json.prompt_missing).toMatch(/No prompt given/)
+    // a prompt without its generator is asked for the tool
+    expect((await call('studio_publish', { path: 'art/bg.png', title: 'Background', slot: 'Closing card', prompt: 'Soft gold gradient, film grain' })).json.prompt_missing).toMatch(/No tool given/)
+    const again = await call('studio_publish', { path: 'art/bg.png', title: 'Background', slot: 'Closing card', tool: 'Midjourney' })
+    expect(again.json.prompt_missing).toBeUndefined()
+    expect(p.shelfItems()[0]).toMatchObject({ prompt: 'Soft gold gradient, film grain', tool: 'Midjourney' })
+    // the person's own file, published again by an agent, has no prompt to ask for
+    writeFileSync(join(cwd, 'art', 'mine.png'), 'own pixels')
+    const own = await p.addOwn(join(cwd, 'art', 'mine.png'))
+    const ownAgain = (await call('studio_publish', { path: 'art/mine.png', title: own.title, slot: own.slot })).json
+    expect(ownAgain.unchanged).toBe(true)
+    expect(ownAgain).not.toHaveProperty('prompt_missing')
     expect((await call('studio_fetch', { slot: 'Closing card', dest: '../../x.png' })).error).toBe(true)
     const got = await call('studio_fetch', { slot: 'Closing card', dest: 'public/card.png' })
     expect(readFileSync(got.json.wrote, 'utf8')).toBe('pixels')
@@ -2733,6 +3535,32 @@ describe('Hermes bots through their plugin', () => {
     expect(await hp.call('transcript', { source: join(p.folder, 'nothing.mp4') })).toMatchObject({ ok: false })
   })
 
+  it.each([
+    { kind: 'empty', segments: [], why: /at least one/ },
+    { kind: 'collapsed at millisecond precision', segments: [{ start: 0.0001, end: 0.0004, text: 'Too short' }], why: /millisecond precision/ },
+    { kind: 'overflowing at millisecond precision', segments: [{ start: 1e306, end: 2e306, text: 'Too large' }], why: /millisecond precision/ }
+  ])('rejects a $kind transcript import without replacing the existing captions', async ({ segments, why }) => {
+    const source = 'Interview'
+    await hp.call('publish', { title: source, slot: source }, { blob: Buffer.from('synthetic footage') })
+    const original = [{ start: 0, end: 1.5, text: 'Keep the original', speaker: 'Mia' }]
+    expect(await hp.call('transcript', { source, segments: original })).toMatchObject({ ok: true })
+    const dir = join(p.folder, '.conduit-studio', 'transcripts')
+    const file = join(dir, readdirSync(dir)[0])
+    const before = readFileSync(file, 'utf8')
+
+    const rejected = await hp.call('transcript', { source, segments })
+    expect.soft(rejected).toMatchObject({ ok: false })
+    expect.soft(JSON.stringify(rejected)).toMatch(why)
+    expect.soft(readFileSync(file, 'utf8')).toBe(before)
+    expect.soft(await hp.call('transcript', { source })).toMatchObject({ ok: true, data: { segments: original } })
+
+    const corrected = [{ start: 0.0004, end: 0.0014, text: 'One millisecond rounds correctly' }]
+    expect(await hp.call('transcript', { source, segments: corrected })).toMatchObject({ ok: true })
+    expect(await hp.call('transcript', { source })).toMatchObject({
+      ok: true, data: { segments: [{ ...corrected[0], start: 0, end: 0.001 }] }
+    })
+  })
+
   it('never hands the bot a path or loopback page of this computer', async () => {
     writeFileSync(join(p.folder, 'song.wav'), 'music')
     await server.callFor('studio_plan', { music: 'song.wav' }, { kind: 'mcp', name: 'Claude' })
@@ -3029,4 +3857,58 @@ describe('copies where the file system ignores case', () => {
     p.markCopies([{ file: 'clip9.mp4', of: null }], { files: true, by: 'Tester' })
     expect(readCopies(join(folder, '.conduit-studio'), true)).toEqual({ 'x9.mp4': 'keep9.mp4' })
   })
+})
+
+it('passes a host film’s video on to the window’s player as it arrives, with the player’s range (Eric 2026-12-16)', async () => {
+  const s = new StudioServer({ byId: () => undefined, forAgent: () => undefined, start: () => { throw new Error('no') }, byTitle: () => undefined, startRemote: () => { throw new Error('no') } } as unknown as StudioHub)
+  const asked: string[] = []
+  s.hostStream = async (_id, rel, range) => {
+    asked.push(`${rel} ${range}`)
+    return { response: new Response('2345', { status: 206, headers: { 'content-type': 'video/mp4', 'content-length': '4', 'content-range': 'bytes 2-5/10' } }) }
+  }
+  s.hostFile = async () => {
+    throw new Error('a streamed file is never copied down')
+  }
+  await s.start()
+  try {
+    const answer = await fetch(`${s.hostFilesBase('a1b2c3d4e5').replace('/file?', '/file/shelf/take.mp4?')}`, { headers: { range: 'bytes=2-5' } })
+    expect(answer.status).toBe(206)
+    expect(answer.headers.get('content-range')).toBe('bytes 2-5/10')
+    expect(answer.headers.get('content-type')).toBe('video/mp4')
+    expect(await answer.text()).toBe('2345')
+    expect(asked).toEqual(['shelf/take.mp4 bytes=2-5'])
+  } finally {
+    s.stop()
+  }
+})
+
+// Linux lists a process's open files; the server is the same code on every system
+it.skipIf(!existsSync('/proc/self/fd'))('closes a video the player leaves partway, so a Cut tidied away can be deleted on Windows', async () => {
+  const { p } = production()
+  mkdirSync(join(p.data, 'cuts'), { recursive: true })
+  const file = join(p.data, 'cuts', 'cut-abc.mp4')
+  writeFileSync(file, Buffer.alloc(16 << 20))
+  const open = () =>
+    readdirSync('/proc/self/fd').filter(fd => {
+      try {
+        return readlinkSync(`/proc/self/fd/${fd}`) === file
+      } catch {
+        return false
+      }
+    }).length
+  const s = new StudioServer({ byId: () => p } as unknown as StudioHub)
+  await s.start()
+  try {
+    for (const range of [undefined, 'bytes=1000-']) {
+      const req = request(`${s.filesBase(p.id).replace('/file?', '/file/cuts/cut-abc.mp4?')}`, { headers: range ? { range } : {} })
+      req.end()
+      const res = await new Promise<import('node:http').IncomingMessage>(ok => req.on('response', ok))
+      await new Promise(ok => res.once('data', ok))
+      expect(open()).toBe(1)
+      res.destroy()
+      await vi.waitFor(() => expect(open()).toBe(0))
+    }
+  } finally {
+    s.stop()
+  }
 })

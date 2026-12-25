@@ -322,4 +322,23 @@ describe("a group chat row's menu (desktop#1171)", () => {
     await settle()
     expect(menu()).toBeNull()
   })
+
+  it('offers Delete Group Chat on another dashboard’s room where that host serves it, and runs it there (#3280 audit)', async () => {
+    const far = { host: 'https://vps.invalid', kind: 'room', room: room('f1', 'Far room') }
+    const otherRoomDisband = { hosts: new Set(['https://vps.invalid']), warning: vi.fn(async () => 'It ends.'), run: vi.fn(async () => {}) }
+    await draw({ otherRoomsAfter: [far], otherRoomDisband })
+    await openMenu('https://vps.invalid\u0000f1')
+    expect(names()).toEqual(['Delete Group Chat'])
+    await click(item('disband'))
+    expect(otherRoomDisband.warning).toHaveBeenCalledWith('https://vps.invalid', expect.objectContaining({ roomId: 'f1' }))
+    expect(dialogs.ask).toHaveBeenCalled()
+    expect(otherRoomDisband.run).toHaveBeenCalledWith('https://vps.invalid', expect.objectContaining({ roomId: 'f1' }))
+  })
+
+  it('offers no menu on another dashboard’s room whose host doesn’t serve groups.disband', async () => {
+    const far = { host: 'https://old.invalid', kind: 'room', room: room('f2', 'Old room') }
+    await draw({ otherRoomsAfter: [far], otherRoomDisband: { hosts: new Set(['https://vps.invalid']), warning: vi.fn(), run: vi.fn() } })
+    await openMenu('https://old.invalid\u0000f2')
+    expect(menu()).toBeNull()
+  })
 })

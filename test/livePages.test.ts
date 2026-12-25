@@ -23,7 +23,7 @@ vi.mock('electron', () => ({ protocol: { handle: (_scheme: string, handler: type
 const { pageUrl, servePages } = await import('../src/main/pages')
 const { keptWritable } = await import('../src/main/keptHosts')
 
-const page = (id: string, updatedAt: number, more: Partial<PageSummary> = {}): PageSummary => ({ id, title: id, description: '', updatedAt, current: 1, versionCount: 1, ...more })
+const page = (id: string, updatedAt: number, more: Partial<PageSummary> = {}): PageSummary => ({ id, title: id, description: '', updatedAt, current: 1, versionCount: 1, card: false, ...more })
 
 describe('Live Pages as the plugin lists them', () => {
   it('reads the list newest first and passes over rows without a well-formed id', () => {
@@ -36,8 +36,8 @@ describe('Live Pages as the plugin lists them', () => {
       ]
     })
     expect(pages).toEqual([
-      { id: 'budget', title: 'budget', description: 'Monthly', updatedAt: 30, current: 1, versionCount: 1 },
-      { id: 'habits', title: 'Habits', description: '', updatedAt: 10, current: 2, versionCount: 2 }
+      { id: 'budget', title: 'budget', description: 'Monthly', updatedAt: 30, current: 1, versionCount: 1, card: false },
+      { id: 'habits', title: 'Habits', description: '', updatedAt: 10, current: 2, versionCount: 2, card: false }
     ])
     expect(parsePages({ ok: false, error: 'x' })).toBeNull()
     expect(parsePages('<html>')).toBeNull()
@@ -225,6 +225,97 @@ describe('a Live Page’s storage', () => {
     expect(await writing).toEqual({ ok: true, value: null })
     expect(await read).toEqual({ ok: true, value: '2' })
     expect(await card.answer({ op: 'set', key: 'count', value: '3' })).toEqual({ ok: false, error: 'read_only' })
+  })
+
+  it('waits for a save from the previous frame before reloading the data', async () => {
+    let finish!: () => void
+    let count = 1
+    const saving = new Promise<void>(resolve => { finish = resolve })
+    const data = new PageData('habits', undefined, async method => {
+      if (method === 'GET') return { data: { count } }
+      await saving
+      count = 2
+      return { ok: true }
+    })
+    expect(await data.read()).toEqual({ count: 1 })
+    const write = data.change('count', { value: 2 })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    data.invalidate()
+    const next = data.read()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    finish()
+    await write
+    expect(await next).toEqual({ count: 2 })
+  })
+
+  it('does not let a late failure clear the next frame’s data', async () => {
+    let fail!: (reason: Error) => void
+    const first = new Promise<unknown>((_, reject) => { fail = reject })
+    let gets = 0
+    const data = new PageData('habits', undefined, async () => ++gets === 1 ? first : { data: { count: gets } })
+    const old = data.read()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    data.invalidate()
+    expect(await data.read()).toEqual({ count: 2 })
+    fail(new Error('offline'))
+    await expect(old).rejects.toThrow('offline')
+    expect(await data.read()).toEqual({ count: 2 })
+  })
+
+  it('keeps a __proto__ key as an ordinary value on the host and in what it answers', async () => {
+    const { calls, http } = host()
+    const storage = new PageStorage('habits', undefined, http)
+    expect(await storage.answer({ op: 'set', key: '__proto__', value: '{"a":1}' })).toEqual({ ok: true, value: null })
+    expect(await storage.answer({ op: 'get', key: '__proto__' })).toEqual({ ok: true, value: '{"a":1}' })
+    expect(await storage.answer({ op: 'keys' })).toEqual({ ok: true, value: '["__proto__"]' })
+    expect(({} as { a?: unknown }).a).toBeUndefined()
+    expect(calls).toContain('PUT /api/plugins/conduit_push/pages/habits/data/__proto__ {"value":{"a":1}}')
+  })
+
+  it('lands a write queued after invalidate in the new data, while the first save is still on its way', async () => {
+    let release!: () => void
+    let gets = 0
+    const kept: Record<string, unknown> = {}
+    const http: PageHttp = async (method, path, body) => {
+      if (method === 'GET') {
+        gets++
+        return { ok: true, data: { ...kept } }
+      }
+      const key = path.split('/').pop()!
+      if (key === 'a') await new Promise<void>(resolve => { release = resolve })
+      kept[key] = (body as { value: unknown }).value
+      return { ok: true }
+    }
+    const data = new PageData('habits', undefined, http)
+    const before = await data.read()
+    const first = data.change('a', { value: 1 })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    data.invalidate()
+    const second = data.change('b', { value: 2 })
+    release()
+    await Promise.all([first, second])
+    const after = await data.read()
+    expect(after).not.toBe(before)
+    expect(before).not.toHaveProperty('b')
+    expect(after).toEqual({ a: 1, b: 2 })
+    expect(gets).toBe(2)
+  })
+
+  it('does not let a late successful read replace the next frame’s data', async () => {
+    let finish!: (value: unknown) => void
+    let gets = 0
+    const data = new PageData('habits', undefined, async () => {
+      if (++gets === 1) return new Promise<unknown>(resolve => { finish = resolve })
+      return { data: { count: gets } }
+    })
+    const old = data.read()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    data.invalidate()
+    expect(await data.read()).toEqual({ count: 2 })
+    finish({ data: { count: 1 } })
+    expect(await old).toEqual({ count: 1 })
+    expect(await data.read()).toEqual({ count: 2 })
+    expect(gets).toBe(2)
   })
 
   it('tells a page the host no longer has that it is gone', async () => {

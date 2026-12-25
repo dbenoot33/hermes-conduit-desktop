@@ -113,6 +113,55 @@ describe('a voice message whose words are still being transcribed', () => {
   })
 })
 
+describe('a voice message while a reply runs (hermes-conduit 5246)', () => {
+  /** What the running turn answers a steer or a redirect, and the profile's During a response. */
+  const sendWhileRunning = async (mode: string, words: Promise<string>, control: Record<string, unknown> = {}) => {
+    const conduit = (window as unknown as { conduit: Record<string, unknown> }).conduit
+    const rpc = conduit.rpcOutcome as (m: string, p: Record<string, unknown>) => Promise<{ ok: boolean; result: Record<string, unknown> }>
+    conduit.rpcOutcome = async (method: string, params: Record<string, unknown>) => {
+      const answer = await rpc(method, params)
+      if (method === 'session.resume') return { ok: true, result: { ...answer.result, running: true } }
+      return method in control ? { ok: true, result: control[method] } : answer
+    }
+    conduit.httpOutcome = async (_method: string, path: string) =>
+      path.includes('/config') ? { ok: true, result: { display: { busy_input_mode: mode } } } : { ok: false, error: 'none', code: 404 }
+    const hook = renderHook(chatShowing, { id: 'a' })
+    mounted.push(hook)
+    await settle()
+    calls = []
+    let outcome: unknown
+    await act(async () => {
+      outcome = await hook.result().send(voicePromptText(4, ''), [file], undefined, { voiceWords: { seconds: 4, words } })
+    })
+    return { outcome, methods: calls.map(c => c.method), row: hook.result().transcript.items.find(i => i.kind === 'user') }
+  }
+
+  it('steers the reply with the words alone', async () => {
+    const { outcome, methods, row } = await sendWhileRunning('steer', Promise.resolve(' make it nine '), { 'session.steer': { status: 'queued' } })
+    expect(outcome).toBeNull()
+    expect(calls.find(c => c.method === 'session.steer')?.params.text).toBe('make it nine')
+    expect(methods).not.toContain('file.attach')
+    expect(methods).not.toContain('prompt.submit')
+    expect(row).toMatchObject({ text: 'make it nine', steer: true, attachments: [] })
+  })
+  it('turns the reply to the words on Interrupt', async () => {
+    const { methods } = await sendWhileRunning('interrupt', Promise.resolve('stop that'), { 'session.redirect': { status: 'redirected' } })
+    expect(methods).toContain('session.redirect')
+    expect(methods).not.toContain('prompt.submit')
+  })
+  it('waits its turn with its audio on Queue, or when nothing was heard', async () => {
+    for (const [mode, words] of [['queue', 'make it nine'], ['steer', '']] as const) {
+      const { methods } = await sendWhileRunning(mode, Promise.resolve(words), { 'session.steer': { status: 'queued' } })
+      expect(methods).not.toContain('session.steer')
+      expect(methods.filter(m => m === 'file.attach' || m === 'prompt.submit')).toEqual(['file.attach', 'prompt.submit'])
+    }
+  })
+  it('goes with its audio when the reply would not take the words', async () => {
+    const { methods } = await sendWhileRunning('steer', Promise.resolve('make it nine'), { 'session.steer': { status: 'rejected' } })
+    expect(methods.filter(m => m === 'session.steer' || m === 'file.attach' || m === 'prompt.submit')).toEqual(['session.steer', 'file.attach', 'prompt.submit'])
+  })
+})
+
 describe('a voice message whose dashboard is switched away while Hermes hears it (desktop issue 1589)', () => {
   // Main as it routes a window's calls: an unpinned call runs on whichever dashboard is shown when it's sent, a pinned
   // one only on its own (pinnedHostMatches), and the other Hermes doesn't know this chat's session.

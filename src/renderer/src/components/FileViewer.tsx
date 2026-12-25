@@ -5,12 +5,13 @@ import { isPagePath, stagedViewName, viewedType } from '@shared/viewFileRules'
 import { isPastedTextName, type StagedAttachment } from '../state/attachments'
 import { changePath, listPath, parseListing, parsePreview, readTextPath } from '../state/workspace'
 import { askPluginStatus, askAgainMs, serves, STATUS_PATH } from '../state/plugin'
-import { WORKSPACE_FILES_CAPABILITY, canEditPath, editRoot, editVersion, isConfiguration } from '../state/artifactEditing'
+import { WORKSPACE_FILES_CAPABILITY, canEditPath, editRoot, editVersion, hasUnsavedWords, isConfiguration, readBack, saveOutcome, saveRefused, unsettledAfter } from '../state/artifactEditing'
 import { usePageDialogs } from '../state/dialogs'
 import { Markdown } from './Markdown'
 import { PageFrame, pageAddress } from './PagePreview'
 import { inSelectMenu } from './Select'
 import { openPageInBrowser } from '../state/saveMedia'
+import { insertTwoSpaces, isIndentTab } from '../state/editorTab'
 import { OverWindow } from './OverWindow'
 
 /** How the viewer shows a file, by its name: a page, a copy (picture, sound, video, PDF) or its text. */
@@ -59,6 +60,8 @@ export type ViewedFile =
 /** What the viewer needs of a file whose bytes are here: a staged file, or one read back for a sent message. */
 export type ViewedBytes = Pick<StagedAttachment, 'name' | 'mime' | 'base64'>
 
+type FileViewerProps = { file: ViewedFile; name: string; onClose: () => void }
+
 /**
  * A file a chat's file card opens, over the window, as the phone's card opens
  * it in its viewers (desktop#554): a page in the sandboxed frame `::preview`
@@ -72,12 +75,25 @@ export type ViewedBytes = Pick<StagedAttachment, 'name' | 'mime' | 'base64'>
  * message's file read back as bytes (`BytesViewer`) opens the same way, and
  * says it is loading, or couldn't be opened, until they're here.
  */
-export function FileViewer({ file, name, onClose }: { file: ViewedFile; name: string; onClose: () => void }) {
+export function FileViewer(props: FileViewerProps) {
+  const { file } = props
+  if (!('path' in file)) {
+    // Never render a copy's old media URL as the next file type while its read starts.
+    const key = 'reading' in file ? file.reading : JSON.stringify(['staged', file.staged.name, file.staged.mime])
+    return <FileView key={key} {...props} />
+  }
+  // Text reads, folder listings and saves all omit the default profile from the request.
+  const kind = viewerKind(file.path)
+  const profile = kind === 'text' || kind === 'markdown' ? file.profile || 'default' : file.profile
+  // Within the window's dashboard, retire pending reads, saves and questions with the file they belong to.
+  return <FileView key={JSON.stringify([profile, file.path])} {...props} profile={profile} />
+}
+
+function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?: string }) {
   // Its questions go with it: a late Replace never saves over another Hermes' file (issue 1646).
   const { ask } = usePageDialogs()
   const staged = 'staged' in file ? file.staged : null
   const path = 'path' in file ? file.path : ''
-  const profile = 'path' in file ? file.profile : undefined
   const kind = staged ? stagedViewerKind(staged) : viewerKind(path)
   const reading = 'reading' in file ? file.reading : null
   const [shown, setShown] = useState<Shown>(null)
@@ -93,7 +109,9 @@ export function FileViewer({ file, name, onClose }: { file: ViewedFile; name: st
   const [draft, setDraft] = useState<string | null>(null)
   const [version, setVersion] = useState<number | undefined>(undefined)
   const [saving, setSaving] = useState(false)
-  const savingRef = useRef(false)
+  const pendingSave = useRef<string | null>(null)
+  /** The text of a save that failed without a refusal, while the host may hold it (hermes-conduit#5372). */
+  const unsettledSave = useRef<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const draftRef = useRef(draft)
   draftRef.current = draft
@@ -129,18 +147,18 @@ export function FileViewer({ file, name, onClose }: { file: ViewedFile; name: st
       window.clearTimeout(timer)
     }
   }, [editHere, profile])
-  // Another file, another profile or another reading of this one: its words, not the last one's edits.
+  const [opening, setOpening] = useState(false)
+  const pendingEdit = useRef(false)
   useEffect(() => {
-    setDraft(null)
-    setVersion(undefined)
-    setNote(null)
-    savingRef.current = false
-    setSaving(false)
-  }, [path, profile, reading])
+    return () => {
+      pendingEdit.current = false
+    }
+  }, [])
   useEffect(() => {
     let live = true
     setShown(null)
-    const show = (next: Shown) => live && setShown(next)
+    // Edit can finish its own fresh read (and even save) before the opening preview arrives.
+    const show = (next: Shown) => live && setShown(current => current ?? next)
     const failed = (e: unknown) => show({ error: e instanceof Error && e.message ? e.message : t("Couldn't open this file.") })
     if (reading) {
       if (reading === 'failed') show({ error: t("Couldn't open this file.") })
@@ -176,28 +194,43 @@ export function FileViewer({ file, name, onClose }: { file: ViewedFile; name: st
   }, [path, profile, kind, staged, reading])
   /** Edit: the version its folder lists, then its whole text read again, the Folder's own save (issue 1627). */
   const startEdit = async () => {
+    if (pendingEdit.current) return
+    pendingEdit.current = true
+    setOpening(true)
     setNote(null)
     try {
       const root = editRoot(path)
       const found = editVersion(path, parseListing(await gateway.http('GET', listPath(root, root, profile))))
+      if (!pendingEdit.current) return
       if (found === undefined) throw new Error(t("This file couldn't be opened for editing."))
       const preview = parsePreview(await gateway.http('GET', readTextPath(path, profile), undefined, 30_000))
+      if (!pendingEdit.current) return
       if (preview.binary || preview.truncated) throw new Error(t("This file couldn't be opened for editing."))
       setVersion(found)
       setShown({ text: preview.text })
       setDraft(preview.text)
     } catch (e) {
       setNote(e instanceof Error && e.message ? e.message : t("This file couldn't be opened for editing."))
+    } finally {
+      pendingEdit.current = false
+      setOpening(false)
     }
   }
   /** Save: over the version editing began from, and (asked first) whatever the host has now when it moved on. */
   const save = async (replace = false) => {
     const content = draftRef.current
-    if (content === null || savingRef.current) return
-    savingRef.current = true
+    if (content === null || pendingSave.current !== null) return
+    pendingSave.current = content
     setSaving(true)
     setNote(null)
     const root = editRoot(path)
+    const landed = (dated: number | undefined) => {
+      unsettledSave.current = null
+      setVersion(dated ?? version)
+      setShown({ text: content })
+      // Text typed while the save ran stays as changes on the saved file, as the Folder keeps it.
+      if (draftRef.current === content) setDraft(null)
+    }
     try {
       const answer = (await gateway.http('POST', changePath('save', profile), {
         root,
@@ -205,30 +238,39 @@ export function FileViewer({ file, name, onClose }: { file: ViewedFile; name: st
         content,
         ...(replace || version === undefined ? {} : { expected_mtime: version / 1000 })
       })) as { entry?: { mtime?: unknown } } | null
-      const dated = typeof answer?.entry?.mtime === 'number' ? answer.entry.mtime * 1000 : undefined
-      setVersion(dated ?? version)
-      setShown({ text: content })
-      // Text typed while the save ran stays as changes on the saved file, as the Folder keeps it.
-      if (draftRef.current === content) setDraft(null)
+      // A save answered without a date: list the folder again, else keep the old one, so the next save doesn't ask falsely.
+      let dated = typeof answer?.entry?.mtime === 'number' ? answer.entry.mtime * 1000 : undefined
+      if (dated === undefined)
+        dated = await gateway
+          .http('GET', listPath(root, root, profile))
+          .then(raw => editVersion(path, parseListing(raw)))
+          .catch(() => undefined)
+      landed(dated)
     } catch (e) {
       const text = e instanceof Error ? e.message : String(e)
-      savingRef.current = false
+      const refused = saveRefused(e)
+      const now = refused ? null : await readBack(gateway.http, root, path, profile)
+      const read = shown && 'text' in shown ? shown.text : undefined
+      const outcome = refused ? 'refused' : saveOutcome(content, read, now?.text)
+      pendingSave.current = null
       setSaving(false)
+      if (outcome === 'landed') return landed(now?.version)
+      unsettledSave.current = unsettledAfter(outcome, content, read, unsettledSave.current ?? undefined) ?? null
       if ((e as { code?: unknown }).code === 409 && (await askOnce(`${text}\n\n${t('Replace it with your changes?')}`))) return save(true)
       setNote(text)
       return
     }
-    savingRef.current = false
+    pendingSave.current = null
     setSaving(false)
   }
+  /** Whether leaving the editor drops words typed here. */
+  const dropsWords = () =>
+    hasUnsavedWords(draftRef.current ?? undefined, shown && 'text' in shown ? shown.text : undefined, pendingSave.current ?? undefined, unsettledSave.current ?? undefined)
   /** Done and Escape, asking first when the words typed here would go. */
   const close = useCallback(async () => {
     // An ask is up: Escape belongs to its dialog, which cancels it.
     if (asking.current) return
-    const typed = draftRef.current
-    const read = shown && 'text' in shown ? shown.text : null
-    // A save already sent carries only the words it captured, so words typed since then still need the question.
-    if (typed !== null && typed !== read && !(await askOnce(t('Discard unsaved changes?')))) return
+    if (dropsWords() && !(await askOnce(t('Discard unsaved changes?')))) return
     setDraft(null)
     onClose()
   }, [shown, onClose])
@@ -258,14 +300,13 @@ export function FileViewer({ file, name, onClose }: { file: ViewedFile; name: st
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
               e.preventDefault()
               void save()
-            } else if (e.key === 'Tab') {
+            } else if (isIndentTab(e)) {
               // The Folder editor's Tab: two spaces where the caret is, as code is indented.
               e.preventDefault()
               const el = e.currentTarget
-              const { selectionStart, selectionEnd } = el
-              const typed = draftRef.current ?? ''
-              setDraft(`${typed.slice(0, selectionStart)}  ${typed.slice(selectionEnd)}`)
-              requestAnimationFrame(() => el.setSelectionRange(selectionStart + 2, selectionStart + 2))
+              const next = insertTwoSpaces(draft, el.selectionStart, el.selectionEnd)
+              setDraft(next.draft)
+              requestAnimationFrame(() => el.setSelectionRange(next.caret, next.caret))
             }
           }}
         />
@@ -319,7 +360,9 @@ export function FileViewer({ file, name, onClose }: { file: ViewedFile; name: st
               <button
                 className="secondary"
                 disabled={saving}
-                onClick={() => {
+                onClick={async () => {
+                  if (dropsWords() && !(await askOnce(t('Discard unsaved changes?')))) return
+                  unsettledSave.current = null
                   setDraft(null)
                   setNote(null)
                 }}
@@ -343,7 +386,7 @@ export function FileViewer({ file, name, onClose }: { file: ViewedFile; name: st
                 </button>
               ) : null}
               {editHere && savesFiles ? (
-                <button className="secondary" onClick={() => void startEdit()}>
+                <button className="secondary" disabled={opening} onClick={() => void startEdit()}>
                   {t('Edit')}
                 </button>
               ) : null}

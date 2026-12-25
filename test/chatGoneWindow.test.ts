@@ -73,7 +73,7 @@ describe('a chat window of its own found its chat gone', () => {
 
 describe('the report’s wiring', () => {
   it('goes from the chat window through the main process to the main window', () => {
-    const chatWindow = readFileSync(join(__dirname, '../src/renderer/src/components/ChatWindow.tsx'), 'utf8')
+    const chatWindow = readFileSync(join(__dirname, '../src/renderer/src/components/ChatScreen.tsx'), 'utf8')
     const main = readFileSync(join(__dirname, '../src/main/index.ts'), 'utf8')
     const preload = readFileSync(join(__dirname, '../src/preload/index.ts'), 'utf8')
     expect(chatWindow).toContain('window.conduit.chatWindowGone(request.id, host)')

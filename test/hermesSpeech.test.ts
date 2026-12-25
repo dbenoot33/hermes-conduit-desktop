@@ -156,7 +156,7 @@ describe('leaving the OpenAI-compatible service', () => {
   it('says to update a plugin without the route, and leaves the service as it was', async () => {
     const service = { tts: { provider: 'openai', openai: { base_url: 'https://api.fish.audio/compat/v1', api_key: 'fish' } } }
     const host = hermes(structuredClone(service), false)
-    await expect(leaveCompatibleService(host.http, 'default')).rejects.toThrow(/Update the Conduit plugin/)
+    await expect(leaveCompatibleService(host.http, 'default')).rejects.toThrow(/Update the CollaborativeIA plugin/)
     expect(host.file).toEqual(service)
   })
 })
@@ -211,6 +211,19 @@ describe('clearing a Hermes speech setting', () => {
     expect(host.calls).toEqual(['GET /api/config', `POST ${CONFIG_UNSET_PATH}`, 'PUT /api/config'])
   })
 
+  it('leaves alone what another device saved between the read and the save (hermes-conduit#5282)', async () => {
+    const host = hermes({ display: { skin: 'mono' }, tts: { provider: 'openai', openai: { voice: 'nova' } }, stt: { provider: 'local' } })
+    const racing: Http = async (method, path, body) => {
+      const answer = await host.http(method, path, body)
+      if (method === 'GET') Object.assign(host.file, { display: { skin: 'slate' } })
+      return answer
+    }
+    await saveFields(racing, 'default', fields, { 'tts.openai.voice': 'alloy' })
+    host.file.display.skin = 'mono'
+    await saveProvider(racing, 'default', 'stt', 'groq')
+    expect(host.file).toEqual({ display: { skin: 'slate' }, tts: { provider: 'openai', openai: { voice: 'alloy' } }, stt: { provider: 'groq' } })
+  })
+
   it('only asks the plugin when nothing else changed, for the profile named', async () => {
     const host = hermes({ tts: { openai: { voice: 'nova' } } })
     await saveFields(host.http, 'furina', fields, { 'tts.openai.voice': ' ' })
@@ -220,7 +233,7 @@ describe('clearing a Hermes speech setting', () => {
 
   it('says to update a plugin without the route, and saves nothing', async () => {
     const host = hermes({ tts: { openai: { voice: 'nova', model: 'tts-1' } } }, false)
-    await expect(saveFields(host.http, 'default', fields, { 'tts.openai.voice': '', 'tts.openai.model': 'tts-1-hd' })).rejects.toThrow(/Update the Conduit plugin/)
+    await expect(saveFields(host.http, 'default', fields, { 'tts.openai.voice': '', 'tts.openai.model': 'tts-1-hd' })).rejects.toThrow(/Update the CollaborativeIA plugin/)
     expect(host.file).toEqual({ tts: { openai: { voice: 'nova', model: 'tts-1' } } })
   })
 

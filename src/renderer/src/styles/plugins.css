@@ -107,10 +107,32 @@
   line-height: 1.5;
 }
 
-.rail-plugins {
+/* Many plugin pages scroll in their own frame, so the sections above and
+   Settings below stay in reach (issue 1960). The frame gives way when the
+   rail runs short and holds the chevrons (ScrollHints) over the list's ends. */
+.rail-plugins-frame {
+  position: relative;
+  flex: 0 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
   margin-top: 8px;
-  padding-top: 8px;
   border-top: 1px solid var(--glass-line);
+}
+.rail-plugins {
+  padding-top: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.rail-plugins::-webkit-scrollbar {
+  display: none;
+}
+.rail-plugins > .railbtn {
+  flex: none;
 }
 .rail-plugin .rail-plugin-icon {
   font-size: 22px;
@@ -177,7 +199,7 @@
   border: 2px solid var(--line-strong);
   border-top-color: var(--accent);
   border-radius: 50%;
-  animation: hp-spin 0.8s linear infinite;
+  animation: hp-spin 0.8s steps(24) infinite;
 }
 @keyframes hp-spin {
   to {

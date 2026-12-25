@@ -51,6 +51,23 @@ describe('the reply speeds hook', () => {
     hook.unmount()
   })
 
+  it('reads for Show provider alone, and gives the rows only the providers', async () => {
+    localStorage.setItem('conduit.showReplySpeed', 'false')
+    localStorage.setItem('conduit.showReplyProvider', 'true')
+    answer = () => ({
+      ok: true,
+      result: { session_id: 'a', replies: [{ row_id: 7, tokens_per_s: 42, providers: ['DeepInfra'] }, { row_id: null, tokens_per_s: null, providers: ['Groq'] }] }
+    })
+    const hook = renderHook(({ running }: Props) => useReplySpeeds('a', undefined, true, running), { running: false })
+    await settle()
+    expect(hook.result().rows?.byRow.size).toBe(0)
+    expect(hook.result().rows?.providersByRow?.get(7)).toEqual(['DeepInfra'])
+    expect(hook.result().rows?.unsavedProviders).toEqual(['Groq'])
+    expect(hook.result().composer).toBeUndefined()
+    hook.unmount()
+    localStorage.removeItem('conduit.showReplyProvider')
+  })
+
   it('shows nothing while Show reply speed is off', async () => {
     localStorage.setItem('conduit.showReplySpeed', 'false')
     const hook = renderHook(({ running }: Props) => useReplySpeeds('a', undefined, true, running), { running: false })

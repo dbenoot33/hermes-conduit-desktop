@@ -35,6 +35,13 @@ describe('the workbench timeline (desktop issue 453)', () => {
     expect(steps[4]).toMatchObject({ detail: 'http://localhost:5173', running: true })
   })
 
+  it('shows a background command’s output under both names Hermes has given its tool', () => {
+    for (const name of ['process', 'process_manage']) {
+      const [step] = timelineSteps([{ kind: 'tool', key: 'p', toolId: 'p', name, status: 'done', at: 1, context: 'poll proc_1', result: '{"output": "built\\n", "exit_code": 0}' }])
+      expect(step).toMatchObject({ kind: 'command', detail: 'poll proc_1', output: 'built\n', exitCode: 0 })
+    }
+  })
+
   it('reads the fields before a cut, and a plain answer as it is', () => {
     expect(toolFields('{"command": "ls -la", "timeout": 5')).toEqual({ command: 'ls -la' })
     expect(toolFields(undefined)).toEqual({})

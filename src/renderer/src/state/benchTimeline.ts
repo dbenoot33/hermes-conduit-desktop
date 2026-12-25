@@ -34,7 +34,7 @@ export interface TimelineStep {
   exitCode?: number | null
 }
 
-const COMMANDS = new Set(['terminal', 'execute_code', 'process'])
+const COMMANDS = new Set(['terminal', 'execute_code', 'process', 'process_manage'])
 const EDITS = new Set(['write_file', 'patch', 'edit_file', 'create_file', 'str_replace', 'apply_patch'])
 const READS = new Set(['read_file', 'search_files', 'list_files'])
 const PAGES = new Set(['browser_navigate', 'web_extract'])

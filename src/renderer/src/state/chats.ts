@@ -8,6 +8,7 @@ import { formatDate, t } from '../../../shared/i18n'
 import { cleanTitle, previewText } from './text'
 import { silenceShown } from './silence'
 import { classifySource, type ChatSource } from './chatSources'
+import { inboundDMAuthorName } from './inboundDMAuthor'
 
 export interface ChatRow {
   id: string
@@ -40,6 +41,21 @@ export interface ChatRow {
   hasVoiceCalls?: boolean
   /** The call or chat a voice job started from: it nests under that row. */
   nestUnder?: string
+  /**
+   * The one other writer of a gateway direct message, from the row's `origin_json`
+   * (inboundDMAuthor.ts): the name its inbound rows are labelled with. None for a group or
+   * channel, a local chat, and a row whose listing carried no origin, which are never labelled.
+   */
+  inboundDMAuthor?: string
+  /** Input plus output tokens of the row's session, from the list; none before it ran (desktop#1159). */
+  tokens?: number
+  /** What the session cost, from the list; none when no call was priced, never $0 (see rowCost). */
+  costUSD?: number
+  costStatus?: 'actual' | 'estimated' | 'included'
+  /** Hermes projected this row from a compression chain (`continuation_kind: 'compression'`): its usage counters are the first segment's, not the chat's. */
+  compacted?: true
+  /** The model the session ran on, from the list. */
+  model?: string
 }
 
 export interface ChatSection {
@@ -194,6 +210,32 @@ export function toMillis(value: unknown): number | undefined {
   return n * 1000
 }
 
+const count = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0)
+
+/**
+ * The tokens a list row shows, as the Context panel counts them: Hermes' input_tokens is the uncached input only,
+ * so the cache reads and writes are added; reasoning tokens are inside the output already.
+ */
+export const rowTokens = (obj: Record<string, unknown>): number | undefined =>
+  count(obj.input_tokens) + count(obj.output_tokens) + count(obj.cache_read_tokens) + count(obj.cache_write_tokens) || undefined
+
+/**
+ * The cost a list row shows, by the rule the plugin's usage call applies to one session
+ * (session_usage.py `_row_cost`): the billed amount, else the estimate, `included` as 0, and
+ * nothing for a session that made no call or whose calls were never priced.
+ */
+export function rowCost(obj: Record<string, unknown>): Pick<ChatRow, 'costUSD' | 'costStatus'> {
+  if (!count(obj.api_call_count) && !count(obj.input_tokens) && !count(obj.output_tokens)) return {}
+  const status = typeof obj.cost_status === 'string' ? obj.cost_status.trim().toLowerCase() : ''
+  const amount = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined)
+  const actual = amount(obj.actual_cost_usd)
+  const estimated = amount(obj.estimated_cost_usd)
+  if (actual !== undefined && (status === 'actual' || status === '')) return { costUSD: actual, costStatus: 'actual' }
+  if (status === 'included') return { costUSD: 0, costStatus: 'included' }
+  if ((status === 'actual' || status === 'estimated') && estimated !== undefined) return { costUSD: estimated, costStatus: 'estimated' }
+  return {}
+}
+
 export function rowsFromResponse(body: unknown): ChatRow[] {
   const list = Array.isArray(body)
     ? body
@@ -211,6 +253,8 @@ export function rowsFromResponse(body: unknown): ChatRow[] {
     const source = typeof obj.source === 'string' ? obj.source : undefined
     if (source && CHAT_LIST_EXCLUDED_SOURCES.split(',').includes(source.toLowerCase())) continue
     if (isLegacyKanbanWorker(source, typeof obj.preview === 'string' ? obj.preview : undefined)) continue
+    // session_list.py project_compression_tips copies the newest segment's model and title onto the root row, but not its usage counters.
+    const compacted = obj.continuation_kind === 'compression'
     const title = typeof obj.title === 'string' ? cleanTitle(obj.title) : ''
     const preview = typeof obj.preview === 'string' ? previewText(silenceShown(obj.preview)) : ''
     // A chat the list says fits one stored page opens whole, with no page read first (chatLength.ts).
@@ -234,7 +278,10 @@ export function rowsFromResponse(body: unknown): ChatRow[] {
       sourceKind: classifySource(obj),
       messageCount: typeof obj.message_count === 'number' ? obj.message_count : undefined,
       autoArchived: obj.auto_archived === true || obj.auto_archived === 1 || undefined,
-      endReason: typeof obj.end_reason === 'string' && obj.end_reason ? obj.end_reason : undefined
+      endReason: typeof obj.end_reason === 'string' && obj.end_reason ? obj.end_reason : undefined,
+      inboundDMAuthor: inboundDMAuthorName(obj),
+      ...(compacted ? { compacted: true as const } : { tokens: rowTokens(obj), ...rowCost(obj) }),
+      model: [obj.model, obj.model_id].find((m): m is string => typeof m === 'string' && !!m.trim())?.trim()
     })
   }
   return rows

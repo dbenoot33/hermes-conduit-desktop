@@ -64,6 +64,112 @@ export interface CronRun {
   active: boolean
   /** A run with no conversation, only its output: a script's fire, or a kind this app doesn't know (issue 3455). */
   outputOnly: boolean
+  /** The scheduler's execution this run is (`cron_execution_id`): how its push outcome names it. */
+  executionId?: string
+  /** What the run's notification came to, from the notifier plugin's record (notifier issue 1490). */
+  pushOutcome?: PushOutcome
+}
+
+export type PushOutcomeKind = 'delivered' | 'muted' | 'failed' | 'uncertain' | 'pending'
+
+/** One run's push outcome: what it came to and the plugin's reason word (`job_muted`, `relay_refused:429`). */
+export interface PushOutcome {
+  kind: PushOutcomeKind
+  reason?: string
+}
+
+interface PushOutcomeRow {
+  executionId?: string
+  sessionId?: string
+  outcome: PushOutcome
+}
+
+const OUTCOME_KINDS: readonly PushOutcomeKind[] = ['delivered', 'muted', 'failed', 'uncertain', 'pending']
+
+/** The notifier's `GET /cron/push-outcomes` for one job (capability `cron-push-outcomes`). */
+export const pushOutcomesPath = (jobId: string): string =>
+  `/api/plugins/conduit_push/cron/push-outcomes?job_id=${encodeURIComponent(jobId)}&limit=100`
+
+/** The route's rows; one naming no run, or an outcome this app doesn't know, is left out. */
+export function parsePushOutcomes(raw: unknown): PushOutcomeRow[] {
+  const object = (raw ?? {}) as Record<string, unknown>
+  if (object.ok !== true || !Array.isArray(object.runs)) return []
+  const rows: PushOutcomeRow[] = []
+  for (const value of object.runs) {
+    if (!value || typeof value !== 'object') continue
+    const row = value as Record<string, unknown>
+    const kind = OUTCOME_KINDS.find(k => k === row.outcome)
+    const executionId = text(row.execution_id)
+    const sessionId = text(row.session_id)
+    if (!kind || (!executionId && !sessionId)) continue
+    const reason = typeof row.reason === 'string' && row.reason ? row.reason : undefined
+    rows.push({ executionId, sessionId, outcome: reason ? { kind, reason } : { kind } })
+  }
+  return rows
+}
+
+/** Each run with its outcome, by execution id, else by its session; the newest row (listed first) for a run is kept. */
+export function withPushOutcomes(runs: CronRun[], rows: PushOutcomeRow[]): CronRun[] {
+  if (!rows.length) return runs
+  const byExecution = new Map<string, PushOutcome>()
+  const bySession = new Map<string, PushOutcome>()
+  for (const row of rows) {
+    if (row.executionId && !byExecution.has(row.executionId)) byExecution.set(row.executionId, row.outcome)
+    if (row.sessionId && !bySession.has(row.sessionId)) bySession.set(row.sessionId, row.outcome)
+  }
+  return runs.map(run => {
+    const outcome = (run.executionId && byExecution.get(run.executionId)) || (run.id && bySession.get(run.id)) || undefined
+    return outcome ? { ...run, pushOutcome: outcome } : run
+  })
+}
+
+/** The reason in words, for the reasons a person can act on or would want to know, as the phone says them. */
+export function pushReasonText(reason: string | undefined): string | null {
+  switch (reason?.split(':')[0]) {
+    case 'job_muted':
+    case 'warnings_off':
+      return t('Notifications off')
+    case 'nothing_to_report':
+      return t('Nothing to report')
+    case 'chat_muted':
+      return t('Chat muted')
+    case 'on_screen':
+      return t('Chat on screen')
+    case 'device_preferences':
+      return t('Device settings')
+    case 'unreachable':
+    case 'certificate':
+      return t('Relay unreachable')
+    case 'relay_refused':
+    case 'relay_forgot_host':
+    case 'blocked_before_relay':
+    case 'clock_ahead':
+    case 'paused_after_refusal':
+      return t('Relay refused')
+    case 'unpaired':
+    case 'paired_again':
+      return t('No paired device')
+    case 'bot_chat':
+    case 'bot_chat_turn':
+      return t('Sent from the Agent Chat')
+    case 'call':
+      return t('A call rang instead')
+    default:
+      return null
+  }
+}
+
+/** A run row's line for its notification: the outcome, then why when there's a word for it. */
+export function pushOutcomeText(outcome: PushOutcome): string {
+  const kind = {
+    delivered: t('Notified'),
+    muted: t('Not notified'),
+    failed: t('Notification failed'),
+    uncertain: t('May not have notified'),
+    pending: t('Notifying…')
+  }[outcome.kind]
+  const why = pushReasonText(outcome.reason)
+  return why ? `${kind} · ${why}` : kind
 }
 
 const text = (value: unknown): string | undefined => {
@@ -177,7 +283,8 @@ export function parseRuns(raw: unknown): CronRun[] {
       profile: text(row.profile),
       startedAt: Number.isFinite(seconds) && seconds > 0 ? (seconds > 10_000_000_000 ? seconds : seconds * 1000) : undefined,
       active: row.is_active === true,
-      outputOnly
+      outputOnly,
+      executionId: text(row.cron_execution_id) ?? text(outer.cron_execution_id)
     })
   })
   return runs

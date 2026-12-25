@@ -55,9 +55,9 @@ export function makePairKeys(): PairKeys {
 export const inboxId = (signPublic: Uint8Array) => b64u(sha256(signPublic))
 
 /** The mailbox's owner signature (mailbox/README.md, Protocol v1). */
-export function ownerAuthorization(key: KeyObject, method: string, host: string, pathAndQuery: string, body: Uint8Array, now = Date.now()): string {
+export function ownerAuthorization(key: KeyObject, method: string, host: string, pathAndQuery: string, body: Uint8Array, now = Date.now(),
+  nonce = b64u(randomBytes(18))): string {
   const ts = Math.floor(now / 1000)
-  const nonce = b64u(randomBytes(18))
   const message = ['mailbox-v1', method.toUpperCase(), host, pathAndQuery, String(ts), nonce, b64u(sha256(body))].join('\n')
   const sig = b64u(sign(null, Buffer.from(message), key))
   return `Mailbox-Ed25519 ts=${ts},nonce=${nonce},sig=${sig}`

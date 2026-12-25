@@ -15,6 +15,8 @@ describe('orbs: what a bot is doing (docs/design/animation-libraries.md, Eric 20
     expect(orbForTool('patch')).toBe('solving')
     expect(orbForTool('delegate_task')).toBe('connecting')
     expect(orbForTool('todo')).toBe('working')
+    expect(orbForTool('todo_list')).toBe('working')
+    expect(orbForTool('skills_list')).toBe('searching')
     expect(orbForTool(undefined)).toBe('working')
     expect(orbForStep({ phase: 'thinking' })).toBe('composing')
     expect(orbForStep({ phase: 'tool', tool: 'web' })).toBe('searching')

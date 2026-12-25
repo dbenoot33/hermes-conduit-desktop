@@ -5,7 +5,8 @@
  * these are a room's asks (Ask me first: Share, Say instead or Don't share),
  * a linked person's Hermes' asks (Share only when there's an answer), a
  * room's ask to start work for it (Run work: Start, Change it or Don't
- * start), and a computer's ask (Control from Hermes: Allow or Don't Allow),
+ * start), and a computer's ask (Control from Hermes: Allow or Don't Allow;
+ * Run on this computer: Allow Once, Allow in This Chat or Don't Allow),
  * shown here only for another computer: this one asks in its own dialog.
  *
  * The desktop reports the ask features and the card features it has in a
@@ -29,6 +30,8 @@ export const PRESENT_FEATURES = [
   'link-asks',
   'room-work',
   'pc-asks',
+  // Run on this computer's ask from another computer, with Allow Once (notifier#1748).
+  'run-asks',
   'chat-cards',
   'info-cards',
   'media-cards',
@@ -36,9 +39,26 @@ export const PRESENT_FEATURES = [
   'board-cards',
   'diff-cards',
   'composed-cards',
+  // A composed card's state, code, binds, run buttons, new inputs and nested sections (state/cardRuntime.ts).
+  'card-code',
+  // A card written in the reply as a `ui` block, drawn as it streams (state/replyCards.ts).
+  'ui-cards',
+  // A card's picture the host is still finding (`<Image query>`) is waited for (state/gatewayPictures.ts).
+  'card-pictures',
+  // A value a tool's answer gives a card (`<Data tool>`) is never set back to one saved before (state/cardRuntime.ts).
+  'card-data',
+  // A Live Page of kind card is drawn as the card it is, its live values asked again (components/LivePages.tsx).
+  'card-pages',
+  // Charts and tables inside a composed card, and every chart kind (components/CardChart.tsx).
+  'card-charts',
   'placed-boards',
   // The plugin's `::conduit-pulse{…}` line is drawn as "Added to Pulse" (pulseAdded.ts, plugin 0.245.0).
-  'pulse-added'
+  'pulse-added',
+  // Pulse cards drawn from their picks (pulseLook.ts): every shape the phone draws, the number, waiting
+  // and found ones and a calendar entry's prep among them, so a desktop with no phone gets them too.
+  'pulse-looks',
+  'pulse-more-shapes',
+  'pulse-prep'
 ]
 /** The longest Say instead the host keeps. */
 export const MAX_EDIT_TEXT = 2000
@@ -64,6 +84,8 @@ export interface PresentedComputer {
   computer: string
   name: string
   bot: string
+  /** Run on this computer's ask (Allow Once, Allow in This Chat), not Control from Hermes'. */
+  run: boolean
 }
 
 export interface PresentedConfirm {
@@ -83,7 +105,8 @@ export interface PresentedConfirm {
   pc: PresentedComputer | null
 }
 
-export type ConfirmOutcome = 'confirmed' | 'declined' | 'edit'
+/** `once`: Run on this computer's Allow Once, sent as a confirm for that one action. */
+export type ConfirmOutcome = 'confirmed' | 'declined' | 'edit' | 'once'
 
 type Row = Record<string, unknown>
 const obj = (value: unknown): Row | null => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Row) : null)
@@ -108,7 +131,7 @@ export function parsePrompt(value: unknown): PresentedConfirm | null {
     expiresAt: typeof row.expires_at === 'number' ? row.expires_at : null,
     room: room ? { id: trimmed(room.id), name: trimmed(room.name).slice(0, 80), work: room.work === true } : null,
     link: link ? { id: trimmed(link.id), name: trimmed(link.name).slice(0, 80), share: link.share === true } : null,
-    pc: pc ? { computer: trimmed(pc.computer), name: trimmed(pc.name).slice(0, 80), bot: trimmed(pc.bot).slice(0, 80) } : null
+    pc: pc ? { computer: trimmed(pc.computer), name: trimmed(pc.name).slice(0, 80), bot: trimmed(pc.bot).slice(0, 80), run: pc.kind === 'run' } : null
   }
 }
 
@@ -122,7 +145,7 @@ export const canConfirm = (prompt: PresentedConfirm) => prompt.link?.share ?? tr
 
 /** Who asks: a room's agent, a linked person's Hermes, or Hermes. */
 export function askerLine(prompt: PresentedConfirm): string {
-  if (prompt.pc) return t('Control from Hermes')
+  if (prompt.pc) return prompt.pc.run ? t('Run on this computer') : t('Control from Hermes')
   if (prompt.room?.name) return t('Asked in {name}', { name: prompt.room.name })
   if (prompt.link) return prompt.link.name ? t("{name}'s Hermes asks", { name: prompt.link.name }) : t("A linked person's Hermes asks")
   return t('Hermes asks')
@@ -141,9 +164,11 @@ export const insteadPlaceholder = (prompt: PresentedConfirm) => (prompt.room?.wo
 
 export interface ConfirmResult {
   id: string
-  outcome: ConfirmOutcome
+  outcome: Exclude<ConfirmOutcome, 'once'>
   via: 'tap'
   edit_text?: string
+  /** Run on this computer's Allow Once. */
+  scope?: 'once'
 }
 
 /** Answers waiting to reach the host, by scope (host and profile), kept across launches. */
@@ -179,6 +204,7 @@ export function localResults(storage: Pick<Storage, 'getItem' | 'setItem'> = loc
 export function answerResult(prompt: PresentedConfirm, outcome: ConfirmOutcome, editText?: string): ConfirmResult | null {
   // Nothing to confirm (a Link's question): never sent as a Share.
   if (outcome === 'confirmed' && !canConfirm(prompt)) return null
+  if (outcome === 'once') return prompt.pc?.run ? { id: prompt.id, outcome: 'confirmed', via: 'tap', scope: 'once' } : null
   const result: ConfirmResult = { id: prompt.id, outcome, via: 'tap' }
   const text = editText?.trim()
   if (outcome === 'edit' && text) result.edit_text = text.slice(0, MAX_EDIT_TEXT)

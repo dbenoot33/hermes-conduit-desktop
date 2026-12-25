@@ -3,13 +3,14 @@
  * user, in a chat they aren't looking at (or with the window away). A click
  * brings the window back on that chat.
  */
-import type { PendingRequest } from '../../../shared/ipc'
+import type { OpenChatRequest, PendingRequest } from '../../../shared/ipc'
 import { inputPromptView } from './inputPrompts'
 import { approvalView, clarifyQuestions } from './needsYou'
 import { silenceShown } from './silence'
 import { cleanTitle, plainLine } from './text'
 import { t } from '../../../shared/i18n'
 import { loadNotificationSound, playNotificationSound, withNotificationSound } from './notificationSound'
+import { SystemNotification } from './systemNotification'
 
 export { plainLine }
 
@@ -17,8 +18,10 @@ export interface ChatRef {
   storedId: string | null
   profile?: string
   title?: string
-  /** The chat's bot as the window names it: a reply in an untitled chat is titled by it. */
+  /** The chat's bot as the window names it: a reply in an untitled chat is titled by it, any other names it last. */
   bot?: string
+  /** The bot's own Bot Chat, which opens as Bots opens it. */
+  botChat?: boolean
 }
 
 /**
@@ -70,12 +73,14 @@ export interface NotificationSpec {
 /**
  * Shows a notification and asks for attention with it: while no Conduit window is in front, the Mac's Dock icon
  * bounces and the taskbar button flashes until one comes forward (main/attention.ts; no setting, Eric 2026-12-11).
- * Every notification goes through here but Try a test call's, which answers a ring the user just took.
+ * Every notification goes through here but Try a test call's (confirmTestRing in App): the ring the user just answered
+ * asks for no attention, and the test ring a call held back skips only that attention request while following
+ * Settings › Notifications (desktop issue 2057). `chat` is what a click opens should this page be gone by then.
  */
-export function showNotification(title: string, options: NotificationOptions): Notification {
+export function showNotification(title: string, options: NotificationOptions, chat?: OpenChatRequest | null): SystemNotification {
   // The sound picked in Settings › Notifications, which Conduit plays itself (notificationSound.ts).
   const sounded = withNotificationSound(options, loadNotificationSound())
-  const n = new Notification(title, sounded.options)
+  const n = new SystemNotification(title, sounded.options, chat)
   // A notification the system won't show asks for nothing: it bounces only for one the user can see.
   if (Notification.permission === 'granted') {
     window.conduit.notified()
@@ -85,7 +90,8 @@ export function showNotification(title: string, options: NotificationOptions): N
 }
 
 /** A spec's notification, with sound. */
-export const showSpec = (spec: NotificationSpec): Notification => showNotification(spec.title, { body: spec.body, tag: spec.tag, silent: false })
+export const showSpec = (spec: NotificationSpec, chat?: OpenChatRequest | null): SystemNotification =>
+  showNotification(spec.title, { body: spec.body, tag: spec.tag, silent: false }, chat)
 
 const SETTING_KEY = 'conduit.notifications'
 
@@ -105,13 +111,31 @@ export function setNotificationsEnabled(on: boolean): void {
   }
 }
 
+/** Hermes' title for every bot's Bot Chat, in every language. */
+export const BOT_CHAT_TITLE = 'Bot Chat'
+
 /**
- * A chat's title for its notifications: the list's "Untitled chat" label and a
- * window's "Chat" are no title, so the bot's name stands in. Only notifications
- * read it this way; reopening a chat keeps the label it had.
+ * A chat's title for its notifications: the list's "Untitled chat" label, a
+ * window's "Chat" and Hermes' "Bot Chat" (the same for every bot) are no title,
+ * so the bot's name stands in. Only notifications read it this way; reopening a
+ * chat keeps the label it had.
  */
 export function untitledAsNone(title: string | undefined): string | undefined {
-  return title && title !== t('Untitled chat') && title !== t('Chat') ? title : undefined
+  return title && title !== t('Untitled chat') && title !== t('Chat') && title.trim() !== BOT_CHAT_TITLE ? title : undefined
+}
+
+/** The most of a title kept before the bot's name, so the name isn't what the system cuts. */
+const MAX_BEFORE_BOT = 60
+
+/**
+ * A notification's title with the bot it came from at the end, as the phone names it under a push's title
+ * (NotificationCopy.profileLine): not twice, and not a main bot nobody named, which is only "Hermes".
+ */
+export function namedByBot(title: string, bot: string | undefined): string {
+  const name = bot?.trim()
+  const lower = title.toLowerCase()
+  if (!name || name === 'Hermes' || lower === name.toLowerCase() || lower.endsWith(` · ${name.toLowerCase()}`)) return title
+  return `${title.length > MAX_BEFORE_BOT ? `${title.slice(0, MAX_BEFORE_BOT - 1).trimEnd()}…` : title} · ${name}`
 }
 
 /**
@@ -120,13 +144,13 @@ export function untitledAsNone(title: string | undefined): string | undefined {
  * NO_REPLY, ...), as the plugin's push sends none (events.is_silent_response).
  * A Bot Chat's turn ends with no text when Hermes streamed its reply, so the
  * reply streamed last (`streamed`, from TurnReplies) stands in. It's titled by
- * the chat, else by the bot that answered, as the phone's reply push is, never
- * a line that says only that a reply came.
+ * the chat and the bot that answered, or by the bot alone in its Bot Chat and an untitled
+ * chat, as the phone's reply push is, never a line that says only that a reply came.
  */
 export function turnNotification(sessionId: string, payload: unknown, chat: ChatRef | undefined, streamed = ''): NotificationSpec | null {
   const p = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
   if (p.status === 'interrupted') return null
-  const title = untitledAsNone(chat?.title) || chat?.bot || 'Hermes'
+  const title = namedByBot(untitledAsNone(chat?.title) || chat?.bot || 'Hermes', chat?.bot)
   const tag = `turn-${sessionId}`
   if (p.status === 'error') {
     const reason = typeof p.error === 'string' ? p.error : t('The turn failed.')
@@ -142,18 +166,18 @@ export function turnNotification(sessionId: string, payload: unknown, chat: Chat
 /**
  * A finished turn's notification titled with where its chat lives (`place`, read with the plugin's quiet
  * decision: its scheduled job, the work a Bot Chat's answer is about, or its project), as the phone's push says
- * it: "Conduit · Fix the login bug"; the place alone for a chat with no title yet (a scheduled job's run), the
- * place and the bot for a Bot Chat ("W3 · Fix the export · Cortana"), and the chat's title alone when it
- * already starts with the place.
+ * it: "Conduit · Fix the login bug"; the place alone for a chat with no title yet (a scheduled job's run) or a
+ * Bot Chat ("W3 · Fix the export"), and the chat's title alone when it already starts with the place. The bot
+ * comes last ("W3 · Fix the export · Cortana").
  */
 export function placedNotification(spec: NotificationSpec, place: string, chat: ChatRef | undefined): NotificationSpec {
   const where = place.trim()
   if (!where) return spec
   const title = untitledAsNone(chat?.title)
   const bot = chat?.bot || 'Hermes'
-  if (!title) return { ...spec, title: where }
+  if (!title) return { ...spec, title: namedByBot(where, chat?.bot) }
   if (title.toLowerCase() === bot.toLowerCase()) return { ...spec, title: `${where} · ${bot}` }
-  return title.toLowerCase().startsWith(where.toLowerCase()) ? spec : { ...spec, title: `${where} · ${title}` }
+  return title.toLowerCase().startsWith(where.toLowerCase()) ? spec : { ...spec, title: namedByBot(`${where} · ${title}`, chat?.bot) }
 }
 
 /** What a finished turn's notification reads besides its event: the reply it streamed last, and when it started. */
@@ -204,21 +228,22 @@ export class TurnReplies {
 export function requestNotification(request: PendingRequest, chat: ChatRef | undefined): NotificationSpec {
   const named = untitledAsNone(chat?.title)
   const where = named ? ` · ${named}` : ''
+  const titled = (heading: string) => namedByBot(`${heading}${where}`, chat?.bot)
   if (request.method === 'approval') {
     const view = approvalView(request.params)
     return {
-      title: `${t('Needs your OK')}${where}`,
+      title: titled(t('Needs your OK')),
       body: plainLine(view.command ? `${view.description}: ${view.command}` : view.description),
       tag: `ask-${request.id}`
     }
   }
   // A password, login or code: its title only, never what's typed.
   const input = inputPromptView(request)
-  if (input) return { title: `${t('Input needed')}${where}`, body: plainLine(input.title), tag: `ask-${request.id}` }
+  if (input) return { title: titled(t('Input needed')), body: plainLine(input.title), tag: `ask-${request.id}` }
   const questions = clarifyQuestions(request.params)
   const first = questions[0]?.question ?? t('Hermes has a question.')
   return {
-    title: `${questions.length > 1 ? t('{count} questions', { count: questions.length }) : t('A question')}${where}`,
+    title: titled(questions.length > 1 ? t('{count} questions', { count: questions.length }) : t('A question')),
     body: plainLine(first),
     tag: `ask-${request.id}`
   }

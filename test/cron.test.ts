@@ -18,7 +18,11 @@ import {
   nextRunLine,
   parseDate,
   parseJobs,
+  parsePushOutcomes,
   parseRuns,
+  pushOutcomeText,
+  pushOutcomesPath,
+  withPushOutcomes,
   scheduleDraftFrom,
   scheduleString,
   supportsInboxDelivery,
@@ -100,6 +104,24 @@ describe('scheduled jobs', () => {
     expect(runs.map(run => run.outputOnly)).toEqual([false, true, true, false, true])
     expect(runs[1]).toMatchObject({ key: 'cron_output:4f00afd560b2:2026-11-28_10-10-45', preview: '**Status:** silent (empty output)' })
     expect(new Set(runs.map(run => run.key)).size).toBe(5)
+  })
+
+  it('lays each run’s push outcome over it, by execution id else session (notifier issue 1490)', () => {
+    const runs = parseRuns({ runs: [{ id: 'local-1', cron_execution_id: '7' }, { id: 'cron_j1_20261103_090000' }, { id: 'local-3', cron_execution_id: '9' }] })
+    const rows = parsePushOutcomes({
+      ok: true,
+      runs: [
+        { execution_id: '7', session_id: 'local-1', outcome: 'failed', reason: 'relay_refused:429' },
+        { execution_id: null, session_id: 'cron_j1_20261103_090000', outcome: 'muted', reason: 'job_muted' },
+        { execution_id: '9', outcome: 'something_new' }
+      ]
+    })
+    const merged = withPushOutcomes(runs, rows)
+    expect(merged.map(run => run.pushOutcome)).toEqual([{ kind: 'failed', reason: 'relay_refused:429' }, { kind: 'muted', reason: 'job_muted' }, undefined])
+    expect(pushOutcomeText(merged[0]!.pushOutcome!)).toBe('Notification failed · Relay refused')
+    expect(pushOutcomeText({ kind: 'uncertain', reason: 'host_stopped' })).toBe('May not have notified')
+    expect(withPushOutcomes(runs, parsePushOutcomes(null))).toBe(runs)
+    expect(pushOutcomesPath('a b')).toBe('/api/plugins/conduit_push/cron/push-outcomes?job_id=a%20b&limit=100')
   })
 
   it('names the profile in a path, the default one too', () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { Pairing, readPayload } from '../src/main/pairing'
+import { handlePairing, Pairing, readPayload } from '../src/main/pairing'
+import { IPC } from '../src/shared/ipc'
 import { fromB64u, parsePairLink, sealForComputer } from '../src/main/pairCrypto'
 
 /** A stand-in mailbox: records requests and hands out what the phone left. */
@@ -102,5 +103,46 @@ describe('Pairing', () => {
     // A proxy's headers come along; anything that isn't a string is dropped.
     expect(readPayload('{"v":1,"hosts":[{"url":"https://h","method":"token","token":"t","headers":{"CF-Access-Client-Id":"id","n":3}}]}')?.hosts[0]?.headers).toEqual({ 'CF-Access-Client-Id': 'id' })
     expect(readPayload('nope')).toBeNull()
+  })
+
+  it('answers only the main window: another window gets no code, confirms nothing and takes no code back', async () => {
+    const box = fakeMailbox()
+    const events: { phase: string }[] = []
+    const signedIn: string[] = []
+    const switched: string[] = []
+    const pairing = new Pairing({
+      fetch: box.fetch as never,
+      mailbox: 'https://mail.test',
+      onEvent: e => events.push(e),
+      signIn: async r => (signedIn.push(r.url), { ok: true }),
+      switchHost: url => (switched.push(url), true)
+    })
+    const handlers = new Map<string, (event: never) => unknown>()
+    handlePairing({ handle: (channel, listener) => void handlers.set(channel, listener as never) }, pairing, event => (event as unknown as { window: string }).window === 'main')
+    const ask = (channel: string, window: string) => handlers.get(channel)!({ window } as never)
+
+    // No code of its own, and the mailbox hears nothing.
+    expect(await ask(IPC.pairStart, 'chat')).toEqual({ ok: false, error: 'Only CollaborativeIA’s main window can do that.' })
+    expect(box.calls).toEqual([])
+
+    const started = (await ask(IPC.pairStart, 'main')) as Awaited<ReturnType<Pairing['start']>>
+    if (!started.ok) throw new Error(started.error)
+    const calls = () => box.calls.filter(c => !c.startsWith('GET')).length
+    const before = calls()
+    // The main window's code stays good: nobody else renews it or takes it back.
+    await ask(IPC.pairStart, 'chat')
+    await ask(IPC.pairCancel, 'chat')
+    expect(calls()).toBe(before)
+
+    const link = parsePairLink(started.link)!
+    box.leave(sealForComputer(Buffer.from(JSON.stringify({ v: 1, hosts: [{ url: 'https://hermes.test', method: 'open' }] })), fromB64u(link.key), link.inbox))
+    for (let i = 0; i < 100 && !events.some(e => e.phase === 'received'); i++) await new Promise(r => setTimeout(r, 10))
+    await ask(IPC.pairConfirm, 'chat')
+    expect(signedIn).toEqual([])
+    expect(switched).toEqual([])
+    // The words still wait for the main window's own answer.
+    await ask(IPC.pairConfirm, 'main')
+    expect(signedIn).toEqual(['https://hermes.test'])
+    expect(switched).toEqual(['https://hermes.test'])
   })
 })

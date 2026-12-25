@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { gptLiveMemory } from '../state/gptLiveMemory'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { useKeptStatus } from '../state/useKeptStatus'
 import { modesWithCurrent, useVoiceModeChoices, voiceModeCheckMessage } from '../state/voiceModeAvailability'
 import { locale, t } from '@shared/i18n'
@@ -9,6 +10,7 @@ import {
   STATUS_PATH,
   apiLimitMinutes,
   gptLiveVoice,
+  isCustomVoice,
   limitTitle,
   setApiLimitMinutes,
   setGptLiveVoice,
@@ -16,12 +18,10 @@ import {
   availability,
   gptLiveBilling,
   setGptLiveBilling,
-  setSendsMemory,
   setSendsPersona,
   setVoiceMode,
   VOICE_MODE_EVENT,
   VOICE_MODES,
-  sendsMemory,
   sendsPersona,
   voiceMode,
   voiceModeTitle,
@@ -48,6 +48,7 @@ import { ProviderConsentRow } from './ProviderConsent'
 import { LocalLiveSettings } from './LocalLiveSettings'
 import {
   DEFAULT_VOICE as QWEN_DEFAULT_VOICE,
+  TOKEN_PLAN_VOICE as QWEN_TOKEN_PLAN_VOICE,
   STATUS_PATH as QWEN_STATUS_PATH,
   availability as qwenAvailability,
   qwenSendsMemory,
@@ -81,7 +82,7 @@ import { ask } from '../state/dialogs'
 import { Select } from './Select'
 import { LiveCallStyleSettings } from './LiveCallStyleSettings'
 import { Icon } from './icons'
-import { continuousConversation, pushToTalk, setContinuousConversation, setPushToTalk } from '../state/classicVoice'
+import { continuousConversation, pushToTalk, setContinuousConversation, setPushToTalk, setTurnPause, turnPause, type TurnPause } from '../state/classicVoice'
 
 /** A row that opens a page under Voice (Listens with, Speaks with), naming what it's set to. */
 export function VoiceLink({ label, detail, setting, onOpen }: { label: string; detail: string; setting: string; onOpen: () => void }) {
@@ -95,6 +96,10 @@ export function VoiceLink({ label, detail, setting, onOpen }: { label: string; d
     </button>
   )
 }
+
+/** The voice picker's last choice, which opens a field for the voice's ID. */
+const CUSTOM_VOICE = 'custom'
+const customVoiceTyped = (voice: string): string | null => (isCustomVoice(voice) ? voice : null)
 
 /**
  * Settings > Voice's mode and its own settings, after the phone's (layout A,
@@ -126,11 +131,15 @@ export function VoiceModeSettings({
   const check = voiceModeCheckMessage(choices)
   const status = useKeptStatus<Availability>(mode === 'gpt', withProfile(STATUS_PATH, profile), body => availability(body, billing), { timeout: 12_000, variant: billing })
   const [voice, setVoice] = useState(() => gptLiveVoice(gptLiveBilling()))
+  /** The custom voice's ID as typed; null while a listed voice is picked. */
+  const [typedVoice, setTypedVoice] = useState(() => customVoiceTyped(gptLiveVoice(gptLiveBilling())))
   const [limit, setLimit] = useState(apiLimitMinutes)
-  const [memory, setMemory] = useState(sendsMemory)
+  const sharing = useMemo(() => gptLiveMemory(host ?? '', profile), [host, profile])
+  const memory = useSyncExternalStore(sharing.subscribe, sharing.read)
   const [persona, setPersona] = useState(sendsPersona)
   const [saveCalls, setSaveCalls] = useState(savesCalls)
   const [holdToTalk, setHoldToTalk] = useState(pushToTalk)
+  const [pause, setPause] = useState(turnPause)
   const [continuous, setContinuous] = useState(continuousConversation)
   const [geminiMemory, setGeminiMemory] = useState(geminiSendsMemory)
   const [geminiPersona, setGeminiPersona] = useState(geminiSendsPersona)
@@ -177,6 +186,7 @@ export function VoiceModeSettings({
       return
     setBilling(next)
     setVoice(gptLiveVoice(next))
+    setTypedVoice(customVoiceTyped(gptLiveVoice(next)))
     setGptLiveBilling(next)
   }
 
@@ -341,7 +351,7 @@ export function VoiceModeSettings({
             <input
               type="text"
               value={qwenPick}
-              placeholder={QWEN_DEFAULT_VOICE}
+              placeholder={qwenStatus && qwenStatus !== 'checking' && qwenStatus !== 'missing' && qwenStatus.ok && qwenStatus.tokenPlan ? QWEN_TOKEN_PLAN_VOICE : QWEN_DEFAULT_VOICE}
               spellCheck={false}
               aria-invalid={!!qwenPick.trim() && !validVoice(qwenPick.trim())}
               onChange={e => {
@@ -351,7 +361,10 @@ export function VoiceModeSettings({
               }}
             />
           </label>
-          <p className="meta settings-caption">{t('The voice Qwen speaks with. Applies to the next conversation.')}</p>
+          <p className="meta settings-caption">
+            {t('The voice Qwen speaks with. Applies to the next conversation.')}{' '}
+            {t("On a Bailian (百炼) Token Plan, Qwen speaks the plan's own voices (longanqian unless your Hermes server sets another) and sees no pictures. If the plan can't give a short-lived credential, this computer uses the plan key for the call.")}
+          </p>
           <div className="voice-mode-pick" data-setting="voice.webLookups">
             <span className="meta">{t('Web lookups')}</span>
             <Select segments aria-label={t('Web lookups')}
@@ -477,8 +490,11 @@ export function VoiceModeSettings({
           <label className="voice-mode-pick" data-setting="voice.liveVoice">
             <span className="meta">{t('Voice')}</span>
             <Select
-              value={voice}
+              value={typedVoice === null ? voice : CUSTOM_VOICE}
               onChange={picked => {
+                // Its voice changes once an ID is typed.
+                if (picked === CUSTOM_VOICE) return setTypedVoice(customVoiceTyped(voice) ?? '')
+                setTypedVoice(null)
                 setVoice(picked)
                 setGptLiveVoice(billing, picked)
               }}
@@ -495,11 +511,36 @@ export function VoiceModeSettings({
                       {`${voiceName(v.name)} · ${v.style()}`}
                     </option>
                   ))}
-              {voice && !(billing === 'api' ? API_VOICES.includes(voice) : PLAN_VOICES.some(v => v.name === voice)) ? (
+              {voice && !isCustomVoice(voice) && !(billing === 'api' ? API_VOICES.includes(voice) : PLAN_VOICES.some(v => v.name === voice)) ? (
                 <option value={voice}>{voice}</option>
               ) : null}
+              <option value={CUSTOM_VOICE}>{t('Custom voice…')}</option>
             </Select>
           </label>
+          {typedVoice !== null ? (
+            <>
+              <label className="voice-mode-pick">
+                <span className="meta">{t('Voice ID')}</span>
+                <input
+                  type="text"
+                  value={typedVoice}
+                  placeholder="voice_…"
+                  spellCheck={false}
+                  aria-invalid={!!typedVoice.trim() && !isCustomVoice(typedVoice.trim())}
+                  onChange={e => {
+                    setTypedVoice(e.target.value)
+                    const typed = e.target.value.trim()
+                    if (typed && !isCustomVoice(typed)) return
+                    setVoice(typed)
+                    setGptLiveVoice(billing, typed)
+                  }}
+                />
+              </label>
+              <p className="meta settings-caption">
+                {t('The ID of a voice you made in your OpenAI account, which starts with voice_. Your ChatGPT plan may not offer it: use the API key then. Needs the latest CollaborativeIA plugin on your Hermes server.')}
+              </p>
+            </>
+          ) : null}
           <p className="meta settings-caption">
             {billing === 'api'
               ? t(
@@ -543,21 +584,16 @@ export function VoiceModeSettings({
                       : t('GPT-Live is not available on this Hermes server.')
                     : null}
           </p>
-          <label className="toggle" data-setting="voice.liveMemory">
-            <input
-              type="checkbox" role="switch"
-              checked={memory}
-              onChange={e => {
-                setMemory(e.target.checked)
-                setSendsMemory(e.target.checked)
-              }}
-            />
-            {t('Use Hermes memory')}
+          <label className="voice-mode-pick" data-setting="voice.liveMemory">
+            <span className="meta">{t('Use Hermes memory')}</span>
+            <Select disabled={!host} value={memory} onChange={value => sharing.set(value === 'automatic' || value === 'startup' ? value : 'off')}>
+              <option value="off">{t('Off')}</option>
+              <option value="startup">{t('At start only')}</option>
+              <option value="automatic">{t('Automatic')}</option>
+            </Select>
           </label>
           <p className="meta settings-caption">
-            {t(
-              'GPT-Live gets what your Hermes agent remembers about you. That memory is sent to OpenAI with the conversation. Applies to the next conversation.'
-            )}
+            {t('GPT-Live shares this profile’s memory with OpenAI at call start. Automatic also searches Hermes memory using your speech and shares matches with OpenAI. Turning on searches takes effect on the next new call, not on reconnect. Turning them off stops them immediately.')}
           </p>
           <label className="toggle" data-setting="voice.livePersonality">
             <input
@@ -595,6 +631,27 @@ export function VoiceModeSettings({
           <p className="meta settings-caption">
             {t('Hold the microphone button while you speak and let go to send, so pauses never end your turn. Slide off before letting go to cancel. Pressing while Hermes speaks stops the reply. Applies to the next call, on this computer.')}
           </p>
+          <div className="voice-mode-pick" data-setting="voice.turnPause">
+            <span className="meta">{t('Pause before sending')}</span>
+            <Select segments aria-label={t('Pause before sending')}
+              value={pause}
+              disabled={holdToTalk}
+              onChange={picked => {
+                const next = picked as TurnPause
+                setPause(next)
+                setTurnPause(next)
+              }}
+            >
+              <option value="standard">{t('Standard')}</option>
+              <option value="longer">{t('Longer')}</option>
+              <option value="longest">{t('Longest')}</option>
+            </Select>
+          </div>
+          <p className="meta settings-caption">
+            {holdToTalk
+              ? t('Not used while push to talk is on: letting go of the button sends.')
+              : t('How long you can pause to think before CollaborativeIA sends what you said: about 1 second, 3.5 or 5. Applies to the next call, on this computer.')}
+          </p>
           <label className="toggle" data-setting="voice.continuous">
             <input
               type="checkbox" role="switch"
@@ -610,7 +667,7 @@ export function VoiceModeSettings({
           <p className="meta settings-caption">
             {holdToTalk
               ? t('Not used while push to talk is on: each turn starts when you hold the button.')
-              : t('Conduit listens again after each reply. When off, the call stays open and you press Listen to start your next turn. Applies to the next call, on this computer.')}
+              : t('CollaborativeIA listens again after each reply. When off, the call stays open and you press Listen to start your next turn. Applies to the next call, on this computer.')}
           </p>
         </>
       ) : null}

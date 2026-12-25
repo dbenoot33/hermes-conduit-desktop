@@ -7,8 +7,9 @@
  */
 import { t } from '../shared/i18n'
 import type { TroubleshootingTopic } from '../shared/ipc'
+import { CLIENT_CERTIFICATE_ALERT } from './clientCertificates'
 
-export type ConnectionFailureKind = 'timedOut' | 'hostNotFound' | 'unreachable' | 'localNetworkBlocked' | 'tlsUntrusted' | 'tlsBadDate' | 'tlsHostnameMismatch' | 'tlsFailure'
+export type ConnectionFailureKind = 'timedOut' | 'hostNotFound' | 'unreachable' | 'localNetworkBlocked' | 'tlsUntrusted' | 'tlsBadDate' | 'tlsHostnameMismatch' | 'tlsClientCertificate' | 'tlsFailure'
 
 const UNTRUSTED = new Set([
   'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
@@ -42,6 +43,18 @@ function codes(error: unknown): { codes: string[]; names: string[]; unreachable:
   return { codes: found, names, unreachable }
 }
 
+/** Node fetch wraps socket failures in cause, including a body cut short after headers.
+ * Fail closed on mixed failures (e.g. one refused address and one timeout). */
+const DROPPED = new Set([
+  'ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH',
+  'ECONNRESET', 'EHOSTDOWN', 'ENETDOWN', 'EPIPE', 'UND_ERR_SOCKET'
+])
+
+export function droppedTransport(error: unknown): boolean {
+  const { codes: found, names } = codes(error)
+  return !names.includes('AbortError') && !names.includes('TimeoutError') && found.length > 0 && found.every(code => DROPPED.has(code))
+}
+
 /**
  * An address macOS's Local Network privacy covers: a private or link-local
  * one. Tailscale's 100.64/10 and fd7a:115c:a1e0::/48 go through its own
@@ -71,6 +84,8 @@ export function connectionFailureKind(error: unknown, platform: string = process
   if (has('CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID')) return 'tlsBadDate'
   if (has('ERR_TLS_CERT_ALTNAME_INVALID')) return 'tlsHostnameMismatch'
   if (found.some(code => UNTRUSTED.has(code))) return 'tlsUntrusted'
+  // The server's alert that it wants a client certificate, or turned down the one presented (mTLS).
+  if (found.some(code => CLIENT_CERTIFICATE_ALERT.test(code))) return 'tlsClientCertificate'
   if (found.some(code => code.startsWith('ERR_SSL_') || code.startsWith('ERR_TLS_')) || has('EPROTO')) return 'tlsFailure'
   if (names.includes('TimeoutError') || has('ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT')) return 'timedOut'
   if (has('ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME')) return 'hostNotFound'
@@ -84,23 +99,27 @@ export function connectionFailureMessage(kind: ConnectionFailureKind): string {
     case 'timedOut':
       return t('The dashboard did not respond in time. Check the address, the network connection, and whether the Hermes dashboard is running.')
     case 'hostNotFound':
-      return t('Conduit could not find that host. Check the dashboard address and try again.')
+      return t('CollaborativeIA could not find that host. Check the dashboard address and try again.')
     case 'unreachable':
-      return t('Conduit could not connect to the dashboard at this address. Make sure the dashboard is running and that this device can reach it.')
+      return t('CollaborativeIA could not connect to the dashboard at this address. Make sure the dashboard is running and that this device can reach it.')
     case 'localNetworkBlocked':
-      return t('Conduit couldn’t reach the dashboard at this local address. If the Hermes machine is on and the dashboard is running, macOS may be blocking Conduit: turn it on in System Settings > Privacy & Security > Local Network (add Conduit there if it isn’t listed), then try again.')
+      return t('CollaborativeIA couldn’t reach the dashboard at this local address. If the Hermes machine is on and the dashboard is running, macOS may be blocking CollaborativeIA: turn it on in System Settings > Privacy & Security > Local Network (add CollaborativeIA there if it isn’t listed), then try again.')
     case 'tlsUntrusted':
       return t(
-        'Conduit reached the server, but this computer doesn’t trust its TLS certificate. If you use your own certificate authority, install its root certificate in this computer’s trusted certificates, then try again.'
+        'CollaborativeIA reached the server, but this computer doesn’t trust its TLS certificate. If you use your own certificate authority, install its root certificate in this computer’s trusted certificates, then try again.'
       )
     case 'tlsBadDate':
       return t('The dashboard certificate is expired or not yet valid. Check the certificate dates and this device’s date and time.')
     case 'tlsHostnameMismatch':
       return t(
-        'Conduit reached the server, but its TLS certificate isn’t issued for this address. Connect with a name or IP address the certificate lists, or add this address to the certificate.'
+        'CollaborativeIA reached the server, but its TLS certificate isn’t issued for this address. Connect with a name or IP address the certificate lists, or add this address to the certificate.'
+      )
+    case 'tlsClientCertificate':
+      return t(
+        'The server asks for a client certificate, or didn’t accept the one CollaborativeIA presented. Choose the certificate it accepts under Proxy sign-in, then try again.'
       )
     case 'tlsFailure':
-      return t('Conduit could not establish a secure connection to the dashboard. The server’s TLS certificate may be misconfigured.')
+      return t('CollaborativeIA could not establish a secure connection to the dashboard. The server’s TLS certificate may be misconfigured.')
   }
 }
 
@@ -128,6 +147,6 @@ export function describeConnectionFailure(error: unknown): string | null {
  */
 export function accessDeniedMessage(): string {
   return t(
-    'Conduit reached the server, but it refused this device. If a proxy, firewall or access list only lets in some networks, connect from one it allows, such as your VPN, Tailscale or home Wi-Fi.'
+    'CollaborativeIA reached the server, but it refused this device. If a proxy, firewall or access list only lets in some networks, connect from one it allows, such as your VPN, Tailscale or home Wi-Fi.'
   )
 }

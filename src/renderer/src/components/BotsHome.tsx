@@ -13,7 +13,7 @@ import {
   type Room,
 } from "../state/groups";
 import { starterFace } from "../state/starterFaces";
-import { useAvatar, useFace } from "../state/useBots";
+import { useAvatar, useFace, useFacePlays } from "../state/useBots";
 import { canDelete } from "../state/botActions";
 import { matchesBot, sectionOpen } from "../state/botSearch";
 import { HideListButton } from "./HideListButton";
@@ -21,6 +21,7 @@ import { Icon } from "./icons";
 import { Orb } from "./Orb";
 import { orbForDoing } from "../state/liveDoing";
 import { FacePet } from "./FacePet";
+import { MovingFace } from "./MovingFace";
 import { PetSprite } from "./PetSprite";
 import { usePet, usePetPicture } from "../state/pets";
 import { inviteRowLine, type RoomInvite } from "../state/roomInvites";
@@ -38,7 +39,9 @@ import { botSideScroll } from "../state/keptScroll";
 import { useListMotion } from "../state/listMotion";
 import { MeasuringStrategy, closestCenter, pointerWithin, useDroppable, type CollisionDetection, type DragEndEvent, type DragOverEvent, type Modifier, type UniqueIdentifier } from "@dnd-kit/core";
 import { SortableContext, rectSortingStrategy, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { DragArea, SortableButton, onlyVertical } from "./Sortable";
+import { DragArea, SortableBlock, SortableButton, nearestPlace, onlyVertical } from "./Sortable";
+import { BotSideWork } from "./BotSideWork";
+import { SIDE_MOST, isItsWork, namedWork, sideWork, type SideWork, type WorkChat } from "../state/workSide";
 import { AvatarShapeTip, BotsGesturesTip } from "./Tips";
 import { retireTip } from "../state/tips";
 import { categoryNamesOf, categorySections, movingCategory, renamingCategory, refileTiles, sameCategory, cleanName, useFoldedCategories, type CategorySection } from "../state/botCategories";
@@ -67,12 +70,14 @@ export function useReplyFace(bot: Bot | undefined): ((moving: boolean) => ReactN
  * and never with Reduce Motion; everywhere else it keeps its first frame.
  */
 export function BotAvatar({ bot, size, moving = false, host }: { bot: Bot; size: number; moving?: boolean; host?: string }) {
-  const url = useFace(useAvatar(bot.name, bot.hasAvatar, host), moving);
+  const picture = useAvatar(bot.name, bot.hasAvatar, host);
+  const url = useFace(picture, moving);
+  const plays = useFacePlays(picture, moving);
   // Its ring is its chat's glow color, as on the phone.
   const color = useContext(GlowContext)(bot.name);
-  // Pets as pictures (Appearance › Pets): the bot's pet in its face, idling where the face moves. The dashboard on
-  // screen's bots only: another dashboard's pets aren't read.
-  const pet = usePet(bot.name, undefined, usePetPicture(host));
+  // Pets as pictures (Appearance › Pets): the bot's pet in its face, idling where the face moves, another combined
+  // dashboard's bot's read from its own dashboard (`host`).
+  const pet = usePet(bot.name, host, usePetPicture());
   if (pet) {
     return (
       <span
@@ -100,7 +105,9 @@ export function BotAvatar({ bot, size, moving = false, host }: { bot: Bot; size:
       }}
       aria-hidden="true"
     >
-      {url ? (
+      {url && plays ? (
+        <MovingFace url={url} size={size} />
+      ) : url ? (
         <img src={url} alt="" draggable={false} />
       ) : (
         <StarterFaceArt
@@ -191,17 +198,27 @@ interface Props {
   rooms: Room[] | null;
   canStartRooms: boolean;
   onOpen: (bot: Bot) => void;
+  /**
+   * Open in New Window, in a bot's menu: its Bot Chat in a window of its own, or its window to the front when it has
+   * one (`shown`). `host`: another combined dashboard's bot. A bot with no Bot Chat yet has no such line.
+   */
+  openInWindow?: { shown: (bot: Bot) => boolean; open: (bot: Bot, host?: string) => void };
   onOpenRoom: (room: Room) => void;
   onCreateRoom: (roomId: string, name: string, bots: Bot[]) => Promise<Room>;
-  /** Edit Bot, from a bot's right-click menu. */
-  onEdit?: (bot: Bot) => void;
+  /** Edit Bot, from a bot's right-click menu; `host`: another combined dashboard's bot, whose editor opens there. */
+  onEdit?: (bot: Bot, host?: string) => void;
+  /** Share with a guest, on the hosts whose plugin keeps guests (notifier#1751): the one on screen or another combined one. */
+  shareWithGuest?: {
+    hosts: ReadonlySet<string>;
+    open: (bot: Bot, host: string) => void;
+  };
   /** Each bot's workstreams: what needs you and what's working. */
   work?: ReadonlyMap<string, BotWork>;
   /** Bots hidden from the list, shown under Hidden with Show. */
   hidden?: Bot[];
   onNewBot?: () => void;
-  /** Pin, Duplicate, Hide, Show or Delete; answers what went wrong, if anything. */
-  onAction?: (kind: BotAction, bot: Bot) => Promise<string | null>;
+  /** Pin, Duplicate, Hide, Show or Delete, each on the bot's own host (`host`: another combined dashboard's); answers what went wrong, if anything. */
+  onAction?: (kind: BotAction, bot: Bot, host?: string) => Promise<string | null>;
   notice?: string | null;
   onDismissNotice?: () => void;
   /** Invites to rooms people you've linked host, as Group chats lists them. */
@@ -253,6 +270,11 @@ interface Props {
    */
   otherRoomsBefore?: OtherRoom[];
   otherRoomsAfter?: OtherRoom[];
+  /**
+   * Delete Group Chat from another combined dashboard's room row, through its kept connection with no switch (#3280's
+   * audit), offered where that host serves `groups.disband` (`hosts`): its warning and the call, as `roomDisband`'s.
+   */
+  otherRoomDisband?: { hosts: ReadonlySet<string>; warning: (host: string, room: Room) => Promise<string>; run: (host: string, room: Room) => Promise<void> };
   /** The other hosts' bots' work, by keptWorkKey, for their pills. */
   otherWork?: ReadonlyMap<string, BotWork>;
   onOpenOtherRoom?: (other: OtherRoom) => void;
@@ -263,8 +285,16 @@ interface Props {
    * page (Eric, 2026-11-20): the bots as rows, Group chats under them, and
    * New Bot and New Group Chat on their headings. Names what's open.
    */
-  /** `openHost`: the open Bot Chat is another combined dashboard's, docked in place, so its bot is the one marked open. */
-  side: { openProfile?: string; openRoomId?: string; openHost?: string };
+  /**
+   * `openHost`: the open Bot Chat is another combined dashboard's, docked in place, so its bot is the one marked open.
+   * `openIds`: the open chat, by every id it goes by, for the workstream row that is it; `openWork`: the open
+   * workstream, listed even once it's resolved or old.
+   */
+  side: { openProfile?: string; openRoomId?: string; openHost?: string; openIds?: readonly (string | null | undefined)[]; openWork?: WorkChat | null };
+  /** A bot's workstream, picked from the rows under it; without it, none are listed. */
+  onOpenWork?: (tile: MixedTile, chat: WorkChat) => void;
+  /** A bot's Work list, from the last of those rows. */
+  onAllWork?: (tile: MixedTile) => void;
   /** Hides the list beside the chat: the « at its top. */
   onHide?: () => void;
   /**
@@ -281,6 +311,10 @@ interface Props {
   categories?: BotCategories;
   /** Settings > Appearance, from the avatar shape's tip. */
   onOpenAppearance?: () => void;
+  /** Whether a bot's Bot Chat has a reply not seen here, for the gold dot on its face (state/botsUnread, hermes-conduit issue 4349). */
+  botUnread?: (tile: MixedTile) => boolean;
+  /** Whether a group chat has messages since it was last on screen; `host`: another combined dashboard's room. */
+  roomUnread?: (room: Room, host?: string) => boolean;
 }
 
 export interface BotCategories {
@@ -339,9 +373,11 @@ export function BotsHome({
   rooms,
   canStartRooms,
   onOpen,
+  openInWindow,
   onOpenRoom,
   onCreateRoom,
   onEdit,
+  shareWithGuest,
   work,
   hidden,
   onNewBot,
@@ -360,10 +396,13 @@ export function BotsHome({
   otherBots = [],
   otherRoomsBefore = [],
   otherRoomsAfter = [],
+  otherRoomDisband,
   otherWork,
   onOpenOtherRoom,
   badgeFor,
   onOpenOther,
+  onOpenWork,
+  onAllWork,
   hostUrl,
   savedHosts = [],
   keptHostUrls = [],
@@ -381,16 +420,18 @@ export function BotsHome({
   onDraft,
   categories,
   onOpenAppearance,
+  botUnread,
+  roomUnread,
 }: Props) {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showHidden, setShowHidden] = useState(false);
-  const act = (kind: BotAction, bot: Bot) => {
+  const act = (kind: BotAction, bot: Bot, host?: string) => {
     if (!onAction) return;
     setMenu(null);
     setBusy(true);
     setActionError(null);
-    void onAction(kind, bot)
+    void onAction(kind, bot, host)
       .then(setActionError)
       .finally(() => setBusy(false));
   };
@@ -402,12 +443,15 @@ export function BotsHome({
   const [managingCategories, setManagingCategories] = useState(false);
   /** A group chat's menu: Group Settings, Category (`sub`: its items showing), Move Earlier and Later, Delete Group Chat. */
   const [roomMenu, setRoomMenu] = useState<{ roomId: string; x: number; y: number; sub?: boolean } | null>(null);
+  /** Another combined dashboard's group chat's menu: Delete Group Chat. */
+  const [farRoomMenu, setFarRoomMenu] = useState<{ host: string; roomId: string; x: number; y: number } | null>(null);
   useEffect(() => {
-    if (!menu && !headingMenu && !roomMenu) return;
+    if (!menu && !headingMenu && !roomMenu && !farRoomMenu) return;
     const close = () => {
       setMenu(null);
       setHeadingMenu(null);
       setRoomMenu(null);
+      setFarRoomMenu(null);
     };
     window.addEventListener("click", close);
     window.addEventListener("blur", close);
@@ -415,11 +459,12 @@ export function BotsHome({
       window.removeEventListener("click", close);
       window.removeEventListener("blur", close);
     };
-  }, [menu, headingMenu, roomMenu]);
+  }, [menu, headingMenu, roomMenu, farRoomMenu]);
   const openMenu = onEdit
     ? (bot: Bot, tile?: MixedTile) => (e: MouseEvent) => {
         e.preventDefault();
         setHeadingMenu(null);
+        setFarRoomMenu(null);
         setMenu({ bot, tile, x: e.clientX, y: e.clientY });
       }
     : undefined;
@@ -431,7 +476,12 @@ export function BotsHome({
     : (bots ?? []).map((bot) => ({ key: bot.name, host: hostUrl ?? "", bot, own: true }));
   const [botQuery, setBotQuery] = useState("");
   const searching = !!botQuery.trim();
-  const foundTiles = tiles.filter((tile) => matchesBot(tile.bot.name, tile.bot.title, botQuery));
+  const workOf = (tile: MixedTile) => (tile.own ? work?.get(tile.bot.name) : otherWork?.get(keptWorkKey(tile.host, tile.bot.name)));
+  /** A search finds a bot by its name, or by one of its workstreams': each bot's found ones. */
+  const found = new Map(searching && onOpenWork ? tiles.map((tile) => [tile.key, namedWork(workOf(tile)?.chats ?? [], botQuery)] as const) : []);
+  const foundWork = (tile: MixedTile) => found.get(tile.key) ?? [];
+  const foundTile = (tile: MixedTile) => matchesBot(tile.bot.name, tile.bot.title, botQuery) || foundWork(tile).length > 0;
+  const foundTiles = tiles.filter(foundTile);
   const foundHidden = (hidden ?? []).filter((bot) => matchesBot(bot.name, bot.title, botQuery));
   // Pinned bots as a band of larger tiles over the rest, as the phone's Bots Home draws them (hermes-conduit#3728,
   // desktop#1088); none while searching, as the phone's search shows one grid. The rest keep their rows and headings.
@@ -445,10 +495,10 @@ export function BotsHome({
     if (mixed) onMoveMixed?.(dragged, target, shownKeys);
     else onMoveBot?.(dragged, target, shownKeys);
   };
-  /** Move Earlier or Move Later from a bot's menu, or null at that end. */
-  const step = (bot: Bot, by: -1 | 1): (() => void) | null => {
+  /** Move Earlier or Move Later from a bot's menu, or null at that end. Takes the tile: another dashboard's bot moves in the group's one order like this dashboard's. */
+  const step = (tile: MixedTile, by: -1 | 1): (() => void) | null => {
     if (!canMove) return null;
-    const key = mixed ? mixedBotKey(hostUrl!, bot.name) : bot.name;
+    const key = mixed ? tile.key : tile.bot.name;
     // A bot steps only within the grid that draws it: the pinned band, its category heading, or the rest, as
     // dragging keeps it; a step across would reorder nothing on screen, since the band re-splits by pin and the
     // headings by category (hermes-conduit#3743).
@@ -617,7 +667,9 @@ export function BotsHome({
         (c.data.current as { kind?: string } | undefined)?.kind === kind &&
         (kind === "bot" ? canMove && pinnedKeys.has(String(c.id)) === pinnedKeys.has(String(args.active.id)) : canMoveRooms),
     );
-    return closestCenter({ ...args, droppableContainers: sortable });
+    // The pinned tiles are a grid of one size; below them a bot is as tall as its workstreams make it.
+    const inBand = !!source && pinnedKeys.has(source.key);
+    return (kind === "bot" && !inBand ? nearestPlace : closestCenter)({ ...args, droppableContainers: sortable });
   };
   const dragOver = ({ over }: DragOverEvent) => {
     const z = over?.data.current as { zone?: string; key?: string; sectionKey?: string } | undefined;
@@ -762,29 +814,37 @@ export function BotsHome({
     if (next) onMoveRoom?.(roomId, next, line);
   };
   /** The disband being asked or run: a newer one, or its room leaving the list, ends it, so a late answer changes nothing. */
-  const disbanding = useRef<{ roomId: string; stop: AbortController } | null>(null);
+  const disbanding = useRef<{ roomId: string; host?: string; stop: AbortController } | null>(null);
   useEffect(() => {
     const pending = disbanding.current;
-    if (pending && !(rooms ?? []).some((room) => room.roomId === pending.roomId)) pending.stop.abort();
-  }, [rooms]);
+    if (!pending) return;
+    const listed = pending.host
+      ? [...otherRoomsBefore, ...otherRoomsAfter].some((other) => other.host === pending.host && other.kind === "room" && other.room.roomId === pending.roomId)
+      : (rooms ?? []).some((room) => room.roomId === pending.roomId);
+    if (!listed) pending.stop.abort();
+  }, [rooms, otherRoomsBefore, otherRoomsAfter]);
   useEffect(() => () => disbanding.current?.stop.abort(), []);
-  const disbandRoom = async (room: Room) => {
+  const disbandRoom = async (room: Room, host?: string) => {
     setRoomMenu(null);
-    if (!roomDisband) return;
+    setFarRoomMenu(null);
+    const disband = host
+      ? otherRoomDisband && { warning: (r: Room) => otherRoomDisband.warning(host, r), run: (r: Room) => otherRoomDisband.run(host, r) }
+      : roomDisband;
+    if (!disband) return;
     disbanding.current?.stop.abort();
-    const mine = { roomId: room.roomId, stop: new AbortController() };
+    const mine = { roomId: room.roomId, host, stop: new AbortController() };
     disbanding.current = mine;
     const current = () => disbanding.current === mine && !mine.stop.signal.aborted;
     // The name on one line, the same in the question and in a failure (another client can set one with line breaks).
     const shownName = room.name.replace(/\s+/g, " ");
     setActionError(null);
     try {
-      const warning = await roomDisband.warning(room);
+      const warning = await disband.warning(room);
       if (!current()) return;
       const title = t('Delete "{name}"?', { name: shownName });
       if (!(await ask(`${title}\n\n${warning}`, { confirm: t("Delete"), destructive: true, signal: mine.stop.signal }))) return;
       if (!current()) return;
-      await roomDisband.run(room);
+      await disband.run(room);
     } catch (e) {
       if (current()) setActionError(t("Couldn’t delete {name}: {error}", { name: shownName, error: e instanceof Error ? e.message : String(e) }));
     } finally {
@@ -870,6 +930,20 @@ export function BotsHome({
       </div>
     );
   })() : null;
+  const farMenuRoom = farRoomMenu
+    ? [...otherRoomsBefore, ...otherRoomsAfter].find((other) => other.host === farRoomMenu.host && other.kind === "room" && other.room.roomId === farRoomMenu.roomId)
+    : undefined;
+  // Its room gone (the host dropped, the room disbanded): the menu closes, so it can't come back by itself on a reconnect.
+  useEffect(() => {
+    if (farRoomMenu && !farMenuRoom) setFarRoomMenu(null);
+  }, [farRoomMenu, farMenuRoom]);
+  const farRoomMenuEl = farRoomMenu && farMenuRoom?.kind === "room" ? (
+    <div className="host-menu row-menu" role="menu" aria-label={farMenuRoom.room.name} data-room-menu="menu" style={{ left: Math.min(farRoomMenu.x, window.innerWidth - 200), top: Math.max(8, Math.min(farRoomMenu.y, window.innerHeight - 44)) }}>
+      <button role="menuitem" data-room-menu="disband" className="danger" onClick={() => void disbandRoom(farMenuRoom.room, farMenuRoom.host)}>
+        {t("Delete Group Chat")}
+      </button>
+    </div>
+  ) : null;
   const headingMenuEl = headingMenu ? (() => {
     const at = categoryNames.findIndex((name) => sameCategory(name, headingMenu.name));
     const left = Math.max(8, Math.min(headingMenu.fromRight ? headingMenu.x - 180 : headingMenu.x, window.innerWidth - 200));
@@ -890,12 +964,22 @@ export function BotsHome({
       </div>
     );
   })() : null;
+  /** Whether the tile's Bot Chat is the one on screen. */
+  const tileOpen = (tile: MixedTile) =>
+    (side.openHost ? !tile.own && tile.host === side.openHost : tile.own) &&
+    !side.openRoomId &&
+    !!side.openProfile &&
+    side.openProfile.toLowerCase() === tile.bot.name.toLowerCase();
   /** A category's heading: a click folds it; folded, its faces small and what its bots wait on you for. A bot dropped on it files there. */
   const heading = (section: CategorySection<MixedTile>) => {
     const isFolded = !sectionOpen(folded, section.key, searching ? botQuery : "");
     const waiting = isFolded
-      ? section.items.reduce((sum, tile) => sum + ((tile.own ? work?.get(tile.bot.name) : otherWork?.get(keptWorkKey(tile.host, tile.bot.name)))?.needsYou ?? 0), 0)
+      ? section.items.reduce((sum, tile) => sum + (workOf(tile)?.needsYou ?? 0), 0)
       : 0;
+    // Folded, a heading wears the dot for what it hides (GLM, desktop#2005), as the chat list's do.
+    const unreadInside = isFolded
+      && (section.items.some((tile) => !tileOpen(tile) && (botUnread?.(tile) ?? false))
+        || roomsIn(section.name).some((room) => !(!side.openHost && side.openRoomId === room.roomId) && (roomUnread?.(room) ?? false)));
     const title = section.name ?? t("Other");
     const editable = !!(section.name && onEdit && categories);
     const menuOpen = !!(section.name && headingMenu && sameCategory(headingMenu.name, section.name));
@@ -910,6 +994,7 @@ export function BotsHome({
                 e.preventDefault();
                 setMenu(null);
                 setRoomMenu(null);
+                setFarRoomMenu(null);
                 setHeadingMenu({ name: section.name!, x: e.clientX, y: e.clientY });
               }
             : undefined
@@ -932,6 +1017,7 @@ export function BotsHome({
           </span>
         ) : null}
         {waiting ? <span className="bot-category-waiting" title={t("Needs you")}>{waiting}</span> : null}
+        {unreadInside ? <span className="unread-dot bot-category-unread" role="img" aria-label={t("Unread")} /> : null}
         {editable ? (
           <button
             type="button"
@@ -1038,56 +1124,77 @@ export function BotsHome({
           </div>
         </DropForm>
       ) : null;
-  const menuOwn = !menu?.tile || menu.tile.own;
-  const menuEl = menu && onEdit ? (
-        <div
-          className="host-menu row-menu"
-          role="menu"
-          style={{
-            left: Math.min(menu.x, window.innerWidth - 200),
-            top: Math.max(8, Math.min(menu.y, window.innerHeight - (menuOwn ? (onAction ? 220 : 80) + (canMove ? 72 : 0) : 0) - (categories ? 36 * (categoryNames.length + 3) : 0))),
-          }}
-        >
-          {menuOwn ? (
-          <>
-          <button role="menuitem" onClick={() => onEdit(menu.bot)}>
-            {t("Edit Agent")}
+  // A bot's menu: the same items for every bot, this dashboard's or another combined dashboard's; a far bot's
+  // actions go to its own host (`menuHost`). Only Share with a guest depends on the bot's host serving guests.
+  const menuHostFor = (tile?: MixedTile) => (tile && !tile.own ? tile.host : undefined);
+  const menuEl = menu && onEdit ? (() => {
+    const host = menuHostFor(menu.tile);
+    const tileHost = menu.tile?.host ?? hostUrl ?? "";
+    const canShare = !!shareWithGuest?.hosts.has(tileHost);
+    const windowable = !!openInWindow && !!menu.bot.botChatId;
+    const rows =
+      1 +
+      (windowable ? 1 : 0) +
+      (canShare ? 1 : 0) +
+      (canMove && menu.tile ? 2 : 0) +
+      (onAction ? 3 + (canDelete(menu.bot) ? 1 : 0) : 0) +
+      (categories ? categoryNames.length + 3 + (manageableCategoryNames.length ? 1 : 0) : 0);
+    return (
+      <div
+        className="host-menu row-menu"
+        role="menu"
+        style={{
+          left: Math.min(menu.x, window.innerWidth - 200),
+          top: Math.max(8, Math.min(menu.y, window.innerHeight - 36 * rows)),
+        }}
+      >
+        {openInWindow && windowable ? (
+          <button role="menuitem" data-bot-menu="window" onClick={() => openInWindow.open(menu.bot, host)}>
+            {openInWindow.shown(menu.bot) ? t("Show Window") : t("Open in New Window")}
           </button>
-          {canMove ? (
-            <>
-              <button role="menuitem" disabled={!step(menu.bot, -1)} onClick={() => step(menu.bot, -1)?.()}>
-                {t("Move Earlier")}
-              </button>
-              <button role="menuitem" disabled={!step(menu.bot, 1)} onClick={() => step(menu.bot, 1)?.()}>
-                {t("Move Later")}
-              </button>
-            </>
-          ) : null}
-          {onAction ? (
-            <>
-              <button role="menuitem" disabled={busy} onClick={() => act(menu.bot.pinned ? "unpin" : "pin", menu.bot)}>
-                {menu.bot.pinned ? t("Unpin") : t("Pin")}
-              </button>
-              <button role="menuitem" disabled={busy} onClick={() => act("duplicate", menu.bot)}>
-                {t("Duplicate")}
-              </button>
-              <button role="menuitem" disabled={busy} onClick={() => act("hide", menu.bot)}>
-                {t("Hide")}
-              </button>
-              {canDelete(menu.bot) ? (
-                <button role="menuitem" className="danger" disabled={busy} onClick={() => act("delete", menu.bot)}>
-                  {t("Delete Agent")}
-                </button>
-              ) : null}
-            </>
-          ) : null}
+        ) : null}
+        <button role="menuitem" data-bot-menu="edit" onClick={() => onEdit(menu.bot, host)}>
+          {t("Edit Agent")}
+        </button>
+        {shareWithGuest && canShare ? (
+          <button role="menuitem" data-bot-menu="share" onClick={() => { setMenu(null); shareWithGuest.open(menu.bot, tileHost); }}>
+            {t("Share with a guest")}
+          </button>
+        ) : null}
+        {canMove && menu.tile ? (
+          <>
+            <button role="menuitem" data-bot-menu="earlier" disabled={!step(menu.tile, -1)} onClick={() => step(menu.tile!, -1)?.()}>
+              {t("Move Earlier")}
+            </button>
+            <button role="menuitem" data-bot-menu="later" disabled={!step(menu.tile, 1)} onClick={() => step(menu.tile!, 1)?.()}>
+              {t("Move Later")}
+            </button>
           </>
-          ) : null}
-          {categories && menu.tile ? categoryItems(menu.tile) : null}
-        </div>
-      ) : headingMenuEl ?? roomMenuEl;
+        ) : null}
+        {onAction ? (
+          <>
+            <button role="menuitem" data-bot-menu="pin" disabled={busy} onClick={() => act(menu.bot.pinned ? "unpin" : "pin", menu.bot, host)}>
+              {menu.bot.pinned ? t("Unpin") : t("Pin")}
+            </button>
+            <button role="menuitem" data-bot-menu="duplicate" disabled={busy} onClick={() => act("duplicate", menu.bot, host)}>
+              {t("Duplicate")}
+            </button>
+            <button role="menuitem" data-bot-menu="hide" disabled={busy} onClick={() => act("hide", menu.bot, host)}>
+              {t("Hide")}
+            </button>
+            {canDelete(menu.bot) ? (
+              <button role="menuitem" data-bot-menu="delete" className="danger" disabled={busy} onClick={() => act("delete", menu.bot, host)}>
+                {t("Delete Agent")}
+              </button>
+            ) : null}
+          </>
+        ) : null}
+        {categories && menu.tile ? categoryItems(menu.tile) : null}
+      </div>
+    );
+  })() : headingMenuEl ?? roomMenuEl ?? farRoomMenuEl;
 
-  const roomRow = (key: string, faces: ReactNode, name: string, line: string | null, onClick: () => void, extra?: { className?: string; current?: boolean; waiting?: boolean; sorts?: boolean; onContextMenu?: (e: MouseEvent) => void }) => (
+  const roomRow = (key: string, faces: ReactNode, name: string, line: string | null, onClick: () => void, extra?: { className?: string; current?: boolean; waiting?: boolean; sorts?: boolean; unread?: boolean; onContextMenu?: (e: MouseEvent) => void }) => (
     <SortableButton
       key={key}
       id={extra?.sorts ? key : `still:${key}`}
@@ -1099,7 +1206,10 @@ export function BotsHome({
       onClick={onClick}
       onContextMenu={extra?.onContextMenu}
     >
-      <span className="bot-side-face">{faces}</span>
+      <span className="bot-side-face">
+        {faces}
+        {extra?.unread && !extra.current ? <span className="unread-dot bot-unread-dot" role="img" aria-label={t("Unread")} /> : null}
+      </span>
       <span className="bot-side-text">
         <span className="row-title">{name}</span>
         {line ? <span className={`meta${extra?.waiting ? " bot-side-pill needs" : ""}`}>{line}</span> : null}
@@ -1125,12 +1235,14 @@ export function BotsHome({
       {
         current: !side.openHost && side.openRoomId === room.roomId,
         sorts: canMoveRooms,
+        unread: roomUnread?.(room),
         onContextMenu: categories?.fileRoom || onRoomSettings || roomDisband || canMoveRooms
           ? (e) => {
               e.preventDefault();
               e.stopPropagation();
               setMenu(null);
               setHeadingMenu(null);
+              setFarRoomMenu(null);
               setRoomMenu({ roomId: room.roomId, x: e.clientX, y: e.clientY });
             }
           : undefined,
@@ -1155,49 +1267,88 @@ export function BotsHome({
       room.name,
       other.kind === "copy" ? copyLine(other.copy) : room.updatedAt ? timeLabel(room.updatedAt) : null,
       () => onOpenOtherRoom?.(other),
-      { className: other.kind === "copy" && isOver(other.copy) ? "over" : undefined, current: side.openHost === other.host && side.openRoomId === room.roomId },
+      {
+        className: other.kind === "copy" && isOver(other.copy) ? "over" : undefined,
+        current: side.openHost === other.host && side.openRoomId === room.roomId,
+        unread: other.kind === "room" ? roomUnread?.(other.room, other.host) : false,
+        onContextMenu:
+          other.kind === "room" && otherRoomDisband?.hosts.has(other.host)
+            ? (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setMenu(null);
+                setHeadingMenu(null);
+                setRoomMenu(null);
+                setFarRoomMenu({ host: other.host, roomId: other.room.roomId, x: e.clientX, y: e.clientY });
+              }
+            : undefined,
+      },
     );
+  };
+  /** The rows under a bot: its workstreams, or the ones a search found. None while a group chat is being started, when the list picks its bots. */
+  const sideOf = (tile: MixedTile): SideWork | null => {
+    if (!onOpenWork || draft) return null;
+    const chats = workOf(tile)?.chats ?? [];
+    const named = foundWork(tile);
+    if (named.length) return { rows: named.slice(0, SIDE_MOST), finished: 0, more: Math.max(0, named.length - SIDE_MOST) };
+    const open = tileOpen(tile);
+    return sideWork(chats, { open, onScreen: open ? side.openWork : null });
+  };
+  const sideRows = (tile: MixedTile, kids = sideOf(tile), withFace = false) => {
+    return kids ? (
+      <BotSideWork
+        key={`work:${tile.key}`}
+        side={kids}
+        chats={workOf(tile)?.chats ?? []}
+        botName={tile.bot.title}
+        face={withFace ? <BotAvatar bot={tile.bot} size={18} host={tile.own ? undefined : tile.host} /> : undefined}
+        openIds={tileOpen(tile) ? (side.openIds ?? []) : []}
+        onOpen={(chat) => onOpenWork?.(tile, chat)}
+        onAll={() => onAllWork?.(tile)}
+        motionKey={withFace ? `work:${tile.key}` : undefined}
+      />
+    ) : null;
   };
   /** A bot's row; `pinned`: its larger tile in the Pinned band, its face, name and state under it. */
   const botRow = (tile: MixedTile, pinned = false) => {
     const { bot } = tile;
 
-    const open =
-      (side.openHost ? !tile.own && tile.host === side.openHost : tile.own) &&
-      !side.openRoomId &&
-      !!side.openProfile &&
-      side.openProfile.toLowerCase() === bot.name.toLowerCase();
+    const kids = sideOf(tile);
+    // On one of its workstreams, that one's row is marked, not the bot's, whose row is its Bot Chat; neither while a search leaves it out.
+    const onWork = tileOpen(tile) && !!onOpenWork && (!!side.openWork || isItsWork(workOf(tile), side.openIds ?? []));
+    const open = tileOpen(tile) && !onWork;
     const picked = tile.own ? (draft?.members.includes(bot.name) ?? false) : draftFar.some((m) => m.key === tile.key);
-    const pill = workPill(tile.own ? work?.get(bot.name) : otherWork?.get(keptWorkKey(tile.host, bot.name)));
+    const pill = workPill(workOf(tile));
     const badge = tile.own ? ownBadge : (badgeFor?.(tile.host) ?? null);
     // At work: a ring on the face, and its last line shimmering under the name (Eric, 2026-11-26). Needs you keeps its words.
-    const botWork = tile.own ? work?.get(bot.name) : otherWork?.get(keptWorkKey(tile.host, bot.name));
+    const botWork = workOf(tile);
     const needs = pill?.needs ? botWork!.needsYou : 0;
+    // What waits on you is named right under its row, so the row has its last message, as drawn, and not the same words again
+    // (Eric's locked drawing, 2026-12-23). A question asked in the Bot Chat has no row of its own, and keeps them.
+    const needsBelow = !pinned && needs > 0 && (kids?.rows.filter((chat) => chat.tone === "needs").length ?? 0) >= needs;
     const busy = !needs && (!!pill || (tile.own && runningProfiles.has(bot.name)));
     const status = pill?.text ?? (busy ? t("Working") : null);
+    // A reply not seen yet (hermes-conduit issue 4349): a gold dot where nothing needs you.
+    const unread = !needs && !open && (botUnread?.(tile) ?? false);
     // The step it's on: the open chat's live step, else another chat's (the plugin's live steps), else its workstream's; never the chat's last message (Eric, 2026-11-26).
     const doingNow =
       (tile.own && liveDoing?.bot.toLowerCase() === bot.name.toLowerCase() ? liveDoing.text : null) || (tile.own ? otherChatsDoing?.get(bot.name) : null) || botWork?.doing || null;
-    return (
-      <SortableButton
-        key={tile.key}
-        id={tile.key}
-        data={{ kind: "bot" }}
-        disabled={!liftable(tile)}
-        data-motion-key={tile.key}
-        className={`row bot-side-bot${pinned ? " bot-side-pin" : ""}${open ? " open" : ""}${picked ? " picked" : ""}${dropTarget === tile.key ? " drop-target" : ""}`}
-        aria-current={open ? "true" : undefined}
-        aria-pressed={picked || undefined}
-        title={status ? `${bot.title} · ${status}` : undefined}
-        onClick={() => {
-          if (tile.own) return openOrPick(bot);
-          const far = draft ? farOf(tile) : null;
-          if (!far) return onOpenOther?.({ host: tile.host, bot });
-          if (draftFar.some((m) => m.key === tile.key)) leaveFar(tile.key);
-          else joinMixed([], [far]);
-        }}
-        onContextMenu={tile.own || categories ? openMenu?.(bot, tile) : undefined}
-      >
+    const row = {
+      className: `row bot-side-bot${pinned ? " bot-side-pin" : ""}${open ? " open" : ""}${picked ? " picked" : ""}${dropTarget === tile.key ? " drop-target" : ""}`,
+      "aria-current": open ? ("true" as const) : undefined,
+      "aria-pressed": picked || undefined,
+      title: status ? `${bot.title} · ${status}` : undefined,
+      onClick: () => {
+        if (tile.own) return openOrPick(bot);
+        const far = draft ? farOf(tile) : null;
+        if (!far) return onOpenOther?.({ host: tile.host, bot });
+        if (draftFar.some((m) => m.key === tile.key)) leaveFar(tile.key);
+        else joinMixed([], [far]);
+      },
+      onContextMenu: openMenu?.(bot, tile),
+    };
+    const inside = (
+      <>
         <FaceDrop tileKey={tile.key} center={pinned}>
           <BotAvatar bot={bot} size={pinned ? 52 : 30} moving host={tile.own ? undefined : tile.host} />
           {needs || busy ? <WorkRing needs={needs} bot={bot.name} /> : null}
@@ -1208,6 +1359,7 @@ export function BotsHome({
             </span>
           ) : null}
           {badge ? <span className="bot-tile-badge">{<HostBadgeMark badge={badge} />}</span> : null}
+          {unread ? <span className="unread-dot bot-unread-dot" role="img" aria-label={t("Unread")} /> : null}
         </FaceDrop>
         {pinned ? (
           <span className="bot-side-text">
@@ -1226,7 +1378,7 @@ export function BotsHome({
             ) : null}
             {bot.title}
           </span>
-          {needs ? (
+          {needs && !needsBelow ? (
             <span className="meta bot-side-pill needs">{pill!.text}</span>
           ) : busy ? (
             <>
@@ -1253,7 +1405,26 @@ export function BotsHome({
             ) : null}
           </span>
         ) : null}
-      </SortableButton>
+      </>
+    );
+    // A pinned tile has no room under it: its workstreams follow the band.
+    if (pinned)
+      return (
+        <SortableButton key={tile.key} id={tile.key} data={{ kind: "bot" }} disabled={!liftable(tile)} data-motion-key={tile.key} {...row}>
+          {inside}
+        </SortableButton>
+      );
+    return (
+      <SortableBlock key={tile.key} id={tile.key} data={{ kind: "bot" }} disabled={!liftable(tile)} data-motion-key={tile.key} className="bot-side-block">
+        {({ listeners, dragging }) => (
+          <>
+            <button {...row} className={dragging ? `${row.className} dragging` : row.className} {...listeners}>
+              {inside}
+            </button>
+            {sideRows(tile, kids)}
+          </>
+        )}
+      </SortableBlock>
     );
   };
 
@@ -1341,6 +1512,7 @@ export function BotsHome({
             <SortableContext items={band.pinned.map((tile) => tile.key)} strategy={rectSortingStrategy}>
               <div className="bot-side-pin-grid">{band.pinned.map((tile) => botRow(tile, true))}</div>
             </SortableContext>
+            {band.pinned.map((tile) => sideRows(tile, undefined, true))}
           </div>
         ) : null}
         {band && !sections ? (
@@ -1350,7 +1522,7 @@ export function BotsHome({
         ) : null}
         {sections
           ? sections
-              .map((section) => ({ ...section, items: section.items.filter((tile) => matchesBot(tile.bot.name, tile.bot.title, botQuery)) }))
+              .map((section) => ({ ...section, items: section.items.filter(foundTile) }))
               .filter((section) => !searching || section.items.length || roomsIn(section.name).length)
               .map((section) => (
               <Fragment key={section.key}>

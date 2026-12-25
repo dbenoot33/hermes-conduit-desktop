@@ -9,6 +9,7 @@ import { writeFileAtomic } from './atomicWrite'
 import { join } from 'node:path'
 import { LANGUAGES, pickLanguage, setLanguage, type Language } from '../shared/i18n'
 import { storedGraphicsChoice, type GraphicsChoice } from '../shared/graphics'
+import type { EncoderPreference } from '../shared/studio'
 import type { AppIconChoice, HotkeyName, LanguageChoice, LinksOpenIn, PcControlSettings, ThemeChoice, ThisComputerSettings } from '../shared/ipc'
 import { storedHotkey } from '../shared/accelerator'
 
@@ -24,12 +25,14 @@ interface StoredSettings {
   liveCall?: unknown
   liveCallHere?: unknown
   hideDock?: unknown
+  menuBarIcon?: unknown
   graphics?: unknown
   pcControl?: unknown
   thisComputer?: unknown
   linksOpenIn?: unknown
   reopenChats?: unknown
   studio?: unknown
+  studioEncoder?: unknown
   workbench?: unknown
 }
 
@@ -66,13 +69,14 @@ export function chooseLanguage(choice: LanguageChoice): Language {
 
 const THEMES: readonly ThemeChoice[] = ['system', 'dark', 'light']
 
-/** Settings > Appearance > App icon, as on the phone: the dark icon (the default) or the light one. */
+/** Settings > Appearance > App icon, as on the phone: Conduit Mark (the default), dark or light. */
 export function appIconChoice(): AppIconChoice {
-  return read().appIcon === 'light' ? 'light' : 'dark'
+  const stored = read().appIcon
+  return stored === 'light' || stored === 'dark' ? stored : 'mark'
 }
 
 export function chooseAppIcon(choice: AppIconChoice): AppIconChoice {
-  const valid: AppIconChoice = choice === 'light' ? 'light' : 'dark'
+  const valid: AppIconChoice = choice === 'light' || choice === 'dark' ? choice : 'mark'
   try {
     writeFileAtomic(path(), JSON.stringify({ ...read(), appIcon: valid }, null, 2))
   } catch {
@@ -126,6 +130,22 @@ export function chooseAskHost(on: boolean): boolean {
 
 /** Conduit Studio (Eric 2026-12-10): a mode, on unless turned off; off, none of its services start. */
 export const studioOn = (): boolean => read().studio !== false
+
+/** Studio's video encoder choice (Settings › Conduit Studio): Auto (GPU when it can encode), GPU (NVENC) or CPU. */
+export function studioEncoderChoice(): EncoderPreference {
+  const stored = read().studioEncoder
+  return stored === 'gpu' || stored === 'cpu' ? stored : 'auto'
+}
+
+export function chooseStudioEncoder(choice: EncoderPreference): EncoderPreference {
+  const valid: EncoderPreference = choice === 'gpu' || choice === 'cpu' ? choice : 'auto'
+  try {
+    writeFileAtomic(path(), JSON.stringify({ ...read(), studioEncoder: valid }, null, 2))
+  } catch {
+    // Not saved: it still applies until Conduit quits.
+  }
+  return valid
+}
 
 /** The coding Workbench and the rail's Code (Eric 2026-12-15): on unless turned off, like Studio. */
 export const workbenchOn = (): boolean => read().workbench !== false
@@ -183,6 +203,18 @@ export const hideDockWhenClosed = (): boolean => read().hideDock === true
 export function chooseHideDock(on: boolean): boolean {
   try {
     writeFileAtomic(path(), JSON.stringify({ ...read(), hideDock: on }, null, 2))
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** The Mac's icon in the menu bar (desktop issue 2135): shown unless the user turned it off. */
+export const showsMenuBarIcon = (): boolean => read().menuBarIcon !== false
+
+export function chooseMenuBarIcon(on: boolean): boolean {
+  try {
+    writeFileAtomic(path(), JSON.stringify({ ...read(), menuBarIcon: on }, null, 2))
     return true
   } catch {
     return false

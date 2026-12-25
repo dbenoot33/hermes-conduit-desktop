@@ -177,7 +177,7 @@ export function SpeechServerSettings({ profile, onChanged }: { profile?: string;
     <div className="speech-server-settings local-live-agent">
       <p className="meta settings-caption">
         {t(
-          'Your voice is recognized by a server you run, such as Hugging Face speech-to-speech or the one Hermes Live Voice starts. Hermes connects to it for Conduit, so it can run on another machine on your network.'
+          'Your voice is recognized by a server you run, such as Hugging Face speech-to-speech or the one Hermes Live Voice starts. Hermes connects to it for CollaborativeIA, so it can run on another machine on your network.'
         )}
       </p>
       {!answered && !error ? <p className="meta settings-caption">{t('Checking…')}</p> : null}
@@ -269,7 +269,7 @@ export function SpeechServerSettings({ profile, onChanged }: { profile?: string;
           </label>
           <p className="meta settings-caption">
             {t(
-              "For a server with a model of its own, such as a hosted realtime model: it then only listens and reads Hermes' replies aloud. Leave it off for a server you point at Conduit, such as speech-to-speech."
+              "For a server with a model of its own, such as a hosted realtime model: it then only listens and reads Hermes' replies aloud. Leave it off for a server you point at CollaborativeIA, such as speech-to-speech."
             )}
           </p>
         </>

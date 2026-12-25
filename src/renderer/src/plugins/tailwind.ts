@@ -63,6 +63,18 @@ const INPUT = `
     0 1.25rem 1.75rem -0.875rem color-mix(in srgb, #000 6%, transparent);
   --stroke-nous: color-mix(in srgb, currentColor 8%, transparent);
 }
+@theme {
+  /* Tailwind's loops, stepped on Conduit's beat like its own (state/motionBeat.ts): a step between keyframes is a 30th of a second. */
+  --animate-spin: spin 1s steps(30) infinite;
+  --animate-ping: ping 0.8s steps(18) infinite;
+  --animate-pulse: pulse 2s steps(30) infinite;
+  --animate-bounce: bounce 1s steps(15) infinite;
+  /* Tailwind's own bounce eases inside its keyframes, which would undo the steps. */
+  @keyframes bounce {
+    0%, 100% { transform: translateY(-25%); }
+    50% { transform: none; }
+  }
+}
 /* As Hermes Desktop sets them: hover without the pointer media query, and its short-window variant. */
 @custom-variant hover (&:hover);
 @custom-variant compact (@media (max-height: 768px));

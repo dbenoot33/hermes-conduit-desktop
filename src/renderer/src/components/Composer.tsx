@@ -13,12 +13,14 @@ import { t } from '@shared/i18n'
 import { LONG_PASTE_CHARACTERS, attachmentLimitBytes, displayName, joinedWithPaste, pastePreview, restagePaste, stagePaste, tooLargeMessage, voiceTooLargeMessage, type StagedAttachment } from '../state/attachments'
 import { stageFile } from '../state/picture'
 import { useRecorder } from '../state/useRecorder'
-import { blobToBase64, durationLabel, transcribe, voiceFileName, voicePromptText, type SendExtras } from '../state/voice'
+import type { BusyMode } from '../state/busyMode'
+import { blobToBase64, durationLabel, heardWords, streamedWords, transcribe, voiceFileName, voicePromptText, type SendExtras } from '../state/voice'
 import { looksLikeSlashCommand, sendDidNotGo, suggestCommands, type SlashCommand } from '../state/slash'
-import { INSTRUCTIONS_EVENT, TAP_GUARD_MS, askable, instructionsKey, pauseDelay, type DraftGuesses } from '../state/predictive'
+import { INSTRUCTIONS_EVENT, TAP_GUARD_MS, askable, instructionsKey, pauseDelay, suggestionKey, type DraftGuesses, type SuggestionItem } from '../state/predictive'
 import { composerDrafts, draftStoreKey, joinDrafts, sameDraftTab, type ComposerDraft } from '../state/composerDrafts'
 import { SummaryHost } from '../state/useStepSummaries'
 import { ClipInbox, indexedClipStore, keepsAfter, memoryClipStore, withRetries, type DictationClip } from '../state/dictationClips'
+import { forgetDictated, learnCorrection, noteDictated, takeCorrections, type DictationCorrection } from '../state/dictationVocabulary'
 import { botMentionChoices, filterMentionChoices, insertingMention, mentionQueryAt, mentionTag, type MentionChoice } from '../state/botMentions'
 import type { Bot } from '../state/bots'
 import { addingQuote, carriesReply, quoteIndex, excerpt, insertQuote, quotedMessage, type QuoteRequest, type ReplyReference } from '../state/quote'
@@ -40,6 +42,15 @@ import { COMPOSER_FOLDS, foldComposerRow } from '../state/composerFold'
 const onMac = () => window.conduit.platform === 'darwin'
 import { promptCacheChipLabel, promptCacheChipTitle } from '../state/promptCache'
 import { usePromptCacheInComposer, usePromptCacheState } from '../state/usePromptCache'
+
+/**
+ * Whether a composer element is on screen: connected, outside any hidden or
+ * inert pane (a kept chat, a Code workspace over the same Workbench), and
+ * visibly laid out (a chat covered by a docked one is display:none).
+ */
+export function composerShown(el: HTMLElement | null | undefined): el is HTMLElement {
+  return !!el && el.isConnected && !el.closest('[hidden], [inert]') && (typeof el.checkVisibility !== 'function' || el.checkVisibility())
+}
 
 /** The last folder of a path, the way the phone's chip shows it. */
 function folderName(path: string): string {
@@ -69,6 +80,8 @@ interface Props {
    * the chat is made: `label` names its project, `onPick` opens the menu at the chip.
    */
   project?: { label: string; open: boolean; onPick: (chip: DOMRect) => void }
+  /** The chat's own sends take a busy mode for one message (Steer, Queue, Interrupt): holding Send, right-click, or ArrowUp on it offers them while a turn runs. Rooms and Quick ask leave it off. */
+  chooseBusyMode?: boolean
   /** Sends the message. A promise of false means it didn't go: its words, files and reply come back to the draft. */
   onSend: (text: string, attachments: StagedAttachment[], extras?: SendExtras) => void | Promise<boolean | string | void>
   onStop: () => void
@@ -110,7 +123,7 @@ interface Props {
   onSuggestion?: (text: string) => void
   /** Asks about the draft once typing pauses (Predictive's While I pause). */
   onDraftPause?: (draft: string) => Promise<DraftGuesses | null>
-  /** Told whether the draft has words, so Hermes doesn't follow up while you write. */
+  /** Told whether the draft has words or anything staged, so Hermes doesn't follow up while you write and a card can't send. */
   onDrafting?: (drafting: boolean) => void
   /** The model chip's click: the Model panel. Without it the chip only shows the model. */
   onModel?: () => void
@@ -162,6 +175,9 @@ interface Props {
 const quoteTitle = (quote: ReplyReference) =>
   [t('Replying to {name}', { name: quote.author }), quote.text, quote.comment?.trim() ? `${t('Comment')}: ${quote.comment.trim()}` : ''].filter(Boolean).join('\n\n')
 
+/** The newest of a recording's live words, as much as the strip has room for. */
+export const liveTail = (words: string, room = 120) => (words.length > room ? `…${words.slice(-room).trimStart()}` : words)
+
 /** Hermes dictations whose words haven't reached a draft, kept on this computer (the phone's DictationClipStore). */
 export const dictationClips = new ClipInbox(typeof indexedDB === 'undefined' ? memoryClipStore() : indexedClipStore())
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
@@ -171,6 +187,7 @@ export function Composer({
   placeholder,
   running,
   disabled,
+  chooseBusyMode,
   model,
   cwd,
   project,
@@ -259,6 +276,8 @@ export function Composer({
     area.current?.focus()
   }, [])
   const [notice, setNotice] = useState<string | null>(null)
+  // The words the last sent message typed over its dictation, offered to remember; nothing is kept without a yes (issue 4858).
+  const [correctionOffer, setCorrectionOffer] = useState<DictationCorrection[]>([])
   const [staging, setStaging] = useState(0)
   const [dragging, setDragging] = useState(false)
   const [draggingReference, setDraggingReference] = useState(false)
@@ -298,6 +317,21 @@ export function Composer({
   const host = useContext(SummaryHost)
   const promptCacheShown = usePromptCacheInComposer()
   const storeKey = draftStoreKey(host, draftKey ?? focusKey)
+  // An emptied draft starts its dictation over: what it said before isn't read against the next message.
+  // A dictation's words just went into this draft: the draft as it left it is read against what's sent (issue 4858).
+  const dictatedInto = useRef<string | null>(null)
+  useEffect(() => {
+    if (!text.trim()) forgetDictated(storeKey)
+    else if (dictatedInto.current === storeKey) {
+      dictatedInto.current = null
+      noteDictated(storeKey, text)
+    }
+  }, [text, storeKey])
+  useEffect(() => {
+    if (!correctionOffer.length) return
+    const gone = window.setTimeout(() => setCorrectionOffer([]), 20_000)
+    return () => window.clearTimeout(gone)
+  }, [correctionOffer])
   const shownDraft = useRef<ComposerDraft>({ text: '', attachments: [], quotes: [] })
   shownDraft.current = { text, attachments, references, quotes }
   const shownKey = useRef(storeKey)
@@ -349,6 +383,8 @@ export function Composer({
     setAttachments(kept?.attachments ?? [])
     setReferences(kept?.references ?? [])
     setNotice(null)
+    // An offer to remember a correction belongs to the chat it was sent in.
+    setCorrectionOffer([])
     setQuotes(kept?.quotes ?? [])
     setEditingQuote(null)
     // Words coming back to this chat land here while it's on screen, from whichever composer they left (desktop#1112).
@@ -366,6 +402,15 @@ export function Composer({
         const kept = shownDraft.current
         shownDraft.current = { ...kept, text: kept.text ? `${kept.text} ${words}` : words }
         typeInRef.current(words)
+      },
+      replace: draft => {
+        // Another window's edit or the host's newer words/clear: keep the field in step so closing can't put the old draft back.
+        shownDraft.current = draft
+        setText(draft.text)
+        setAttachments(draft.attachments)
+        setReferences(draft.references ?? [])
+        setQuotes(draft.quotes)
+        setEditingQuote(null)
       }
     })
     return () => {
@@ -571,12 +616,11 @@ export function Composer({
       event.preventDefault()
       const paste = stagePaste(pasted, crypto.randomUUID())
       if (paste.size > attachmentLimitBytes()) {
-        // Too big to go as a file: it goes in the field after all.
-        const el = event.currentTarget
-        const start = el.selectionStart
-        setText(current => current.slice(0, start) + pasted + current.slice(el.selectionEnd))
+        // Too big to go as a file, and megabytes in the field stall every key: it's left out, and the notice says why.
+        setNotice(tooLargeMessage([displayName(paste.name)]))
         return
       }
+      setNotice(null)
       setAttachments(current => [...current, paste])
     }
   }
@@ -644,6 +688,43 @@ export function Composer({
   const row = useRef<HTMLDivElement>(null)
   const [allFolded, setAllFolded] = useState(false)
   const [moreMenu, setMoreMenu] = useState(false)
+  // Send's one-message choice of Steer, Queue or Interrupt: only while a turn runs, and only in a chat.
+  const [busyMenu, setBusyMenu] = useState(false)
+  const busyOfferedRef = useRef(false)
+  const busyMenuOpen = useRef(false)
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Set when a hold opened the menu, so the release's click that follows doesn't also send.
+  const heldOpen = useRef(false)
+  const sendButton = useRef<HTMLButtonElement>(null)
+  const busyMenuRef = useRef<HTMLDivElement>(null)
+  const clearHold = () => {
+    if (holdTimer.current) clearTimeout(holdTimer.current)
+    holdTimer.current = null
+  }
+  useEffect(() => clearHold, [])
+  busyMenuOpen.current = busyMenu
+  useEffect(() => {
+    if (!busyMenu) return
+    busyMenuRef.current?.querySelector<HTMLButtonElement>('button')?.focus()
+    const close = () => setBusyMenu(false)
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      setBusyMenu(false)
+      sendButton.current?.focus()
+    }
+    // However the hold ends, its release's click (if any) has come by the next turn of the loop.
+    const released = () => void setTimeout(() => (heldOpen.current = false), 0)
+    window.addEventListener('click', close)
+    window.addEventListener('pointerup', released)
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('pointerup', released)
+      window.removeEventListener('click', close)
+      window.removeEventListener('keydown', onKey, true)
+    }
+  }, [busyMenu])
+  const BUSY_HOLD_MS = 450
   const contextPercent = Math.round(context?.percent ?? 0)
   // The cache chip's countdown changes its width without the composer drawing again, so the row is measured on it too.
   const cacheShown = usePromptCacheState(promptCacheShown ? promptCache : undefined)
@@ -717,9 +798,13 @@ export function Composer({
 
   // While I pause: the draft, asked about once after the chosen pause; its guesses count only while it stays the same.
   const [draftGuess, setDraftGuess] = useState<(DraftGuesses & { draft: string }) | null>(null)
+  // The suggestion list on show, for Alt (Option) 1 to 9, and when it changed: a click or key in its first 0.4 s is ignored.
+  const trayItemsRef = useRef<SuggestionItem[] | null>(null)
+  const trayShownAt = useRef(0)
   const askedDraft = useRef<string | null>(null)
   const latestText = useRef(text)
-  const drafting = !!text.trim()
+  // Words, or a file, reference or quote staged (or one on its way, or words being dictated): a card's send or a follow-up would go in the draft's place and take them along.
+  const drafting = !!text.trim() || attachments.length > 0 || references.length > 0 || quotes.length > 0 || staging > 0 || recorder.recording || transcribing
   useEffect(() => onDrafting?.(drafting), [drafting, onDrafting])
   latestText.current = text
   useEffect(() => {
@@ -793,6 +878,25 @@ export function Composer({
   // Send waits while a dictation runs, until its words are in the draft to read over (Eric, 2026-10-26).
   const dictating = recorder.recording || transcribing
   const canSend = !disabled && hasContent && staging === 0 && !dictating
+  // Offered only where a mode means something: a chat's turn is running, the message can go, it has no files (Steer and
+  // Interrupt ignore them) and is not a slash command (its send drops the mode).
+  const busyOffered = !!chooseBusyMode && running && canSend && attachments.length === 0 && !looksLikeSlashCommand(text)
+  busyOfferedRef.current = busyOffered
+  // No longer offered, or another chat's draft: a hold under way, an open menu and a held-open mark all end.
+  useEffect(() => {
+    if (busyOffered) return
+    clearHold()
+    heldOpen.current = false
+    // The menu had the focus and has gone, so it goes back to the message box, as after a pick.
+    if (busyMenuOpen.current) area.current?.focus()
+    busyMenuOpen.current = false
+    setBusyMenu(false)
+  }, [busyOffered])
+  useEffect(() => {
+    clearHold()
+    heldOpen.current = false
+    setBusyMenu(false)
+  }, [storeKey])
 
   // What the composer holds now, for a send that waited on a plugin (below).
   const held = useRef({ text, storeKey, attachments, references, quotes, mounted: true })
@@ -803,7 +907,15 @@ export function Composer({
       held.current.mounted = false
     }
   }, [])
-  function send() {
+  function pickBusy(mode: BusyMode) {
+    if (!busyOfferedRef.current || !busyMenuOpen.current) return
+    heldOpen.current = false
+    busyMenuOpen.current = false
+    setBusyMenu(false)
+    area.current?.focus()
+    send(mode)
+  }
+  function send(mode?: BusyMode) {
     if (!canSend) return
     const problem = attachments.length ? (checkAttachments?.(attachments) ?? null) : null
     if (problem) {
@@ -815,7 +927,7 @@ export function Composer({
     // it was reading, or the composer closed. A handler that never answers is passed over after a few seconds
     // (plugins/composerPieces.ts), so the wait always ends.
     const contributions = $contributions.get()
-    if (!hasComposerMiddleware(contributions)) return sendWords(text)
+    if (!hasComposerMiddleware(contributions)) return sendWords(text, storeKey, mode)
     if ([...pluginsReading.current].some(each => each.key === storeKey)) return
     const reading = { key: storeKey }
     pluginsReading.current.add(reading)
@@ -826,7 +938,7 @@ export function Composer({
       .then(next => {
         const key = reading.key
         pluginsReading.current.delete(reading)
-        if (next && stillTheDraftAsked({ ...asked, storeKey: key }, held.current)) sendWords(next.text, key)
+        if (next && stillTheDraftAsked({ ...asked, storeKey: key }, held.current)) sendWords(next.text, key, mode)
       })
       .catch(error => console.error('[composer] a send after the plugins read it failed', error))
   }
@@ -835,7 +947,7 @@ export function Composer({
    * Sends the draft as `outgoing`: the draft's own words, or a plugin's rewrite of them. `sentKey` is the draft's key now,
    * which a send that waited on the plugins passes, since this render's may have moved.
    */
-  function sendWords(outgoing: string, sentKey = storeKey) {
+  function sendWords(outgoing: string, sentKey = storeKey, mode?: BusyMode) {
     const replying = quotes.length > 0 && carriesReply(text, attachments.length > 0)
     // With an attachment, a slash-prefixed draft goes as a message. Only a dispatched command leaves references staged.
     const sendingReferences = attachments.length || !looksLikeSlashCommand(text) ? references : []
@@ -843,7 +955,11 @@ export function Composer({
     const message = appendWorkspacePaths(outgoing, sendingReferences)
     const words = address ? address(message) : message
     const noted = noteSent(sentKey, text)
-    const outcome = onSend(replying ? (wrapReply ? wrapReply(quotes[0]!, words.trim()) : quotedMessage(quotes, words.trim())) : words, attachments)
+    setCorrectionOffer(takeCorrections(sentKey, text))
+    const reply = replying && wrapReply ? quotes[0] : undefined
+    const wrapped = replying ? (wrapReply ? wrapReply(quotes[0]!, words.trim()) : quotedMessage(quotes, words.trim())) : words
+    const extras: SendExtras = { ...(reply?.threadId ? { replyThreadId: reply.threadId } : {}), ...(mode ? { busyMode: mode } : {}) }
+    const outcome = mode ? onSend(wrapped, attachments, extras) : reply?.threadId ? onSend(wrapped, attachments, { replyThreadId: reply.threadId }) : onSend(wrapped, attachments)
     // A refused send (a bot chat's reset with attachments) gives the draft back too, attachments included.
     // It goes back by its chat, not to this composer, which may have closed or been replaced by then (desktop#1112),
     // and to the chat's own key once Hermes named the chat the send made (desktop#1130).
@@ -899,7 +1015,7 @@ export function Composer({
     return true
   }
 
-  // `host.composer` reaches this box while it shows the main window's chat or the one beside it (plugins/composerBus.ts).
+  // `host.composer` reaches this box while it shows the main window's chat, the chat beside it or a chat window's (plugins/composerBus.ts).
   const busSessions = pluginSessions?.filter(Boolean).join('\n')
   // The ids live with the send, so an address and the chat it sends from never come from different renders.
   const bus = useRef({ text, disabled, submitFromPlugin, setText, setCaret, sessions: busSessions })
@@ -918,11 +1034,7 @@ export function Composer({
     const surface: ComposerSurface = {
       sessions: () => (bus.current.sessions ? bus.current.sessions.split('\n') : []),
       primary: pluginPrimary,
-      visible: () => {
-        const el = area.current
-        // A chat covered by a docked one is display:none, not hidden: checkVisibility sees both.
-        return !!el && el.isConnected && !el.closest('[hidden], [inert]') && (typeof el.checkVisibility !== 'function' || el.checkVisibility())
-      },
+      visible: () => composerShown(area.current),
       getDraft: () => bus.current.text,
       setDraft: words => place(words, words.length),
       insertText: (words, mode) => {
@@ -953,7 +1065,7 @@ export function Composer({
   }, [sendNow])
 
   useEffect(() => {
-    if (recorder.error === 'denied') setNotice(t("Conduit can't use the microphone. Allow it for Conduit in your computer's privacy settings, then try again."))
+    if (recorder.error === 'denied') setNotice(t("CollaborativeIA can't use the microphone. Allow it for CollaborativeIA in your computer's privacy settings, then try again."))
     else if (recorder.error === 'missing') setNotice(t('No microphone found.'))
     else if (recorder.error) setNotice(recorder.error)
   }, [recorder.error])
@@ -979,6 +1091,12 @@ export function Composer({
 
   // Kept recordings for this host and profile, offered above the composer with Retry and Delete.
   const clipProfile = voice?.profile ?? ''
+  /** Hermes' words so far while a recording streams to it, shown in the strip (liveDictation.ts). */
+  const [liveWords, setLiveWords] = useState('')
+  const startRecording = () => {
+    setLiveWords('')
+    return recorder.start({ live: { host, profile: voice?.profile, onPartial: setLiveWords } })
+  }
   useEffect(() => void dictationClips.load(), [])
   useSyncExternalStore(
     listener => dictationClips.subscribe(listener),
@@ -1001,12 +1119,13 @@ export function Composer({
    * screen when it started, even if another chat opened meanwhile; a
    * recording Hermes heard nothing in goes when short and stays when long.
    */
-  async function deliver(clip: DictationClip, retries: boolean) {
+  async function deliver(clip: DictationClip, retries: boolean, live?: Promise<string | null>) {
     const forKey = storeKey
     busyWith(clip.id, true)
     try {
       const upload = () => transcribe(clip.base64, clip.mime, clip.profile || undefined)
-      const words = retries ? await withRetries(upload, sleep) : await upload()
+      // Its live words when it streamed, else the upload (with retries for a fresh dictation).
+      const words = await heardWords(live, () => (retries ? withRetries(upload, sleep) : upload()))
       const cancelled = retries && waitingOn.current !== clip.id
       if (!words) {
         if (!keepsAfter(words, clip.duration)) await dictationClips.release(clip.id)
@@ -1014,6 +1133,7 @@ export function Composer({
         return
       }
       await dictationClips.release(clip.id)
+      if (forKey === storeKey) dictatedInto.current = forKey
       // By its chat, like a failed send: this composer may have closed or been replaced since (desktop#1112).
       composerDrafts.addWords(forKey, words)
       setNotice(null)
@@ -1041,7 +1161,7 @@ export function Composer({
     waitingOn.current = clip.id
     try {
       await dictationClips.keep(clip)
-      await deliver(clip, true)
+      await deliver(clip, true, recording.live)
     } finally {
       if (waitingOn.current === clip.id) {
         waitingOn.current = null
@@ -1053,12 +1173,9 @@ export function Composer({
   /**
    * The recording as a voice message: the audio as a file, and what Hermes heard as the prompt. It goes to this chat as
    * Send is clicked, with the words following once Hermes has heard them, so a chat opened meanwhile never gets it.
+   * With a reply running, During a response decides, as for typed words (useChat.ts send).
    */
   async function sendVoice() {
-    if (running) {
-      setNotice(t('Voice messages send once the reply has finished.'))
-      return
-    }
     const recording = await recorder.stop()
     if (!recording) return
     setTranscribing(true)
@@ -1089,18 +1206,32 @@ export function Composer({
         setNotice(voiceTooLargeMessage())
         return
       }
-      // Words help every model; without them the file still goes, as the phone sends it.
-      const words = transcribe(base64, recording.mime, voice?.profile)
-        .catch(() => '')
-        .then(heard => heard.trim())
+      // Words help every model; without them the file still goes, as the phone sends it. Whether Hermes writes them
+      // as the message arrives or this uploads the recording for them first is the send's to say (useChat.ts).
+      let settle: (heard: string) => void = () => undefined
+      const words = new Promise<string>(resolve => (settle = resolve)).then(heard => heard.trim())
+      const live = streamedWords(recording.live).catch(() => '')
+      let hearing = false
+      const hear = () => {
+        if (hearing) return
+        hearing = true
+        void live
+          .then(heard => heard || transcribe(base64, recording.mime, voice?.profile))
+          .catch(() => '')
+          .then(settle)
+      }
       wordsOut = true
-      const went = Promise.resolve(onSend(voicePromptText(recording.duration, ''), [file], { voiceWords: { seconds: recording.duration, words } })).then(
+      const went = Promise.resolve(onSend(voicePromptText(recording.duration, ''), [file], { voiceWords: { seconds: recording.duration, words, arrival: { live, hear, wrote: settle } } })).then(
         outcome => !sendDidNotGo(outcome),
         error => {
           console.error('[composer] a voice message’s send failed', error)
           return false
         }
       )
+      // A send that ended before anyone heard it has no words coming.
+      void went.then(() => {
+        if (!hearing) settle('')
+      })
       // Its words are noted for recall once heard, and forgotten again if it didn't go, as a typed send's are.
       // One that didn't go comes back to its chat's draft, the recording as its file and what Hermes heard as its
       // words, as a typed send's words and files do: a dashboard switch while Hermes heard it refuses the rest of
@@ -1120,6 +1251,14 @@ export function Composer({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    // Alt+1 to Alt+9 (Option on a Mac) picks a suggestion: Ctrl+1 to Ctrl+7 already go to the sections.
+    const keyed = suggestionKey(event.nativeEvent)
+    const suggestion = keyed !== null ? trayItemsRef.current?.[keyed] : undefined
+    if (suggestion && !event.nativeEvent.isComposing) {
+      event.preventDefault()
+      pickSuggestion(suggestion)
+      return
+    }
     // ⌘Enter while it records is the voice message's, answered by the recording's own listener (state/recordKey.ts),
     // before an open suggestion list could take it too.
     if (recorder.recording && canAttach && sendsVoice(event.nativeEvent, onMac())) return
@@ -1197,7 +1336,7 @@ export function Composer({
     if (!voice || disabled) return
     setNotice(null)
     recorder.clearError()
-    void recorder.start()
+    void startRecording()
     area.current?.focus()
   }
   useEffect(() => {
@@ -1214,8 +1353,9 @@ export function Composer({
     if (!recorder.recording || !canAttach) return
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (!sendsVoice(event, onMac())) return
-      // Not from another section while this one is kept away (KeptPane): ⌘⇧R ends it there, as Dictate.
-      if (wrap.current?.closest('[inert]')) return
+      // A kept chat can be inert or hidden by CSS while Code uses the same Workbench.
+      // Leave the key to the visible pane rather than sending its hidden recording.
+      if (!composerShown(wrap.current)) return
       event.preventDefault()
       voiceKey.current()
     }
@@ -1242,35 +1382,30 @@ export function Composer({
     })
   }
   const paused = draftGuess && draftGuess.draft === text && onSuggestion && !chips && !staged && !running && !disabled ? draftGuess : null
+  // Every suggestion sits in one list inside the composer (Eric 2026-12-16, mockup F): continuations, then replies.
+  const trayItems: SuggestionItem[] | null = chips
+    ? chips.map(reply => ({ kind: 'reply' as const, text: reply }))
+    : paused
+      ? [...paused.next.map(words => ({ kind: 'next' as const, text: words })), ...paused.replies.map(reply => ({ kind: 'reply' as const, text: reply }))]
+      : null
+  trayItemsRef.current = trayItems
+  const trayKey = trayItems?.map(item => `${item.kind}:${item.text}`).join('\n') ?? ''
+  useEffect(() => {
+    trayShownAt.current = performance.now()
+  }, [trayKey])
+  const pickSuggestion = (item: SuggestionItem, edit = false) => {
+    if (performance.now() - trayShownAt.current < TAP_GUARD_MS) return
+    if (item.kind === 'next') fill(text + item.text)
+    else if (edit) fill(item.text)
+    else {
+      setText('')
+      sendSuggestion!(item.text)
+      // A row picked with the mouse leaves focus in the field, so Alt+1 sends from the next list too.
+      requestAnimationFrame(() => area.current?.focus())
+    }
+  }
   return (
     <div className="composer-wrap" ref={wrap} data-recording={recorder.recording ? '' : undefined}>
-      {chips ? <SuggestedReplies replies={chips} onSend={sendSuggestion!} onEdit={fill} /> : null}
-      {paused ? (
-        <div className="suggested-replies" role="group" aria-label={t('Suggestions')}>
-          {paused.next.map(words => (
-            <button key={`n${words}`} className="suggested-reply continuation" title={t('Add to your message')} onClick={() => fill(text + words)}>
-              …{words.trim()}
-            </button>
-          ))}
-          {paused.replies.map(reply => (
-            <button
-              key={`r${reply}`}
-              className="suggested-reply"
-              title={t('Click to send. Right-click to edit it first.')}
-              onClick={() => {
-                setText('')
-                sendSuggestion!(reply)
-              }}
-              onContextMenu={e => {
-                e.preventDefault()
-                fill(reply)
-              }}
-            >
-              {reply}
-            </button>
-          ))}
-        </div>
-      ) : null}
       <div
         className={`composer${dragging || draggingReference ? ' dropping' : ''}`}
         onDragOver={onReferenceDragOver}
@@ -1283,6 +1418,7 @@ export function Composer({
             {draggingReference ? t('Drop to reference') : t('Drop to attach')}
           </div>
         ) : null}
+        <SuggestionTray items={trayItems} onPick={pickSuggestion} />
         {attachments.length || references.length || staging || browserPage ? (
           <div className="staged">
             {browserPage ? (
@@ -1497,6 +1633,25 @@ export function Composer({
           </div>
         ) : null}
         {notice ? <div className="composer-notice">{notice}</div> : null}
+        {correctionOffer.length ? (
+          <div className="composer-notice dictation-clip" role="status">
+            <span>
+              <strong>{t('Remember for dictation?')}</strong> {correctionOffer.map(pair => `${pair.heard} → ${pair.written}`).join(', ')}
+            </span>
+            <button
+              className="secondary"
+              onClick={() => {
+                for (const pair of correctionOffer) void learnCorrection(pair, host || null)
+                setCorrectionOffer([])
+              }}
+            >
+              {t('Remember')}
+            </button>
+            <button className="staged-remove" aria-label={t('Not now')} title={t('Not now')} onClick={() => setCorrectionOffer([])}>
+              <Icon name="close" />
+            </button>
+          </div>
+        ) : null}
         <PluginComposerSlot slot="top" />
         <label className="sr-only" htmlFor={fieldId}>
           {t('Message')}
@@ -1509,6 +1664,7 @@ export function Composer({
                   <Spinner />
                   {t('Transcribing')}
                 </span>
+                {liveWords ? <span className="voice-live">{liveTail(liveWords)}</span> : null}
                 {waitingOn.current ? (
                   <button
                     className="secondary"
@@ -1529,6 +1685,7 @@ export function Composer({
                 <span className="voice-meter" role="img" aria-label={t('Microphone input level')}>
                   <span ref={meter} />
                 </span>
+                {liveWords ? <span className="voice-live">{liveTail(liveWords)}</span> : null}
                 <button className="secondary" onClick={recorder.cancel}>
                   {t('Cancel')}
                 </button>
@@ -1639,7 +1796,7 @@ export function Composer({
               onClick={() => {
                 setNotice(null)
                 recorder.clearError()
-                void recorder.start()
+                void startRecording()
               }}
             >
               <Icon name="mic" />
@@ -1790,9 +1947,96 @@ export function Composer({
               <Icon name="stop" />
             </button>
           ) : (
-            <button className="send" aria-label={t('Send')} title={t('Send')} data-tip-keys={sendKeys(onMac(), enterSends).join(' ')} disabled={!canSend} onClick={send}>
-              <Icon name="send" style={{ strokeWidth: 2.2 }} />
-            </button>
+            <span className="composer-send-wrap">
+              <button
+                ref={sendButton}
+                className="send"
+                aria-label={t('Send')}
+                title={busyOffered ? t('Send. Hold to steer, queue or interrupt') : t('Send')}
+                aria-haspopup={busyOffered ? 'menu' : undefined}
+                aria-expanded={busyOffered ? busyMenu : undefined}
+                data-tip-keys={sendKeys(onMac(), enterSends).join(' ')}
+                disabled={!canSend}
+                onClick={e => {
+                  if (heldOpen.current) {
+                    heldOpen.current = false
+                    e.preventDefault()
+                    e.stopPropagation()
+                    return
+                  }
+                  send()
+                }}
+                onPointerDown={e => {
+                  heldOpen.current = false
+                  if (!busyOffered || !canSend || e.button !== 0) return
+                  clearHold()
+                  holdTimer.current = setTimeout(() => {
+                    holdTimer.current = null
+                    if (!busyOfferedRef.current) return
+                    heldOpen.current = true
+                    setBusyMenu(true)
+                  }, BUSY_HOLD_MS)
+                }}
+                // The release's own click follows the pointerup at once; after that (or when the pointer left, so no click comes) a held-open mark must not eat a later click or Enter.
+                onPointerUp={() => {
+                  clearHold()
+                  setTimeout(() => (heldOpen.current = false), 0)
+                }}
+                onPointerLeave={clearHold}
+                onPointerCancel={() => {
+                  clearHold()
+                  heldOpen.current = false
+                }}
+                onContextMenu={e => {
+                  if (!busyOffered || !canSend) return
+                  e.preventDefault()
+                  setBusyMenu(true)
+                }}
+                onKeyDown={e => {
+                  if (!busyOffered || !canSend || e.key !== 'ArrowUp') return
+                  e.preventDefault()
+                  setBusyMenu(true)
+                }}
+              >
+                <Icon name="send" style={{ strokeWidth: 2.2 }} />
+              </button>
+              {busyMenu && busyOffered ? (
+                <div
+                  ref={busyMenuRef}
+                  className="host-menu message-menu composer-busy-menu"
+                  role="menu"
+                  aria-label={t('During a response')}
+                  onClick={e => e.stopPropagation()}
+                  // A press on the menu's edge would take focus off the choices, and that closes it.
+                  onMouseDown={e => e.preventDefault()}
+                  onBlur={e => {
+                    if (!e.currentTarget.contains(e.relatedTarget)) setBusyMenu(false)
+                  }}
+                  onKeyDown={e => {
+                    // Focus goes to Send first and the key is left alone, so Tab moves on from the button.
+                    if (e.key === 'Tab') return sendButton.current?.focus()
+                    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' && e.key !== 'Home' && e.key !== 'End') return
+                    e.preventDefault()
+                    const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('button'))
+                    const at = items.indexOf(document.activeElement as HTMLButtonElement)
+                    const to = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : at + (e.key === 'ArrowDown' ? 1 : items.length - 1)
+                    items[to % items.length]?.focus()
+                  }}
+                >
+                  {(['steer', 'queue', 'interrupt'] as const).map(mode => (
+                    <button
+                      key={mode}
+                      role="menuitem"
+                      onClick={() => pickBusy(mode)}
+                      // Held, slid onto a choice and let go: that picks it (the release's click would land on the common ancestor).
+                      onPointerUp={() => heldOpen.current && pickBusy(mode)}
+                    >
+                      {mode === 'steer' ? t('Steer') : mode === 'queue' ? t('Queue') : t('Interrupt')}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </span>
           )}
         </div>
         <PluginComposerSlot slot="bottom" />
@@ -1850,33 +2094,41 @@ export function ContextRing({ percent, size = 14 }: { percent: number; size?: nu
   )
 }
 
-/** One row of suggested replies, after the phone's PredictiveRow: click sends, right-click (or Alt-click) puts it in the draft to edit first. */
-function SuggestedReplies({ replies, onSend, onEdit }: { replies: string[]; onSend: (text: string) => void; onEdit: (text: string) => void }) {
-  const shownAt = useRef(performance.now())
-  const joined = replies.join('\n')
-  useEffect(() => {
-    shownAt.current = performance.now()
-  }, [joined])
+/**
+ * The suggestions inside the top of the composer, after the phone's PredictiveRow: a paused draft's next words (blue,
+ * they add to the draft), then whole messages, best first, each on its own line with its Alt (Option) key. Click sends,
+ * right-click (or Alt-click) puts a message in the draft to edit first. The list grows in and folds away over 180 ms,
+ * so the composer never jumps; while it folds it keeps showing what it showed.
+ */
+function SuggestionTray({ items, onPick }: { items: SuggestionItem[] | null; onPick: (item: SuggestionItem, edit?: boolean) => void }) {
+  const last = useRef(items)
+  if (items) last.current = items
+  const shown = items ?? last.current ?? []
+  const open = !!items?.length
+  const mac = onMac()
   return (
-    <div className="suggested-replies" role="group" aria-label={t('Suggested replies')}>
-      {replies.map(reply => (
-        <button
-          key={reply}
-          className="suggested-reply"
-          title={t('Click to send. Right-click to edit it first.')}
-          onClick={e => {
-            if (performance.now() - shownAt.current < TAP_GUARD_MS) return
-            if (e.altKey) onEdit(reply)
-            else onSend(reply)
-          }}
-          onContextMenu={e => {
-            e.preventDefault()
-            onEdit(reply)
-          }}
-        >
-          {reply}
-        </button>
-      ))}
+    <div className={`suggestion-tray${open ? ' open' : ''}`} aria-hidden={open ? undefined : true} inert={!open}>
+      <div className="suggestion-tray-inner">
+        <div className="suggestion-list" role="group" aria-label={t('Suggestions')}>
+          {shown.map((item, index) => (
+            <button
+              key={`${item.kind}:${item.text}`}
+              className={`suggestion${item.kind === 'next' ? ' continuation' : ''}`}
+              title={item.kind === 'next' ? t('Add to your message') : t('Click to send. Right-click or Alt-click to edit it first.')}
+              tabIndex={open ? undefined : -1}
+              onClick={e => onPick(item, item.kind === 'reply' && e.altKey)}
+              onContextMenu={e => {
+                if (item.kind === 'next') return
+                e.preventDefault()
+                onPick(item, true)
+              }}
+            >
+              {index < 9 ? <kbd className="suggestion-key">{mac ? `⌥${index + 1}` : `Alt+${index + 1}`}</kbd> : null}
+              <span className="suggestion-text">{item.kind === 'next' ? `…${item.text.trim()}` : item.text}</span>
+            </button>
+          ))}
+        </div>
+      </div>
     </div>
   )
 }

@@ -86,10 +86,10 @@ function builtIn(task: string): { title: string; caption: string } | null {
         )
       }
     case 'conduit_predict':
-      return { title: t('Conduit predictions'), caption: t('Suggested replies and draft guesses in Conduit, when Predictive uses the fast model.') }
+      return { title: t('CollaborativeIA predictions'), caption: t('Suggested replies and draft guesses in CollaborativeIA, when Predictive uses the fast model.') }
     case 'conduit_work_watch':
       return {
-        title: t('Conduit work watch'),
+        title: t('CollaborativeIA work watch'),
         caption: t('Reads what an agent’s workstreams report while they work and tells its Agent Chat when one may affect another.')
       }
     default:

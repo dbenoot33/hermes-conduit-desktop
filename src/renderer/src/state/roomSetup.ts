@@ -51,7 +51,7 @@ export function parseSetup(body: unknown): RoomSetupState {
   const o = obj(body)
   const server = obj(o?.api_server)
   if (o?.ok !== true || typeof o.ready !== 'boolean' || !Array.isArray(o.needs) || !server || typeof server.address !== 'string' || !Array.isArray(o.ceiling))
-    throw new Error(t('The Conduit notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
+    throw new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
   return {
     ready: o.ready,
     needs: strings(o.needs),
@@ -159,11 +159,29 @@ export function customOn(state: RoomSetupState, picked: ReadonlySet<string>): st
 
 export const neverLine = (choice: SetupChoice): string | null => (choice.never.length ? t('Never in rooms: {list}', { list: list(choice.never) }) : null)
 
+/** Guest sharing cannot use the room UI's tolerant defaults: an absent flag,
+ * an unparseable blocker or another profile's answer is not evidence of readiness. */
+function guestSetup(body: unknown, profile: string): RoomSetupState {
+  const state = parseSetup(body)
+  const row = obj(body)!
+  const server = obj(row.api_server)!
+  if (!profile.trim() || profile.trim() !== profile || state.profile !== profile || !state.apiServer.address.trim()
+    || !Array.isArray(row.blockers) || row.blockers.length !== state.blockers.length
+    || !Array.isArray(row.needs) || row.needs.length !== state.needs.length
+    || [server.enabled, server.key_set, server.profile_key_set, server.running].some(flag => typeof flag !== 'boolean')
+    || (server.error !== null && typeof server.error !== 'string') || row.error != null)
+    throw new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
+  const api = state.apiServer
+  return { ...state, ready: state.ready && !state.needs.length && !state.blockers.length && api.enabled && api.keySet
+    && api.profileKeySet && api.running && !server.error }
+}
+
 /** The plugin's `/rooms/setup`, scoped to the profile. */
-export function roomSetupClient(http: Http, conduitProfile: boolean) {
+export function roomSetupClient(http: Http, conduitProfile: boolean, forGuests = false) {
+  const parse = (body: unknown, profile: string) => forGuests ? guestSetup(body, profile) : parseSetup(body)
   const path = (profile: string) => (profile === 'default' ? SETUP_PATH : `${SETUP_PATH}?${conduitProfile ? 'conduit_profile' : 'profile'}=${encodeURIComponent(profile)}`)
   return {
-    state: async (profile: string) => parseSetup(await http('GET', path(profile))),
+    state: async (profile: string) => parse(await http('GET', path(profile)), profile),
     setUp: async (profile: string, ceiling: string[] | null, mcpServers: string[] | null, interrupt = false): Promise<SetupResult> => {
       const body: Row = { interrupt }
       if (ceiling) body.ceiling = ceiling
@@ -171,7 +189,7 @@ export function roomSetupClient(http: Http, conduitProfile: boolean) {
       const answer = await http('POST', path(profile), body)
       const restart = obj(obj(answer)?.restart)
       return {
-        state: parseSetup(answer),
+        state: parse(answer, profile),
         restart: restart ? { started: restart.started === true, busy: restart.busy === true, error: text(restart.error) } : null
       }
     }

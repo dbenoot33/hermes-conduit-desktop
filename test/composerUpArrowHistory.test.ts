@@ -29,7 +29,11 @@ let heldTranscript: Promise<string> | null = null
 
 // Up in the message box (desktop issue 1403): it recalls what was sent while there is text in the box too, once the
 // caret is at the very start, so a multi-line draft still moves through its own lines first.
-const onSend = vi.fn(() => undefined)
+// A voice message's words are asked for by the send, as the chat's does on a dashboard that doesn't write them out itself.
+const onSend = vi.fn((...args: unknown[]) => {
+  ;(args[2] as { voiceWords?: { arrival?: { hear: () => void } } } | undefined)?.voiceWords?.arrival?.hear()
+  return undefined
+})
 let roots: Root[] = []
 // The frame callbacks the box asked for, run by press() once React has drawn the new text, as a frame does.
 let frames: Array<() => void> = []
@@ -200,7 +204,7 @@ describe('Up recalls the messages sent from the box', () => {
   it('recalls a suggested reply that was sent from the chips', async () => {
     const onSuggestion = vi.fn()
     const area = await draw({ onSuggestion, replies: ['Yes, go ahead'] })
-    const chip = document.querySelector<HTMLButtonElement>('.suggested-reply')!
+    const chip = document.querySelector<HTMLButtonElement>('.suggestion-tray.open .suggestion')!
     // The chips ignore a tap that lands the moment they appear.
     await new Promise(resolve => setTimeout(resolve, 400))
     act(() => chip.click())
@@ -208,6 +212,55 @@ describe('Up recalls the messages sent from the box', () => {
     expect(onSuggestion).toHaveBeenCalledWith('Yes, go ahead')
     await press(area, 'ArrowUp')
     expect(area.value).toBe('Yes, go ahead')
+  })
+
+  it('sends a suggestion with Alt and its number, not before it has settled', async () => {
+    const onSuggestion = vi.fn()
+    const area = await draw({ onSuggestion, replies: ['Yes, go ahead', 'Not yet'] })
+    const altTwo = () => {
+      const event = new KeyboardEvent('keydown', { key: '™', code: 'Digit2', altKey: true, bubbles: true, cancelable: true })
+      act(() => void area.dispatchEvent(event))
+      return event.defaultPrevented
+    }
+    // The first 0.4 s ignore it, as they ignore a click; the key is still the list's.
+    expect(altTwo()).toBe(true)
+    await settle()
+    expect(onSuggestion).not.toHaveBeenCalled()
+    await new Promise(resolve => setTimeout(resolve, 400))
+    altTwo()
+    await settle()
+    expect(onSuggestion).toHaveBeenCalledWith('Not yet')
+  })
+
+  it('puts a reply in the draft on a right-click or an Alt-click instead of sending it', async () => {
+    const onSuggestion = vi.fn()
+    const area = await draw({ onSuggestion, replies: ['Yes, go ahead'] })
+    await new Promise(resolve => setTimeout(resolve, 400))
+    const row = () => document.querySelector<HTMLButtonElement>('.suggestion-tray.open .suggestion')!
+    act(() => void row().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
+    await settle()
+    expect(area.value).toBe('Yes, go ahead')
+    // An empty box shows the list again, which waits its 0.4 s again.
+    await type(area, '')
+    await settle()
+    await new Promise(resolve => setTimeout(resolve, 400))
+    act(() => void row().dispatchEvent(new MouseEvent('click', { altKey: true, bubbles: true, cancelable: true })))
+    await settle()
+    expect(area.value).toBe('Yes, go ahead')
+    expect(onSuggestion).not.toHaveBeenCalled()
+  })
+
+  it('gives the field its focus back after a row is clicked, so Alt and a number sends from the next list', async () => {
+    const onSuggestion = vi.fn()
+    const area = await draw({ onSuggestion, replies: ['Yes, go ahead'] })
+    await new Promise(resolve => setTimeout(resolve, 400))
+    const row = document.querySelector<HTMLButtonElement>('.suggestion-tray.open .suggestion')!
+    row.focus()
+    act(() => row.click())
+    await settle()
+    act(() => frames.splice(0).forEach(run => run()))
+    expect(onSuggestion).toHaveBeenCalledWith('Yes, go ahead')
+    expect(document.activeElement).toBe(area)
   })
 
   it("recalls a voice message's transcript, not its wrapper", async () => {

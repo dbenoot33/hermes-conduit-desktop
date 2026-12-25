@@ -37,6 +37,14 @@ describe('composed cards on desktop', () => {
     expect(html).not.toContain('Copy: First text.')
   })
 
+  it('keeps the place of a picture on the host until it is read', async () => {
+    const card = { type: 'composed', title: 'Bagels', sections: [{ items: [{ kind: 'image', label: 'Sesame', url: 'MEDIA:/h/cache/conduit-pictures/0123.jpg' }] }] }
+    const board = boardFrom('conduit_show', { ok: true, cards: [card], markdown: 'fallback' }, undefined)!
+    const html = await draw(board)
+    expect(html).toContain('aria-label="Sesame"')
+    expect(html).not.toContain('MEDIA:')
+  })
+
   it('draws a composed card’s elements and its open and copy buttons in a section', async () => {
     const card = {
       type: 'composed',
@@ -65,19 +73,96 @@ describe('composed cards on desktop', () => {
     expect(html.match(/<button[^>]*>Copy<\/button>/g)).toHaveLength(1)
   })
 
-  it('shows the Markdown whole for what only Conduit’s chat can answer: fields, taps, sends and app links', () => {
-    const asks = [
+  it('draws fields, taps, sends, run buttons, state, code and binds, and shows the Markdown whole for app links', () => {
+    const drawn = [
       { kind: 'field', id: 'when', input: 'date' },
+      { kind: 'field', id: 'n', input: 'slider', min: 1, max: 9 },
+      { kind: 'field', id: 's', input: 'stepper', step: 0.5 },
+      { kind: 'field', id: 'size', input: 'segmented', options: ['S', 'M', 'L'] },
       { kind: 'button', label: 'Book', action: 'tap', id: 'book' },
       { kind: 'button', label: 'Ask', action: 'send', target: 'Book it' },
-      { kind: 'button', label: 'Map', action: 'open', target: 'maps:?q=Cafe' }
+      { kind: 'button', label: 'Go', action: 'run', on: 'go' },
+      { kind: 'text', text: 'Hi', bind: [{ to: 'text', expr: 'n' }] }
     ]
-    for (const item of asks) {
-      const card = { type: 'composed', sections: [{ items: [{ kind: 'text', text: 'Hi' }, item] }] }
+    for (const item of drawn) {
+      const card = { type: 'composed', state: [{ name: 'n', number: 1 }], code: 'function go() {}', sections: [{ items: [{ kind: 'text', text: 'Hi' }, item] }] }
+      expect(boardFrom('conduit_show', { ok: true, cards: [card], markdown: 'fallback' }, undefined)?.cards).toHaveLength(1)
+    }
+    const waiting = [
+      { sections: [{ items: [{ kind: 'text', text: 'Hi' }, { kind: 'button', label: 'Map', action: 'open', target: 'maps:?q=Cafe' }] }] },
+    ]
+    for (const shape of waiting) {
+      const card = { type: 'composed', ...shape }
       expect(boardFrom('conduit_show', { ok: true, cards: [card], markdown: 'fallback' }, undefined)).toMatchObject({ cards: [], markdown: 'fallback' })
     }
-    const tapping = { ...drafted('T', 'x'), actions: [{ label: 'Done', action: 'tap', id: 'done' }] }
-    expect(boardFrom('conduit_show', { ok: true, cards: [tapping], markdown: 'fallback' }, undefined)).toMatchObject({ cards: [] })
+  })
+
+  it('draws sliders, steppers and segmented choices at their starting values', async () => {
+    const card = {
+      type: 'composed',
+      sections: [
+        {
+          items: [
+            { kind: 'field', id: 'n', label: 'Guests', input: 'slider', min: 1, max: 9, value: '4' },
+            { kind: 'field', id: 's', label: 'Hours', input: 'stepper', min: 0, max: 1, step: 0.5 },
+            { kind: 'field', id: 'size', label: 'Size', input: 'segmented', options: ['S', 'M', 'L'], value: 'M' }
+          ]
+        }
+      ]
+    }
+    const html = await draw(boardFrom('conduit_show', { ok: true, cards: [card], markdown: 'fallback' }, undefined))
+    expect(html).toMatch(/<input type="range" aria-label="Guests" min="1" max="9" step="1" value="4"/)
+    // The stepper starts at its min, and can't go below it.
+    expect(html).toMatch(/role="group" aria-label="Hours"><button[^>]*disabled=""[^>]*>−<\/button><span aria-live="polite">0<\/span>/)
+    expect(html).toContain('aria-pressed="true" class="chip on">M</button>')
+    expect(html).toContain('aria-pressed="false" class="chip">S</button>')
+  })
+
+  it('steps by values the step allows, to the very ends of its range, and never shows a value that isn’t a number', async () => {
+    const card = {
+      type: 'composed',
+      sections: [
+        {
+          items: [
+            { kind: 'field', id: 'a', label: 'Tenths', input: 'stepper', min: 0.1, max: 0.3, step: 0.2 },
+            { kind: 'field', id: 'b', label: 'Odd', input: 'stepper', min: 2, value: '4x' },
+            { kind: 'field', id: 'c', label: 'Fine', input: 'stepper', min: 0.05, max: 0.15, step: 0.1 },
+            { kind: 'field', id: 'd', label: 'Far', input: 'slider', value: '250' }
+          ]
+        }
+      ]
+    }
+    const html = await draw(boardFrom('conduit_show', { ok: true, cards: [card], markdown: 'fallback' }, undefined))
+    // 0.1 + 0.2 is 0.3, inside max: Increase is on.
+    expect(html).toMatch(/aria-label="Tenths"><button[^>]*disabled=""[^>]*>−<\/button><span aria-live="polite">0.1<\/span><button type="button" class="chip" aria-label="Increase">/)
+    expect(html).toMatch(/aria-label="Odd"><button[^>]*>−<\/button><span aria-live="polite">2<\/span>/)
+    // From 0.05 by 0.1 the next is 0.15, inside max.
+    expect(html).toMatch(/aria-label="Fine"><button[^>]*disabled=""[^>]*>−<\/button><span aria-live="polite">0.05<\/span><button type="button" class="chip" aria-label="Increase">/)
+    // A slider with no max reaches its value, and shows what its thumb does.
+    expect(html).toMatch(/aria-label="Far" min="0" max="250" step="1" value="250"/)
+    expect(html).not.toContain('NaN')
+  })
+
+  it('nests sections inside earlier ones, as grids and as tabs showing one at a time', async () => {
+    const card = {
+      type: 'composed',
+      sections: [
+        { id: 'top', items: [{ kind: 'text', text: 'Plan' }] },
+        { id: 'grid', in: 'top', layout: 'grid', columns: 3, items: [{ kind: 'metric', label: 'A', value: '1' }, { kind: 'metric', label: 'B', value: '2' }] },
+        { id: 'tabs', layout: 'tabs', items: [] },
+        { in: 'tabs', label: 'Monday', items: [{ kind: 'text', text: 'Gym' }] },
+        { in: 'tabs', label: 'Tuesday', items: [{ kind: 'text', text: 'Swim' }] }
+      ]
+    }
+    const board = boardFrom('conduit_show', { ok: true, cards: [card], markdown: 'fallback' }, undefined)
+    expect(board?.cards).toHaveLength(1)
+    const html = await draw(board)
+    // The grid sits inside the first section, after its own text.
+    expect(html).toMatch(/Plan<\/div><div class="shown-composed-grid" style="grid-template-columns:repeat\(3, minmax\(0, 1fr\)\)">/)
+    expect(html).toContain('role="tab" aria-selected="true" class="chip on">Monday</button>')
+    expect(html).toContain('role="tab" aria-selected="false" class="chip">Tuesday</button>')
+    expect(html).toContain('Gym')
+    expect(html).not.toContain('Swim')
   })
 
   it('draws a composed card’s text even without a Markdown when its image isn’t on https', () => {

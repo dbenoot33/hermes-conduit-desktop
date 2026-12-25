@@ -89,7 +89,7 @@ const mark = (p: Page, box: number[] | null | undefined) =>
 
 export function electronSceneRenderer(): SceneRenderer {
   return {
-    async render(url, out, { tools, size, fps, isStale, onProgress, full }) {
+    async render(url, out, { tools, size, fps, isStale, onProgress, full, encoder: pinned }) {
       const p = await open(url, size)
       const tmp = out + '.part.mp4'
       let enc: ReturnType<typeof encoder> | null = null
@@ -99,7 +99,7 @@ export function electronSceneRenderer(): SceneRenderer {
         const dur = Number(await p.win.webContents.executeJavaScript('window.__studio.dur', true))
         const frames = Math.round(dur * fps)
         if (!(frames > 0)) throw new Error('the scene reports no duration')
-        enc = encoder(tools, tmp, previewSize(size, full), fps)
+        enc = encoder(tools, tmp, previewSize(size, full), fps, pinned)
         for (let i = 0; i < frames; i++) {
           if (isStale() || p.win.isDestroyed()) {
             await enc.abort()

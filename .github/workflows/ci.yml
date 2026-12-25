@@ -33,6 +33,12 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      # An interactive card's code runs in the plugin's cards/runtime.js; src/shared/cards/runtime.js is its copy. A copy
+      # that is only behind warns; one the plugin never had fails. The token reads the plugin's history.
+      - name: Card runtime matches the plugin's
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/check-card-runtime.mjs
       - run: pnpm test
       - run: pnpm build
       # Studio's engine for a Hermes host (src/host): one file the plugin carries, started under the oldest Node it allows
@@ -70,8 +76,11 @@ jobs:
   # Which systems a PR packages on. A PR that only touches the website demo
   # or the tests can't change what the installers hold, so it packages on
   # Linux alone and doesn't wait in the account's queue of five Mac runners
-  # (shared with the phone's Smoke builds). Every other PR, and every push to
-  # main, packages on all three.
+  # (shared with the phone's Smoke builds). A fork's PR leaves out the Mac
+  # unless its author is a trusted contributor or it has the run-review label:
+  # one contributor's 20 PRs held that queue for hours (Eric, 2026-12-23).
+  # Adding the label runs CI again (opencode-review.yml's mac-build). Every
+  # other PR, and every push to main, packages on all three.
   package-targets:
     name: Package targets
     runs-on: ubuntu-latest
@@ -87,6 +96,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
+          # This repository's own branch, or a trusted contributor's fork: the
+          # list is opencode-review.yml's, and the two must match.
+          TRUSTED: ${{ github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON('["malaiwah", "Slaymish", "mkslzk", "XRGC-Digital"]'), github.event.pull_request.user.login) }}
         run: |
           all='["windows-latest","macos-latest","ubuntu-latest"]'
           if [ "$EVENT" != pull_request ]; then echo "os=$all" >> "$GITHUB_OUTPUT"; exit 0; fi
@@ -98,9 +110,17 @@ jobs:
           if [ -n "$files" ] && [ -z "$other" ]; then
             echo "Only the demo or tests changed: packaging on Linux alone."
             echo 'os=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
-          else
-            echo "os=$all" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if [ "$TRUSTED" != true ]; then
+            # Read now, not from the event: a rerun keeps the event it began with.
+            labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '.labels[].name')
+            if ! grep -qx run-review <<<"$labels"; then
+              echo "::notice::Not packaged on a Mac: a maintainer adds the run-review label to start that."
+              all='["windows-latest","ubuntu-latest"]'
+            fi
+          fi
+          echo "os=$all" >> "$GITHUB_OUTPUT"
 
   package:
     name: Package (${{ matrix.os }})
@@ -125,6 +145,13 @@ jobs:
         run: pnpm package
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Check static AppImage and sandboxed launch
+        if: runner.os == 'Linux'
+        run: |
+          # Test the native install on the disposable Ubuntu runner, with its
+          # user-namespace restrictions intact. Never run Conduit as root.
+          sudo apt-get install -y x11-utils ./release/Conduit-linux-amd64.deb
+          xvfb-run -a bash scripts/check-appimage.sh /opt/Conduit/conduit-desktop
       # Issue 902: the packed universal launcher must carry a Mach-O UUID of its
       # own (scripts/mac-executable-uuid.mjs), never Electron's stock one, and
       # still have a valid signature after the patch.
@@ -142,6 +169,13 @@ jobs:
           # Verified as a copy: in place, codesign checks the whole unsigned app.
           cp "$app/Contents/MacOS/Conduit" "$RUNNER_TEMP/Conduit"
           codesign --verify --verbose --all-architectures "$RUNNER_TEMP/Conduit"
+      # Issue 2401: Control from Hermes' driver must start from the copy Conduit
+      # downloads, on a Mac with no CuaDriver.app in /Applications.
+      - name: Mac driver starts from Conduit's copy
+        if: runner.os == 'macOS'
+        run: pnpm exec vitest run test/pcDriver.live.test.ts
+        env:
+          MAC_DRIVER_E2E: '1'
       - uses: actions/upload-artifact@v4
         with:
           name: conduit-${{ runner.os }}
@@ -149,5 +183,6 @@ jobs:
             release/*.exe
             release/*.dmg
             release/*.AppImage
+            release/*.deb
           if-no-files-found: error
           retention-days: 14

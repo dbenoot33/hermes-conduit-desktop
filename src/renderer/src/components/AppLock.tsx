@@ -40,7 +40,7 @@ export function AppLockSetting() {
           {useName(kind)}
         </label>
         <p className="meta">
-          {kind === 'touch-id' ? t('Touch ID unlocks the saved sign-in when Conduit opens.') : t('Windows Hello unlocks the saved sign-in when Conduit opens.')}
+          {kind === 'touch-id' ? t('Touch ID unlocks the saved sign-in when CollaborativeIA opens.') : t('Windows Hello unlocks the saved sign-in when CollaborativeIA opens.')}
         </p>
       </dd>
     </>
@@ -63,7 +63,7 @@ export function LockedScreen() {
   }
   return (
     <div className="locked-screen">
-      <h1>{t('Conduit is locked')}</h1>
+      <h1>{t('CollaborativeIA is locked')}</h1>
       <p className="meta">{t('Your saved Hermes sign-ins open once you unlock.')}</p>
       <button className="primary" disabled={busy} onClick={() => void unlock()}>
         {kind === 'windows-hello' ? t('Unlock with Windows Hello') : t('Unlock with Touch ID')}

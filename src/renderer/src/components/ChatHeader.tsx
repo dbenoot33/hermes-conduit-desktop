@@ -47,6 +47,7 @@ export function ChatHeader({
   working,
   workItem,
   subtitle,
+  back,
   call,
   newWindow,
   browser,
@@ -67,6 +68,8 @@ export function ChatHeader({
    * and Alt+Left press it, as a Back on screen (desktop#755).
    */
   subtitle?: { text: string; title?: string; onClick?: () => void; back?: boolean }
+  /** A Back chevron before the title, where a pane stands in a list's place (a workstream in the Work panel). */
+  back?: { label: string; title?: string; onClick: () => void }
   call?: HeaderCall
   newWindow?: HeaderButton
   /** The bot's browser: beside the chat or in its own window, as Settings › Browser & this computer picks. */
@@ -109,6 +112,11 @@ export function ChatHeader({
   }, [items === null, closeMore])
   return (
     <div className={`chat-head soft${fold === 'full' ? '' : ` ${fold}`}`} ref={headRef}>
+      {back ? (
+        <button className="staged-remove chat-back" data-back aria-label={back.label} title={back.title ?? back.label} onClick={back.onClick}>
+          <Icon name="back" />
+        </button>
+      ) : null}
       <div className="chat-titles">
         <div className="chat-title-line">
           {title ? (

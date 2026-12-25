@@ -6,6 +6,7 @@
  * chat … -q "Message from …"` run. Neither is something the user typed or
  * ran, so the chat shows "Message from Atlas" and "Messaged Atlas".
  */
+import { lookFailed } from './lookedAt'
 
 export interface Inbound {
   /** The name the sender signed with. */
@@ -64,9 +65,22 @@ function json(input: string): Record<string, unknown> | null {
   }
 }
 
-/** The delivery a `message_agent` call or a terminal or process run made, or null. */
-export function delivery(toolName: string, input?: string): Delivery | null {
-  if (!input || input.length > SCAN_LIMIT) return null
+/**
+ * Whether a call's result (as the card shows it) is a failure: an error, or a command that didn't end with 0. The
+ * phone's `failed`; either way nothing reached the teammate (hermes-conduit#5368).
+ */
+function failed(result: string | undefined): boolean {
+  if (!result?.startsWith('{') || result.length > SCAN_LIMIT) return false
+  if (lookFailed(result)) return true
+  const answer = json(result)
+  if (answer) return typeof answer.exit_code === 'number' && answer.exit_code !== 0
+  // Cut short to be shown (toolDetail): its own keys stand two spaces in.
+  return /^ {2}"exit_code": -?0*[1-9]/m.test(result)
+}
+
+/** The delivery a `message_agent` call or a terminal or process run made, or null; one that failed (`result`) made none. */
+export function delivery(toolName: string, input?: string, result?: string): Delivery | null {
+  if (!input || input.length > SCAN_LIMIT || failed(result)) return null
   switch (toolName.trim().toLowerCase()) {
     case 'message_agent': {
       const args = json(input)
@@ -75,20 +89,29 @@ export function delivery(toolName: string, input?: string): Delivery | null {
       const message = typeof args?.message === 'string' ? args.message.trim() : ''
       return { target, message: message || undefined }
     }
-    case 'terminal':
-    case 'process': {
+    case 'terminal': {
       const args = json(input)
-      const command = typeof args?.command === 'string' ? args.command : input
-      if (!/message from/i.test(command)) return null
-      const match = DELIVERY_COMMAND.exec(command)
-      if (!match?.[2]) return null
-      const sent = match[4]?.replace(/\\"/g, '"').replace(/\\'/g, "'")
-      const message = sent ? (inbound(sent)?.body ?? sent) : undefined
-      return { target: match[2].toLowerCase(), message: message || undefined }
+      return commandDelivery(typeof args?.command === 'string' ? args.command : input)
+    }
+    // Typed into a background terminal: a write's or submit's text is in `data`.
+    case 'process':
+    case 'process_manage': {
+      const args = json(input)
+      return (args?.action === 'write' || args?.action === 'submit') && typeof args.data === 'string' ? commandDelivery(args.data) : null
     }
     default:
       return null
   }
+}
+
+/** The delivery a shell command makes. */
+function commandDelivery(command: string): Delivery | null {
+  if (!/message from/i.test(command)) return null
+  const match = DELIVERY_COMMAND.exec(command)
+  if (!match?.[2]) return null
+  const sent = match[4]?.replace(/\\"/g, '"').replace(/\\'/g, "'")
+  const message = sent ? (inbound(sent)?.body ?? sent) : undefined
+  return { target: match[2].toLowerCase(), message: message || undefined }
 }
 
 /** A bot's shown name for a routing key or signed handle: its title when the roster names it, else the key as written. */
@@ -101,10 +124,12 @@ export function teammateName(key: string, roster: { name: string; title: string 
 /** What the fold reads of a transcript row. */
 export interface FoldableItem {
   kind: string
+  commentaryOf?: string
   key: string
   text?: string
   name?: string
   args?: string
+  result?: string
   streaming?: boolean
 }
 
@@ -124,7 +149,7 @@ export function teammateReplies(items: readonly FoldableItem[]): Map<string, str
       answering = null
       const from = inbound(item.text ?? '')
       if (from && !dispatched(items.slice(0, index), [from.handle, from.sender])) answering = from.sender
-    } else if (item.kind === 'assistant' && answering && !item.streaming) {
+    } else if (item.kind === 'assistant' && !item.commentaryOf && answering && !item.streaming) {
       replies.set(item.key, answering)
     }
   })
@@ -141,7 +166,7 @@ function dispatched(earlier: readonly FoldableItem[], keys: string[]): boolean {
       const from = inbound(item.text ?? '')
       if (!from || wanted.has(agentKey(from.handle)) || wanted.has(agentKey(from.sender))) return false
     } else if (item.kind === 'tool' && item.name) {
-      const sent = delivery(item.name, item.args)
+      const sent = delivery(item.name, item.args, item.result)
       if (sent && wanted.has(sent.target)) return true
     }
   }

@@ -294,7 +294,7 @@ describe('Edit Bot’s Default working directory', () => {
     })
     act(() => button('Use This Folder').click())
     await settle()
-    expect(configPuts).toEqual([{ profile: 'atlas', config: { terminal: { cwd: '/home/eric/projects', backend: 'local' } } }])
+    expect(configPuts).toEqual([{ profile: 'atlas', config: { terminal: { cwd: '/home/eric/projects' } } }])
     expect(shown()).toBe('/home/eric/projects')
   })
 

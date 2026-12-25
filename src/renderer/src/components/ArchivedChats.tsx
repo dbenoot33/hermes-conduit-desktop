@@ -88,7 +88,7 @@ const emptyView = (host: string): View => ({
   actionErrors: new Map()
 })
 
-/** Keep model names from the dashboard for search and drop live pinned backfill rows (`archived: false`). */
+/** Drop live pinned backfill rows (`archived: false`); the row carries its own model for search. */
 function archivedPage(body: unknown): { rows: ArchivedRow[]; rawCount: number } {
   const sessions = Array.isArray(body)
     ? body
@@ -100,20 +100,7 @@ function archivedPage(body: unknown): { rows: ArchivedRow[]; rawCount: number } 
     const flag = (item as { archived?: unknown }).archived
     return flag === undefined || flag === true || flag === 1
   })
-  const models = new Map<string, string>()
-  for (const item of archived) {
-    const id = 'id' in item && typeof item.id === 'string' ? item.id : 'session_id' in item && typeof item.session_id === 'string' ? item.session_id : ''
-    const model = 'model' in item && typeof item.model === 'string' ? item.model : 'model_id' in item && typeof item.model_id === 'string' ? item.model_id : ''
-    const profile = 'profile' in item && typeof item.profile === 'string' && item.profile ? item.profile : 'default'
-    if (id && model) models.set(`${profile.toLowerCase()}\0${id}`, model)
-  }
-  return {
-    rawCount: archived.length,
-    rows: rowsFromResponse({ sessions: archived }).map(row => {
-      const model = models.get(rowKey(row))
-      return model ? { ...row, model } : row
-    })
-  }
+  return { rawCount: archived.length, rows: rowsFromResponse({ sessions: archived }) }
 }
 
 /** Offsets and totals can arrive as JSON numbers or numeric strings. */

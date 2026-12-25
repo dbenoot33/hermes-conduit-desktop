@@ -8,20 +8,25 @@
  * (the log) is kept behind More > Activity, not here.
  */
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { STUDIO_FPS, clipFrame, lastSaid, roomTalk, type AgentView, onWork, passAfter, passBefore, shownState, stepCount, studioFileUrl, type Anchor, type Change, type Note, type ShelfItem, type ShelfMark, type StudioView } from '@shared/studio'
+import { STUDIO_FPS, clipFrame, lastSaid, roomTalk, type AgentView, onWork, passAfter, passBefore, shelfState, shownState, stepCount, studioFileUrl, type Anchor, type Change, type Note, type ShelfItem, type ShelfMark, type StudioView } from '@shared/studio'
 import { t } from '@shared/i18n'
+import { IPC } from '@shared/ipc'
 import { host } from './api'
+import { ApprovalNote, ApproveButton, canApprove, shelfApproval, useApproval } from './approvals'
 import { Ic } from './icons'
 import { kindWord } from './KindSwitch'
 import { timecode } from './Timecode'
 import type { Here } from './Film'
-import { stateWord as shelfWord } from './Shelf'
+import { ClipStill, stateWord as shelfWord } from './Shelf'
 import { Shape, toolWord } from './Held'
 import { ago, DidLine } from './did'
 import { AgentFace, useLookOf } from './looks'
+import { WEBVIEW_POPUPS } from '../state/webviewPopups'
+import { useFrameAt, type TellFrameAt } from '../state/frameAt'
 
 const AUDIO = /^(mp3|wav|m4a|aac|ogg|flac)$/
 const PICTURE = /^(png|jpe?g|webp|gif)$/
+const VIDEO = /^(mp4|mov|webm|m4v)$/
 
 /** A shot as the person knows it: its number in the Working Cut (the scene's id when it isn't in it). */
 const shotOf = (v: StudioView, scene: string | undefined): string => {
@@ -73,6 +78,15 @@ function moved(v: StudioView, ch: Anchor): string | null {
 
 const TAB = 'conduit.studio.sideTab'
 
+/** Approve on what an agent put up, as the Shelf's own does it: one press counts in both. A shorter word than there: the card is narrow. */
+function RoomApprove({ v, e }: { v: StudioView; e: ShelfItem }) {
+  return <ApproveButton a={useApproval(v, shelfApproval(v, e), 'room')} disabled={!canApprove(v, e)} tight label={shelfState(e) === 'said' ? t('Confirm') : t('Approve')} />
+}
+
+function RoomApprovalNote({ v, e }: { v: StudioView; e: ShelfItem }) {
+  return <ApprovalNote a={useApproval(v, shelfApproval(v, e), 'room')} />
+}
+
 export function Side({
   v,
   to,
@@ -83,7 +97,8 @@ export function Side({
   onCompare,
   onShelf,
   onWidth,
-  shownKey
+  shownKey,
+  away = false
 }: {
   v: StudioView
   to: string | undefined
@@ -97,6 +112,8 @@ export function Side({
   onShelf: (id: string, t?: number, note?: string) => void
   /** The panel's width as the person drags its edge (null: back to the usual width). */
   onWidth?: (w: number | null) => void
+  /** Folded away: kept, so the Room's chat is there when the panel opens again, but not drawn. */
+  away?: boolean
 }) {
   const lookOf = useLookOf(v.agents)
   const act = (a: Parameters<ReturnType<typeof host>['act']>[1]) => void host().act(v.id, a)
@@ -120,6 +137,14 @@ export function Side({
   const chatWith = target?.kind === 'hermes' ? target : undefined
   // an agent Studio runs (Claude Code, Codex): its conversation, shown whole in the Room
   const streamWith = target && roomTalk(target) === 'stream' ? target : undefined
+  // the Room's conversation stays open while Your changes shows, so coming back to the Room doesn't load the chat
+  // page again: kept for the agent the Room last showed, let go when another agent is picked, even back again
+  const roomWith = chatWith ?? streamWith
+  const [keptRoom, setKeptRoom] = useState<string | null>(null)
+  const keepRoom = tab === 'room' ? (roomWith?.id ?? null) : roomWith?.id === keptRoom ? keptRoom : null
+  if (keepRoom !== keptRoom) setKeptRoom(keepRoom)
+  const roomAway = tab !== 'room'
+  const roomKept = !!roomWith && (!roomAway || roomWith.id === keptRoom)
   const [filmNote, setFilmNote] = useState<string | null>(null)
   const addFilmNote = async () => {
     if (!filmNote?.trim()) return setFilmNote(null)
@@ -161,7 +186,7 @@ export function Side({
           </div>
           {x.e.note ? <div className="text">{x.e.note}</div> : null}
           <div className="card shelf row">
-            {PICTURE.test(x.e.kind) ? <img src={studioFileUrl(v, x.e.file) ?? ''} alt="" /> : x.e.kind === 'mp4' ? <video src={studioFileUrl(v, x.e.file) ?? ''} muted /> : <span className="chip">{x.e.kind}</span>}
+            {PICTURE.test(x.e.kind) ? <img src={studioFileUrl(v, x.e.file) ?? ''} alt="" /> : VIDEO.test(x.e.kind) ? <ClipStill v={v} e={x.e} className="clip-still" /> : <span className="chip">{x.e.kind}</span>}
             <div className="grow">
               <button className="link" title={t('Review it on the shelf')} onClick={() => onShelf(x.e.id)}>
                 <b>{x.e.title}</b>
@@ -170,12 +195,13 @@ export function Side({
               <div className="dim">{t('Shelf · {state}', { state: shelfWord(x.e) })}</div>
             </div>
             <div className="col">
-              {x.e.approved ? null : <button onClick={() => act({ op: 'approve-asset', id: x.e.id })}>{t('Approve')}</button>}
+              {x.e.approved ? null : <RoomApprove v={v} e={x.e} />}
               <button title={t('Add a change that uses this')} onClick={() => act({ op: 'change', where: 'shelf', asset: x.e.id, text: AUDIO.test(x.e.kind) ? t('Use this as the music instead') : t('Use this') })}>
                 {t('Use it…')}
               </button>
             </div>
           </div>
+          <RoomApprovalNote v={v} e={x.e} />
         </div>
       </div>
     ) : (
@@ -286,7 +312,7 @@ export function Side({
   )
 
   return (
-    <aside className="side" aria-label={t('Your changes and the room')}>
+    <aside className={'side' + (away ? ' away' : '')} aria-label={t('Your changes and the room')} inert={away || undefined}>
       {onWidth ? <SideGrip onWidth={onWidth} /> : null}
       <div className="side-tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'changes'} className={tab === 'changes' ? 'on' : ''} onClick={() => pick('changes')}>
@@ -299,115 +325,118 @@ export function Side({
           {live.some(a => shownState(a) === 'working') ? <span className="live-dot" title={t('An agent is working')} /> : null}
         </button>
       </div>
-      {tab === 'changes' ? (
-        <div className="side-scroll" role="tabpanel">
-          {open.length ? null : <div className="dim empty">{t('Nothing waiting. Hold a frame on the Stage, select a range on the Cut or the music, or use something on the shelf, and choose Add.')}</div>}
-          {onHere.length ? <div className="group">{t('On this frame')}</div> : null}
-          {onHere.map(card)}
-          {onHere.length && rest(drafts).length ? <div className="group">{t('Elsewhere')}</div> : null}
-          {rest(drafts).map(card)}
-          {ready < drafts.length ? <div className="dim">{t('{n} still need a line on what to do.', { n: drafts.length - ready })}</div> : null}
-          {rest(kept).length ? (
-            <div className="group">
-              <Ic n="lock" s={12} />
-              {t('Pinned · agents keep these')}
-            </div>
-          ) : null}
-          {rest(kept).map(card)}
-          {rest(looks).length ? <div className="group">{t('Just looking · not sent')}</div> : null}
-          {rest(looks).map(card)}
-          {v.cuts.working?.file ? (
-            filmNote === null ? (
-              <button className="ghost film-note" onClick={() => setFilmNote('')}>
-                <Ic n="plus" s={13} />
-                {t('Add a note for the whole film')}
-              </button>
-            ) : (
-              <div className="card ch k-change">
-                <div className="where">{t('The whole film')}</div>
-                <textarea
-                  autoFocus
-                  rows={2}
-                  value={filmNote}
-                  placeholder={t('What should change across the film? Enter adds it')}
-                  onChange={e => setFilmNote(e.target.value)}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter' && !e.shiftKey) (e.preventDefault(), void addFilmNote())
-                    if (e.key === 'Escape') setFilmNote(null)
-                  }}
-                  onBlur={() => void addFilmNote()}
-                />
+      <div className="side-panes">
+        {tab === 'changes' ? (
+          <div className="side-scroll" role="tabpanel">
+            {open.length ? null : <div className="dim empty">{t('Nothing waiting. Hold a frame on the Stage, select a range on the Cut or the music, or use something on the shelf, and choose Add.')}</div>}
+            {onHere.length ? <div className="group">{t('On this frame')}</div> : null}
+            {onHere.map(card)}
+            {onHere.length && rest(drafts).length ? <div className="group">{t('Elsewhere')}</div> : null}
+            {rest(drafts).map(card)}
+            {ready < drafts.length ? <div className="dim">{t('{n} still need a line on what to do.', { n: drafts.length - ready })}</div> : null}
+            {rest(kept).length ? (
+              <div className="group">
+                <Ic n="lock" s={12} />
+                {t('Pinned · agents keep these')}
               </div>
-            )
-          ) : null}
-          {threads.length ? <div className="group">{t('Sent and suggested')}</div> : null}
-          {threads.map(n => (
-            <Thread key={n.id} v={v} n={n} live={live} nameOf={nameOf} onJump={onJump} onCompare={onCompare} onMark={n.asset ? m => onShelf(n.asset!.id, m.t, n.id) : undefined} />
-          ))}
-        </div>
-      ) : chatWith || streamWith ? (
-        <div className="side-room" role="tabpanel">
-          <div className="room-agents">{live.map(agentCard)}</div>
-          {chatWith ? <FilmChat key={chatWith.id} v={v} agent={chatWith} /> : <AgentChat key={streamWith!.id} v={v} agent={streamWith!} />}
-          {beside.length ? (
-            <details className="room-also">
-              <summary>{t('Also in this film · {n}', { n: beside.length })}</summary>
-              <div className="feed">{beside.map(feedItem)}</div>
-            </details>
-          ) : null}
-        </div>
-      ) : (
-        <div className="side-scroll" role="tabpanel" ref={room} onScroll={e => (atEnd.current = e.currentTarget.scrollHeight - e.currentTarget.scrollTop - e.currentTarget.clientHeight < 40)}>
-          {live.length ? (
-            live.map(agentCard)
-          ) : (
-            <div className="agent none">
-              <div className="grow dim">{t('No agent is in this production yet.')}</div>
-              <button onClick={onAgents}>{t('Bring in an agent')}</button>
-            </div>
-          )}
-          {gone.length ? (
-            <div className="ended">
-              <span className="dim small">{t('Ended:')}</span>
-              {gone.map(a => (
-                <span key={a.id} className="chip" title={a.name}>
-                  <span className="name">{a.name}</span>
-                  {v.home ? null : (
-                    <button className="x" title={t('forget')} aria-label={`${t('forget')} ${a.name}`} onClick={() => act({ op: 'forget-agent', agent: a.id })}>
-                      ×
-                    </button>
-                  )}
-                </span>
-              ))}
-            </div>
-          ) : null}
-
-          {v.rendering || v.queue.length ? (
-            <div className="agent studio-work working">
-              <span className="face working" style={{ ['--face' as string]: 'var(--blue)' }}>
-                <Ic n="film" s={13} />
-              </span>
-              <div className="grow">
-                <div className="row">
-                  <b className="grow">{v.rendering ? t('Rendering {shot}', { shot: shotOf(v, v.rendering.id) || v.rendering.id }) : t('{n} waiting to render', { n: v.queue.length })}</b>
-                  {v.rendering ? <span className="state blue">{Math.round(v.rendering.progress * 100)}%</span> : null}
+            ) : null}
+            {rest(kept).map(card)}
+            {rest(looks).length ? <div className="group">{t('Just looking · not sent')}</div> : null}
+            {rest(looks).map(card)}
+            {v.cuts.working?.file ? (
+              filmNote === null ? (
+                <button className="ghost film-note" onClick={() => setFilmNote('')}>
+                  <Ic n="plus" s={13} />
+                  {t('Add a note for the whole film')}
+                </button>
+              ) : (
+                <div className="card ch k-change">
+                  <div className="where">{t('The whole film')}</div>
+                  <textarea
+                    autoFocus
+                    rows={2}
+                    value={filmNote}
+                    placeholder={t('What should change across the film? Enter adds it')}
+                    onChange={e => setFilmNote(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && !e.shiftKey) (e.preventDefault(), void addFilmNote())
+                      if (e.key === 'Escape') setFilmNote(null)
+                    }}
+                    onBlur={() => void addFilmNote()}
+                  />
                 </div>
-                {v.rendering ? (
-                  <span className="bar-line" role="progressbar" aria-label={t('Rendering {shot}', { shot: shotOf(v, v.rendering.id) || v.rendering.id })} aria-valuenow={Math.round(v.rendering.progress * 100)} aria-valuemin={0} aria-valuemax={100}>
-                    <i style={{ width: `${v.rendering.progress * 100}%` }} />
-                  </span>
-                ) : null}
-                <div className="dim small">{v.rendering && v.queue.length ? t('Studio · {n} more after it', { n: v.queue.length }) : t('Studio')}</div>
-              </div>
-            </div>
-          ) : null}
-
-          <div className="feed" aria-label={t('What was said')}>
-            {feed.length ? null : <div className="dim empty">{t('Nothing sent yet.')}</div>}
-            {feed.map(feedItem)}
+              )
+            ) : null}
+            {threads.length ? <div className="group">{t('Sent and suggested')}</div> : null}
+            {threads.map(n => (
+              <Thread key={n.id} v={v} n={n} live={live} nameOf={nameOf} onJump={onJump} onCompare={onCompare} onMark={n.asset ? m => onShelf(n.asset!.id, m.t, n.id) : undefined} />
+            ))}
           </div>
-        </div>
-      )}
+        ) : null}
+        {roomKept ? (
+          <div className={'side-room' + (roomAway ? ' away' : '')} role="tabpanel" inert={roomAway || undefined}>
+            <div className="room-agents">{live.map(agentCard)}</div>
+            {chatWith ? <FilmChat key={chatWith.id} v={v} agent={chatWith} shown={!roomAway && !away} /> : <AgentChat key={streamWith!.id} v={v} agent={streamWith!} />}
+            {beside.length ? (
+              <details className="room-also">
+                <summary>{t('Also in this film · {n}', { n: beside.length })}</summary>
+                <div className="feed">{beside.map(feedItem)}</div>
+              </details>
+            ) : null}
+          </div>
+        ) : tab === 'room' ? (
+          <div className="side-scroll" role="tabpanel" ref={room} onScroll={e => (atEnd.current = e.currentTarget.scrollHeight - e.currentTarget.scrollTop - e.currentTarget.clientHeight < 40)}>
+            {live.length ? (
+              live.map(agentCard)
+            ) : (
+              <div className="agent none">
+                <div className="grow dim">{t('No agent is in this production yet.')}</div>
+                <button onClick={onAgents}>{t('Bring in an agent')}</button>
+              </div>
+            )}
+            {gone.length ? (
+              <div className="ended">
+                <span className="dim small">{t('Ended:')}</span>
+                {gone.map(a => (
+                  <span key={a.id} className="chip" title={a.name}>
+                    <span className="name">{a.name}</span>
+                    {v.home ? null : (
+                      <button className="x" title={t('forget')} aria-label={`${t('forget')} ${a.name}`} onClick={() => act({ op: 'forget-agent', agent: a.id })}>
+                        ×
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+
+            {v.rendering || v.queue.length ? (
+              <div className="agent studio-work working">
+                <span className="face working" style={{ ['--face' as string]: 'var(--blue)' }}>
+                  <Ic n="film" s={13} />
+                </span>
+                <div className="grow">
+                  <div className="row">
+                    <b className="grow">{v.rendering ? t('Rendering {shot}', { shot: shotOf(v, v.rendering.id) || v.rendering.id }) : t('{n} waiting to render', { n: v.queue.length })}</b>
+                    {v.rendering ? <span className="state blue">{Math.round(v.rendering.progress * 100)}%</span> : null}
+                  </div>
+                  {v.rendering ? (
+                    <span className="bar-line" role="progressbar" aria-label={t('Rendering {shot}', { shot: shotOf(v, v.rendering.id) || v.rendering.id })} aria-valuenow={Math.round(v.rendering.progress * 100)} aria-valuemin={0} aria-valuemax={100}>
+                      <i style={{ width: `${v.rendering.progress * 100}%` }} />
+                    </span>
+                  ) : null}
+                  <div className="dim small">{v.rendering && v.queue.length ? t('Studio · {n} more after it', { n: v.queue.length }) : t('Studio')}</div>
+                </div>
+              </div>
+            ) : null}
+
+            <div className="feed" aria-label={t('What was said')}>
+              {feed.length ? null : <div className="dim empty">{t('Nothing sent yet.')}</div>}
+              {feed.map(feedItem)}
+            </div>
+          </div>
+        ) : null}
+      </div>
       {tab === 'room' && live.length && !chatWith && !streamWith ? (
         <div className="send talk">
           {!drafts.length && error ? <div className="stale">{error}</div> : null}
@@ -806,12 +835,28 @@ function AgentChat({ v, agent }: { v: StudioView; agent: AgentView }) {
   )
 }
 
+/** The Studio window says where a film chat's frame sits, as the main window does for a docked chat. */
+const tellStudio: TellFrameAt = (frameId, at) => host().frameAt?.(frameId, at)
+
+/**
+ * Tells the film chat's page whether the Room is on screen, so it notifies, and counts nothing read, while it isn't.
+ * The main window's tellDockedShown, here because components/DockedChat.tsx brings the main window's kept hosts with it.
+ */
+function tellShown(frame: HTMLElement | null, shown: boolean): void {
+  const page = frame as (HTMLElement & { send(channel: string, ...args: unknown[]): unknown }) | null
+  try {
+    page?.send(IPC.dockedShown, shown)
+  } catch {
+    // Not attached yet: dom-ready tells it.
+  }
+}
+
 /**
  * A Hermes bot's chat for this film, as Conduit's own chat page docked here: the same messages and composer as
  * Conduit's chats (attachments, voice, slash commands, the model, Stop, approvals). Studio makes the chat the first
  * time, with the handoff from the chat the bot worked from before.
  */
-function FilmChat({ v, agent }: { v: StudioView; agent: AgentView }) {
+function FilmChat({ v, agent, shown }: { v: StudioView; agent: AgentView; shown: boolean }) {
   const [url, setUrl] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [tries, setTries] = useState(0)
@@ -843,7 +888,40 @@ function FilmChat({ v, agent }: { v: StudioView; agent: AgentView }) {
     el.addEventListener('did-fail-load', failed)
     return () => el.removeEventListener('did-fail-load', failed)
   }, [url, agent.name])
-  if (url) return <webview ref={view} className="film-chat" src={url} />
+  // the chat's Browser panel lays its page beside the chat here, so the bot's tab draws and its hands reach it
+  useFrameAt(view, tellStudio)
+  // kept while Your changes shows or the panel is folded, the page hears so: as it loads, when it asks, and as the
+  // Room shows or goes (the main window tells its docked chat the same)
+  const shownNow = useRef(shown)
+  shownNow.current = shown
+  useEffect(() => {
+    const el = view.current
+    if (!el || !url) return
+    const tell = () => tellShown(el, shownNow.current)
+    const heard = (e: Event) => {
+      const { channel, args } = e as Event & { channel?: string; args?: unknown[] }
+      if (channel === IPC.dockedToPane && args?.[0] === 'ask') tell()
+    }
+    el.addEventListener('dom-ready', tell)
+    el.addEventListener('ipc-message', heard)
+    return () => {
+      el.removeEventListener('dom-ready', tell)
+      el.removeEventListener('ipc-message', heard)
+    }
+  }, [url])
+  useEffect(() => {
+    if (url) tellShown(view.current, shown)
+  }, [url, shown])
+  // a chat that failed while kept away opens again as the Room comes back, as it did when the frame went with the tab
+  const failedAway = useRef(false)
+  useEffect(() => {
+    if (!shown) failedAway.current ||= !!error
+    else if (failedAway.current) {
+      failedAway.current = false
+      if (error) setTries(n => n + 1)
+    }
+  }, [shown, error])
+  if (url) return <webview ref={view} className="film-chat" {...WEBVIEW_POPUPS} src={url} />
   return (
     <div className="film-chat waiting">
       {error ? (

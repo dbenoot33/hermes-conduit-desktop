@@ -20,7 +20,7 @@
  * command approvals still judge each command before it's sent.
  */
 import { BrowserWindow, nativeTheme, screen } from 'electron'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import os from 'node:os'
 import { t } from '../shared/i18n'
 import type { ThisComputerSettings, ThisComputerState } from '../shared/ipc'
@@ -47,6 +47,8 @@ const DEFAULT_TIMEOUT_S = 180
 const MAX_TIMEOUT_S = 24 * 60 * 60
 /** No answer in this long is a no; Hermes itself gives up on an ask after ten minutes. */
 const ASK_TIMEOUT_MS = 9 * 60 * 1000
+/** What the phone's copy carries of the command or file: the plugin shows the start of it. */
+const PHONE_DETAIL_MAX = 4_000
 
 export type AskAnswer = 'once' | 'chat' | 'deny'
 
@@ -111,8 +113,219 @@ export interface AuthorityDeps {
   execHost: () => Pick<DeviceExecSpec, 'env' | 'isWindows' | 'spawnCwd'>
   run: (spec: DeviceExecSpec) => RunningDeviceExec
   ask: (ask: DeviceAsk, signal: AbortSignal) => Promise<AskAnswer>
+  /** The same ask on the phone, through the asking bot's plugin: the first answer counts (Eric 2026-12-24). */
+  phone?: PhoneAsks
+  /** Waits between reads of the phone's copy (tests make it instant). */
+  wait?: (ms: number) => Promise<void>
   changed: () => void
   now?: () => number
+}
+
+/** How the phone's copy of an ask stands: its answer, still waiting, taken back or run out, or no copy at all. */
+export type PhoneStatus = AskAnswer | 'waiting' | 'closed' | 'gone'
+
+/** What the phone's copy shows: the bot, the chat and the action, as the window here does. */
+export interface PhoneAskBody {
+  /** The copy's own, as the plugin knows it too: Hermes numbers its requests from one again after a restart. */
+  request: string
+  bot: string
+  session: string
+  call: string
+  summary: string
+  detail: string
+}
+
+/**
+ * The phone's copy of this computer's ask, kept by the asking bot's plugin (notifier `run-asks`: `POST /pc/asks`,
+ * `GET`/`POST`/`DELETE /pc/ask`), so the user answers wherever they are: the phone and this app are one user
+ * (Eric 2026-12-24). Every call may throw: a dashboard that's down, or a plugin without the routes.
+ */
+export interface PhoneAsks {
+  /**
+   * Its id, or '' when no phone answers these there (an older plugin or phone, none connected lately). Throws when
+   * the plugin may have kept it all the same: the copy then goes by its `request` (issue 2522).
+   */
+  keep: (host: string, profile: string, ask: PhoneAskBody) => Promise<string>
+  read: (host: string, profile: string, id: string) => Promise<PhoneStatus>
+  /** This computer's answer: the one that stands comes back (the phone may have answered first). */
+  settle: (host: string, profile: string, id: string, answer: AskAnswer) => Promise<PhoneStatus>
+  /** Hermes withdrew the ask, or its window went: the phone's copy goes too. */
+  withdraw: (host: string, profile: string, id: string) => Promise<void>
+}
+
+const PHONE_POLL_MS = 1_000
+const PHONE_POLL_MAX_MS = 8_000
+/** How long to wait before the next read of the phone's copy: doubled for each failure in a row. */
+export const phonePollDelay = (failures: number) => Math.min(PHONE_POLL_MAX_MS, PHONE_POLL_MS * 2 ** Math.max(0, failures))
+const PC_BASE = '/api/plugins/conduit_push/pc'
+const phonePath = (path: string, profile: string, query: Record<string, string> = {}) => {
+  const params = new URLSearchParams(query)
+  if (profile && profile !== 'default') params.set('profile', profile)
+  const text = params.toString()
+  return `${PC_BASE}${path}${text ? `?${text}` : ''}`
+}
+const statusOf = (body: unknown): PhoneStatus => {
+  const { status, scope } = (body ?? {}) as { status?: unknown; scope?: unknown }
+  if (status === 'allowed') return scope === 'once' ? 'once' : 'chat'
+  if (status === 'denied') return 'deny'
+  return status === 'waiting' || status === 'closed' ? status : 'gone'
+}
+
+/**
+ * The phone's copy through a dashboard's plugin, as this computer (Control from Hermes' id and name, so the
+ * computer's own dialog keeps it and another computer shows it). A plugin without the routes, or one that
+ * forgot the copy, answers 404: read as no copy.
+ */
+export function pluginPhoneAsks(
+  http: (host: string, method: string, path: string, body?: unknown) => Promise<unknown>,
+  computer: () => { id: string; name: string }
+): PhoneAsks {
+  return {
+    keep: async (host, profile, ask) => {
+      const me = computer()
+      try {
+        const kept = (await http(host, 'POST', phonePath('/asks', profile), { computer: me.id, name: me.name, ...ask })) as { id?: unknown }
+        return str(kept?.id)
+      } catch (error) {
+        const code = (error as { code?: unknown } | null)?.code
+        // Refused, so nothing was kept; anything else can come after it was.
+        if (typeof code === 'number' && code >= 400 && code < 500 && code !== 408) return ''
+        throw error
+      }
+    },
+    read: async (host, profile, id) => {
+      try {
+        return statusOf(await http(host, 'GET', phonePath('/ask', profile, { computer: computer().id, id })))
+      } catch (error) {
+        if ((error as { code?: unknown } | null)?.code === 404) return 'gone'
+        throw error
+      }
+    },
+    settle: async (host, profile, id, answer) =>
+      statusOf(
+        await http(host, 'POST', phonePath('/ask', profile), {
+          computer: computer().id,
+          id,
+          answer: answer === 'deny' ? 'denied' : 'allowed',
+          ...(answer === 'once' ? { scope: 'once' } : {})
+        })
+      ),
+    withdraw: async (host, profile, id) => {
+      try {
+        await http(host, 'DELETE', phonePath('/ask', profile, { computer: computer().id, id }))
+      } catch (error) {
+        // The plugin forgot the copy, or has no such route: there is none left to take back.
+        if ((error as { code?: unknown } | null)?.code !== 404) throw error
+      }
+    }
+  }
+}
+
+const never = <T>() => new Promise<T>(() => undefined)
+const answered = (status: PhoneStatus): status is AskAnswer => status === 'once' || status === 'chat' || status === 'deny'
+
+/**
+ * The ask here and on the phone at once (as Control from Hermes' askEverywhere): the window here, and the phone's
+ * copy once the plugin kept one. The phone's answer closes the window; the window's goes to the plugin, which says
+ * whether the phone got there first. A copy that ran out or was taken back leaves the window to decide. Hermes
+ * withdrawing the ask (`signal`) takes the copy back too.
+ *
+ * Taking the copy back can land in the outage that also refused the answer (a dashboard restart closes the
+ * socket and its HTTP routes): it is tried with the poll's backoff until the copy would have run out
+ * (`ASK_TIMEOUT_MS` after the plugin kept it), so a longer outage doesn't leave the old ask on the phone
+ * beside the new one Hermes asks once the dashboard is back (issue 2522).
+ *
+ * A copy whose id never came (the plugin kept it and its reply was lost) goes by the `request` it was sent with,
+ * which the plugin takes in the id's place. A plugin that didn't keep it, or an older one, says it's gone.
+ */
+export async function askHereAndOnPhone(
+  local: (signal: AbortSignal) => Promise<AskAnswer>,
+  phone: PhoneAsks | undefined,
+  where: { host: string; profile: string; body: PhoneAskBody },
+  signal: AbortSignal,
+  wait: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  now: () => number = Date.now
+): Promise<AskAnswer> {
+  const here = new AbortController()
+  const abort = () => here.abort()
+  signal.addEventListener('abort', abort, { once: true })
+  if (signal.aborted) here.abort()
+  const mine = local(here.signal).catch((): AskAnswer => 'deny')
+  if (!phone) return mine.finally(() => signal.removeEventListener('abort', abort))
+  const { host, profile, body } = where
+  let kept = ''
+  /** When the plugin kept the copy: it runs out `ASK_TIMEOUT_MS` later, and the take-back retries end there. */
+  let keptAt = 0
+  let settled = false
+  const takeCopyBack = (id: string | undefined) => {
+    if (!id) return
+    const deadline = (keptAt || now()) + ASK_TIMEOUT_MS
+    const attempt = (failures: number): void => {
+      void phone.withdraw(host, profile, id).catch(() => {
+        const delay = phonePollDelay(failures)
+        // No point retrying for a copy that will have run out before the next attempt.
+        if (now() + delay >= deadline) return
+        void wait(delay).then(() => attempt(failures + 1))
+      })
+    }
+    attempt(0)
+  }
+  const keeping = phone
+    .keep(host, profile, body)
+    .catch(() => body.request)
+    .then(id => {
+      kept = id
+      keptAt = now()
+      return id
+    })
+  const fromPhone = (async (): Promise<AskAnswer> => {
+    const id = await keeping
+    if (!id) return never()
+    let failures = 0
+    while (!settled) {
+      await wait(phonePollDelay(failures))
+      if (settled) break
+      let now: PhoneStatus
+      try {
+        now = await phone.read(host, profile, id)
+        if (settled) break
+        failures = 0
+      } catch {
+        // A dashboard that's down for a moment: read again, less often while it stays down.
+        failures++
+        continue
+      }
+      if (answered(now)) return now
+      // Taken back, run out or forgotten: the window alone decides.
+      if (now !== 'waiting') return never()
+    }
+    return never()
+  })()
+  try {
+    const first = await Promise.race([mine.then(answer => ({ phone: false, answer })), fromPhone.then(answer => ({ phone: true, answer }))])
+    settled = true
+    if (first.phone) {
+      here.abort()
+      return first.answer
+    }
+    if (signal.aborted) {
+      // Hermes withdrew it (answered elsewhere, timed out, the turn stopped): the phone's copy goes with it.
+      void keeping.then(id => takeCopyBack(id))
+      return first.answer
+    }
+    // Answered here, maybe before the copy was kept: it's settled once it is, and the phone's answer stands if it
+    // came first.
+    const id = kept || (await keeping)
+    if (!id) return first.answer
+    const stands = await phone.settle(host, profile, id, first.answer).catch((): PhoneStatus => {
+      // The plugin never took this answer: take the copy back, so the phone doesn't keep offering the settled ask.
+      takeCopyBack(id)
+      return first.answer
+    })
+    return answered(stands) ? stands : first.answer
+  } finally {
+    signal.removeEventListener('abort', abort)
+  }
 }
 
 const refuse = (message: string) => ({ ok: false, code: DEVICE_REFUSED, message }) as const
@@ -242,8 +455,16 @@ export class DeviceAuthority {
     const timer = setTimeout(() => close.abort(), ASK_TIMEOUT_MS)
     this.asks.set(request, { close, agent: who.key, host })
     this.deps.changed()
-    const asked = this.deps
-      .ask({ bot: botName(who.profile) || who.profile, hermes, summary: str(params.summary), detail: str(params.detail) }, close.signal)
+    const shown: DeviceAsk = { bot: botName(who.profile) || who.profile, hermes, summary: str(params.summary), detail: str(params.detail) }
+    const copy: PhoneAskBody = {
+      request: randomUUID(),
+      bot: shown.bot,
+      session: sessionId,
+      call: str(params.tool_call_id),
+      summary: scrubbed(shown.summary.slice(0, ASK_SUMMARY_MAX)),
+      detail: scrubbed(shown.detail.slice(0, PHONE_DETAIL_MAX))
+    }
+    const asked = askHereAndOnPhone(signal => this.deps.ask(shown, signal), this.deps.phone, { host, profile: who.profile, body: copy }, close.signal, this.deps.wait, this.now)
       .catch((): AskAnswer => 'deny')
       .finally(() => {
         clearTimeout(timer)
@@ -490,6 +711,8 @@ export function initThisComputer(deps: {
   /** Control from Hermes' bar, while a bot uses the screen. */
   screen?: (bot: string, host: string) => void
   screenEnded?: (stopped: boolean) => void
+  /** The ask on the phone too, through the asking bot's plugin. */
+  phone?: PhoneAsks
 }): DeviceAuthority {
   hostFacts = deps.host
   notify = deps.notify
@@ -503,6 +726,7 @@ export function initThisComputer(deps: {
     screen: deps.screen,
     screenEnded: deps.screenEnded,
     ask: askDevice,
+    phone: deps.phone,
     changed: () => notify(thisComputerState())
   })
   return authority

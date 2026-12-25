@@ -470,4 +470,21 @@ describe('Open thinking (issue 4257)', () => {
     expect(fieldValue({ display: { conduit_open_thinking: 'running' } }, row)).toBe('running')
     expect(withValue({ display: { x: 1 } }, 'display.conduit_open_thinking', 'always')).toEqual({ display: { x: 1, conduit_open_thinking: 'always' } })
   })
+
+  it('reads Fold progress notes, off until it is switched on, as a plain toggle', () => {
+    expect(chatDisplay({}).foldNotes).toBe(false)
+    expect(chatDisplay({ display: { conduit_fold_progress_notes: 'yes' } }).foldNotes).toBe(false)
+    expect(chatDisplay({ display: { conduit_fold_progress_notes: true } }).foldNotes).toBe(true)
+    const row = chatSections({})[0].fields.find(f => f.key === 'display.conduit_fold_progress_notes')!
+    expect(row.control).toEqual({ kind: 'toggle', defaultValue: false })
+    expect(withValue({ display: { x: 1 } }, row.key, true)).toEqual({ display: { x: 1, conduit_fold_progress_notes: true } })
+  })
+
+  it('reads Proactive boards, off until it is switched on, as a plain toggle', () => {
+    const row = chatSections({})[0].fields.find(f => f.key === 'display.conduit_proactive_boards')!
+    expect(row.control).toEqual({ kind: 'toggle', defaultValue: false })
+    expect(withValue({ display: { x: 1 } }, row.key, true)).toEqual({ display: { x: 1, conduit_proactive_boards: true } })
+    expect(withValue({ display: { x: 1 } }, row.key, false)).toEqual({ display: { x: 1, conduit_proactive_boards: false } })
+    expect(row.requiresSchema).toBeUndefined()
+  })
 })

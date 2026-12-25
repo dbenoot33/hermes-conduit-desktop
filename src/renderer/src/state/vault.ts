@@ -1,8 +1,8 @@
 /**
  * Settings > Passwords & logins, after the phone's CredentialVault: Hermes'
  * credential vault over the gateway's `vault.*` calls (Hermes 0.23+). Hermes
- * answers with metadata only; what the Add form and the Unlock field hold
- * goes once onto the socket and is never kept.
+ * answers with metadata only; what the Add and Edit forms and the Unlock
+ * field hold goes once onto the socket and is never kept.
  */
 import { t } from '../../../shared/i18n'
 
@@ -17,7 +17,10 @@ export interface VaultItem {
   label: string
   origin: string | null
   identifier: string | null
+  identifierType: string | null
   created: string | null
+  /** How many times Hermes changed it (1.0.7+); null on an older one. */
+  revision: number | null
   hasOTP: boolean
   /** `local`, or the password manager's name. */
   source: string
@@ -52,7 +55,9 @@ export function vaultItems(answer: unknown): VaultItem[] {
         label: text(r.label) ?? '',
         origin: text(r.origin),
         identifier: identifier || null,
+        identifierType: text(r.identifier_type),
         created: text(r.created_at),
+        revision: typeof r.revision === 'number' ? r.revision : null,
         hasOTP: r.has_otp === true,
         source: text(r.backend) ?? LOCAL
       }
@@ -175,6 +180,22 @@ export const emptyDraft = (): VaultDraft => ({
   country: ''
 })
 
+/** Hermes' own vault is the only one it edits, and only in a kind the form has fields for. */
+export const canEdit = (item: VaultItem) => item.source === LOCAL && (KINDS as string[]).includes(item.kind)
+
+/** The Edit form's start: what Hermes describes. The secret fields stay empty, since it never sends them. */
+export function itemDraft(item: VaultItem): VaultDraft {
+  const type = item.identifierType
+  return {
+    ...emptyDraft(),
+    kind: item.kind as VaultKind,
+    label: item.label,
+    origin: item.origin ?? '',
+    identifierType: type === 'phone' || type === 'username' ? type : 'email',
+    identifier: item.identifier ?? ''
+  }
+}
+
 export interface VaultRequest {
   kind: VaultKind
   label: string
@@ -182,8 +203,12 @@ export interface VaultRequest {
   secret: Record<string, string>
 }
 
-/** `vault.add`'s params, or what's missing in the words the form shows. */
-export function draftRequest(draft: VaultDraft): { ok: true; request: VaultRequest } | { ok: false; problem: string } {
+/**
+ * What Hermes takes to save the draft, or what's missing in the words the form
+ * shows. `editing`: a secret field left blank is left out, so Hermes keeps the
+ * saved one.
+ */
+export function draftRequest(draft: VaultDraft, editing = false): { ok: true; request: VaultRequest } | { ok: false; problem: string } {
   const fail = (problem: string) => ({ ok: false as const, problem })
   const typedOrigin = draft.origin.trim()
   const origin = normalizedOrigin(typedOrigin)
@@ -198,22 +223,27 @@ export function draftRequest(draft: VaultDraft): { ok: true; request: VaultReque
   }
   if (draft.kind === 'login') {
     const id = draft.identifier.trim()
-    if (!id || !draft.password.trim()) return fail(t("Enter the login's email or username and its password."))
+    if (editing && !id) return fail(t("Enter the login's email or username."))
+    if (!id || (!editing && !draft.password.trim())) return fail(t("Enter the login's email or username and its password."))
     secret.identifier_type = draft.identifierType
     secret.identifier = id
-    secret.password = draft.password
+    if (draft.password.trim()) secret.password = draft.password
     const key = draft.otpSecret.trim()
     put('otp_secret', key.toLowerCase().startsWith('otpauth://') ? key : key.replace(/[\s-]/g, ''))
   } else if (draft.kind === 'payment') {
     const digits = draft.cardNumber.replace(/[\s-]/g, '')
-    if (!digits || !/^\d+$/.test(digits)) return fail(t('Enter the card number.'))
-    const month = Number(draft.expMonth.trim())
+    if (digits ? !/^\d+$/.test(digits) : !editing) return fail(t('Enter the card number.'))
+    const typedMonth = draft.expMonth.trim()
+    const month = Number(typedMonth)
     const year = draft.expYear.trim()
-    if (!Number.isInteger(month) || month < 1 || month > 12 || !/^(\d{2}|\d{4})$/.test(year)) return fail(t('Enter the expiry month (1 to 12) and year.'))
-    if (!draft.cvc.trim()) return fail(t('Enter the security code.'))
-    secret.card_number = digits
-    secret.exp_month = String(month).padStart(2, '0')
-    secret.exp_year = year
+    // A new expiry is a month and a year; one alone would pair with the saved other half.
+    if (!editing || typedMonth || year) {
+      if (!Number.isInteger(month) || month < 1 || month > 12 || !/^(\d{2}|\d{4})$/.test(year)) return fail(t('Enter the expiry month (1 to 12) and year.'))
+      secret.exp_month = String(month).padStart(2, '0')
+      secret.exp_year = year
+    }
+    if (!editing && !draft.cvc.trim()) return fail(t('Enter the security code.'))
+    put('card_number', digits)
     put('cvc', draft.cvc)
     put('cardholder_name', draft.cardholderName)
     put('billing_postal_code', draft.postalCode)
@@ -224,7 +254,20 @@ export function draftRequest(draft: VaultDraft): { ok: true; request: VaultReque
     put('state', draft.state)
     put('postal_code', draft.postalCode)
     put('country', draft.country)
-    if (!['address_line1', 'city', 'postal_code', 'country'].every(k => secret[k])) return fail(t('Enter the street, city, postal code and country.'))
+    if (!editing && !['address_line1', 'city', 'postal_code', 'country'].every(k => secret[k])) return fail(t('Enter the street, city, postal code and country.'))
   }
   return { ok: true, request: { kind: draft.kind, label, origin, secret } }
 }
+
+/**
+ * `vault.update`'s params. A site cleared on a card or address goes as an empty
+ * one, which removes it. With the revision the form opened on, Hermes turns down
+ * an edit over a change made since.
+ */
+export const updateParams = (item: VaultItem, request: VaultRequest) => ({
+  id: item.id,
+  label: request.label,
+  origin: request.origin ?? '',
+  secret: request.secret,
+  ...(item.revision === null ? {} : { expected_revision: item.revision })
+})

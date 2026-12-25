@@ -36,7 +36,7 @@ export function ServerCertificate({ url }: { url: string }) {
   return (
     <div className="server-certificate">
       <strong>{t('Install this server’s certificate')}</strong>
-      <p className="hint">{t('If your dashboard uses its own certificate authority or a self-signed certificate, Conduit can save its root certificate for you to trust on this computer.')}</p>
+      <p className="hint">{t('If your dashboard uses its own certificate authority or a self-signed certificate, CollaborativeIA can save its root certificate for you to trust on this computer.')}</p>
       {check === null || (check !== 'checking' && !check.ok && check.reason === 'unreachable') ? (
         <button
           type="button"
@@ -54,7 +54,7 @@ export function ServerCertificate({ url }: { url: string }) {
         </button>
       ) : !check.ok ? (
         <p className="hint">
-          {t('The server doesn’t send its certificate authority’s root, so Conduit can’t save it. Install the root certificate from wherever you made your certificates, then turn on full trust for it.')}
+          {t('The server doesn’t send its certificate authority’s root, so CollaborativeIA can’t save it. Install the root certificate from wherever you made your certificates, then turn on full trust for it.')}
         </p>
       ) : (
         <>

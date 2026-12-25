@@ -18,8 +18,8 @@ function note(plugin: PluginRecord): string | null {
   if (plugin.state === 'loading') return t('Loading…')
   if (plugin.state !== 'on') return null
   const parts: string[] = []
-  if (plugin.notShown.length) parts.push(t('Not shown in Conduit yet: {areas}', { areas: plugin.notShown.join(', ') }))
-  if (plugin.missing.length) parts.push(t('Uses parts of Hermes Desktop that Conduit lacks: {names}', { names: plugin.missing.join(', ') }))
+  if (plugin.notShown.length) parts.push(t('Not shown in CollaborativeIA yet: {areas}', { areas: plugin.notShown.join(', ') }))
+  if (plugin.missing.length) parts.push(t('Uses parts of Hermes Desktop that CollaborativeIA lacks: {names}', { names: plugin.missing.join(', ') }))
   return parts.join(' ') || null
 }
 
@@ -50,7 +50,7 @@ export function DesktopPluginsSection({ host }: { host?: string }) {
       <h2>{t('Hermes Desktop plugins')}</h2>
       <p className="meta">
         {t(
-          'Pages and tools made for the Hermes desktop app, kept on this Hermes. A plugin you turn on runs inside Conduit with the same access Conduit has, so turn on only ones you trust.'
+          'Pages and tools made for the Hermes desktop app, kept on this Hermes. A plugin you turn on runs inside CollaborativeIA with the same access CollaborativeIA has, so turn on only ones you trust.'
         )}
       </p>
       {served === null ? <p className="meta">{t('Loading…')}</p> : null}
@@ -73,7 +73,7 @@ export function DesktopPluginsSection({ host }: { host?: string }) {
               <input
                 type="checkbox"
                 role="switch"
-                aria-label={t('Run {name} in Conduit', { name: plugin.name ?? plugin.folder })}
+                aria-label={t('Run {name} in CollaborativeIA', { name: plugin.name ?? plugin.folder })}
                 checked={plugin.enabled}
                 disabled={plugin.state === 'loading'}
                 onChange={event => void setPluginEnabled(host, plugin.folder, event.target.checked)}

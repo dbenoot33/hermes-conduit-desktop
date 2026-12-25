@@ -4,8 +4,11 @@ import { gateway, shownHostHttp } from '../gateway'
 import { SummaryHost } from '../state/useStepSummaries'
 import { REASONING_LEVELS, type ModelProviderRow } from '../state/models'
 import { ModelChooser } from './ModelChooser'
+import { DecisionModelSettings } from './DecisionModelSettings'
 import { WORK, workPath } from '../state/work'
 import {
+  WATCH_BUDGET_LIMITS,
+  WATCH_BUDGET_PRESETS,
   approvalsCaption,
   coordinationCaption,
   modelBody,
@@ -16,7 +19,13 @@ import {
   policyCaption,
   policyChoices,
   quickStepsChoices,
+  readableOnTheWay,
+  watchBudgetBody,
+  watchBudgetChoice,
+  watchBudgetFromInput,
   type Policy,
+  type WatchBudget,
+  type WatchBudgetChoice,
   type WorkSettings
 } from '../state/workSettings'
 import { Select } from './Select'
@@ -34,15 +43,27 @@ interface Props {
  * Edit Bot > Work, after the phone's: each change saves at once, shows
  * what Hermes kept, and says so when it didn't save.
  */
-export function BotWorkSettings({ bot, botName, providers, host }: Props) {
+export function BotWorkSettings(props: Props) {
   const contextHost = useContext(SummaryHost)
-  const pageHost = host ?? (contextHost || undefined)
+  const host = props.host ?? (contextHost || undefined)
+  // A late load or save for the previous profile cannot populate this form.
+  return <WorkSettingsForm key={JSON.stringify([host, props.bot])} {...props} host={host} />
+}
+
+function WorkSettingsForm({ bot, botName, providers, host: pageHost }: Props) {
   const http = useMemo(() => (pageHost ? shownHostHttp(pageHost) : gateway.http), [pageHost])
   const [settings, setSettings] = useState<WorkSettings | null>(null)
   const [missing, setMissing] = useState(false)
   const [loadError, setLoadError] = useState(false)
   const [saveError, setSaveError] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [customBudgetOpen, setCustomBudgetOpen] = useState(false)
+  // The preset on its way to the host. The numbers below stay the host's until it answers.
+  const [pendingBudget, setPendingBudget] = useState<WatchBudgetChoice | null>(null)
+  // null while the fields follow the host's pair, so a stored pair shows its own
+  // numbers on the first paint instead of flashing the bounds warning (#2266).
+  const [readsInput, setReadsInput] = useState<string | null>(null)
+  const [wakeupsInput, setWakeupsInput] = useState<string | null>(null)
   const path = workPath(`${WORK}/settings`, bot)
 
   const load = async () => {
@@ -60,21 +81,50 @@ export function BotWorkSettings({ bot, botName, providers, host }: Props) {
     void load()
   }, [bot])
 
-  const save = async (change: Record<string, unknown>, shown: Partial<WorkSettings>) => {
-    if (!settings) return
+  // A draft follows the host's pair again when that pair changes (a preset saved). Another bot or host is
+  // another form, by its key.
+  useEffect(() => {
+    setReadsInput(null)
+    setWakeupsInput(null)
+  }, [settings?.watchBudget?.reads, settings?.watchBudget?.wakeups])
+
+  // Hidden with Work or Coordination off: numbers not applied go, also the ones typed over a saved Custom pair. Only
+  // once that's saved: a save that fails brings them back.
+  const budgetHidden = settings?.policy === 'off' || settings?.coordination === 'off'
+  useEffect(() => {
+    if (!budgetHidden || saving) return
+    setCustomBudgetOpen(false)
+    setReadsInput(null)
+    setWakeupsInput(null)
+  }, [budgetHidden, saving])
+
+  const save = async (change: Record<string, unknown>, shown: Partial<WorkSettings>): Promise<boolean> => {
+    if (!settings || saving) return false
     const before = settings
-    setSettings({ ...settings, ...shown })
+    // Keep the committed pair visible until confirmed. In particular, don't
+    // overwrite a custom draft on a failed save: Apply must be retryable.
+    if (!shown.watchBudget) setSettings({ ...settings, ...shown })
     setSaving(true)
     setSaveError(false)
     try {
-      setSettings(parseWorkSettings(await http('POST', path, change)))
+      const saved = parseWorkSettings(await http('POST', path, change))
+      const expected = shown.watchBudget
+      if (expected && (saved.watchBudget?.reads !== expected.reads || saved.watchBudget.wakeups !== expected.wakeups)) {
+        setSaveError(true)
+        return false
+      }
+      setSettings(saved)
+      return true
     } catch {
       setSettings(before)
       setSaveError(true)
+      return false
     } finally {
       setSaving(false)
     }
   }
+
+  const saveBudget = (budget: WatchBudget) => save(watchBudgetBody(budget), { watchBudget: budget })
 
   if (missing) return null
   if (!settings)
@@ -97,6 +147,35 @@ export function BotWorkSettings({ bot, botName, providers, host }: Props) {
   const on = settings.policy !== 'off'
   const steps = quickStepsChoices(settings)
   const modelValue = workModelValue(settings.model)
+  const watchBudget = settings.watchBudget
+  const budgetChoice: WatchBudgetChoice = pendingBudget ? pendingBudget : customBudgetOpen ? 'custom' : watchBudget ? watchBudgetChoice(watchBudget) : 'standard'
+  const readsShown = readsInput ?? (watchBudget ? String(watchBudget.reads) : '')
+  const wakeupsShown = wakeupsInput ?? (watchBudget ? String(watchBudget.wakeups) : '')
+  const budgetDraft = watchBudgetFromInput(readsShown, wakeupsShown)
+  const canApplyBudget =
+    !!budgetDraft && !!watchBudget && !saving && (budgetDraft.reads !== watchBudget.reads || budgetDraft.wakeups !== watchBudget.wakeups)
+
+  const pickBudget = (picked: string) => {
+    const choice = picked as WatchBudgetChoice
+    if (choice === 'custom') {
+      // A fresh draft starts at what the host holds, not at an earlier edit.
+      setReadsInput(null)
+      setWakeupsInput(null)
+      setCustomBudgetOpen(true)
+      return
+    }
+    setCustomBudgetOpen(false)
+    if (!watchBudget) return
+    const preset = WATCH_BUDGET_PRESETS[choice]
+    if (preset.reads === watchBudget.reads && preset.wakeups === watchBudget.wakeups) return
+    setPendingBudget(choice)
+    void saveBudget(preset).finally(() => setPendingBudget(null))
+  }
+
+  const applyBudget = async () => {
+    if (!budgetDraft || !canApplyBudget) return
+    if (await saveBudget(budgetDraft)) setCustomBudgetOpen(false)
+  }
 
   return (
     <>
@@ -190,6 +269,27 @@ export function BotWorkSettings({ bot, botName, providers, host }: Props) {
         ) : null}
       </section>
 
+      {on && settings.managedWork !== undefined ? (
+        <section className="pset-section">
+          <h2>{t('New Way of Working (Beta)')}</h2>
+          <label className="toggle">
+            <input
+              type="checkbox" role="switch"
+              checked={settings.managedWork}
+              disabled={saving}
+              onChange={e => void save({ managed_work: e.target.checked ? 'on' : 'off' }, { managedWork: e.target.checked })}
+            />
+            {t('Use It for This Agent')}
+          </label>
+          <p className="meta">
+            {t(
+              'You talk to each workstream directly, and workstreams tell each other what matters, so {bot} has less to pass on. TestFlight builds of CollaborativeIA on iPhone turn this on. Work that’s already running carries on either way.',
+              { bot: botName }
+            )}
+          </p>
+        </section>
+      ) : null}
+
       {on && settings.coordination ? (
         <section className="pset-section">
           <h2>{t('Coordination')}</h2>
@@ -206,6 +306,92 @@ export function BotWorkSettings({ bot, botName, providers, host }: Props) {
             </Select>
           </div>
           <p className="meta">{coordinationCaption(settings.coordination, botName)}</p>
+          {settings.coordination === 'auto' && settings.decision ? (
+            <DecisionModelSettings
+              bot={bot}
+              decision={settings.decision}
+              providers={providers}
+              http={http}
+              disabled={saving}
+              keyInTheOpen={readableOnTheWay(pageHost)}
+              onSwitch={next => save({ impact_route: next ? 'on' : 'off' }, { decision: { ...settings.decision!, on: next } })}
+            />
+          ) : null}
+          {settings.coordination !== 'off' && watchBudget ? (
+            <>
+              <div className="pset-row">
+                <span>{t('Watch Budget')}</span>
+                <Select
+                  className="language-select"
+                  aria-label={t('Watch Budget')}
+                  value={budgetChoice}
+                  disabled={saving}
+                  onChange={pickBudget}
+                >
+                  <option value="economy">{t('Economy')}</option>
+                  <option value="standard">{t('Standard')}</option>
+                  <option value="high">{t('High')}</option>
+                  <option value="custom">{t('Custom')}</option>
+                </Select>
+              </div>
+              <p className="meta">
+                {pendingBudget
+                  ? t('Saving…')
+                  : t('{reads} helper model reads and {wakeups} Agent Chat wakeups per rolling hour.', {
+                      reads: String(watchBudget.reads),
+                      wakeups: String(watchBudget.wakeups)
+                    })}
+              </p>
+              {budgetChoice === 'custom' ? (
+                <>
+                  <div className="pset-row watch-budget-row">
+                    <label className="watch-budget-field">
+                      <span>{t('Helper Model Reads')}</span>
+                      <input
+                        className="pset-number"
+                        type="number"
+                        min={WATCH_BUDGET_LIMITS.reads.min}
+                        max={WATCH_BUDGET_LIMITS.reads.max}
+                        step={1}
+                        aria-label={t('Helper Model Reads')}
+                        value={readsShown}
+                        disabled={saving}
+                        onChange={e => setReadsInput(e.target.value)}
+                      />
+                    </label>
+                    <label className="watch-budget-field">
+                      <span>{t('Agent Chat Wakeups')}</span>
+                      <input
+                        className="pset-number"
+                        type="number"
+                        min={WATCH_BUDGET_LIMITS.wakeups.min}
+                        max={WATCH_BUDGET_LIMITS.wakeups.max}
+                        step={1}
+                        aria-label={t('Agent Chat Wakeups')}
+                        value={wakeupsShown}
+                        disabled={saving}
+                        onChange={e => setWakeupsInput(e.target.value)}
+                      />
+                    </label>
+                    <button type="button" className="secondary" disabled={!canApplyBudget} onClick={() => void applyBudget()}>
+                      {t('Apply')}
+                    </button>
+                  </div>
+                  {!budgetDraft ? (
+                    <p className="meta" role="alert">
+                      {t('Reads must be 1 to 240, and wakeups 1 to 120.')}
+                    </p>
+                  ) : null}
+                </>
+              ) : null}
+              <p className="meta">{t('Each rolling hour: Economy allows 10 reads and 4 wakeups, Standard allows 30 reads and 12 wakeups, and High allows 120 reads and 48 wakeups.')}</p>
+              <p className="meta">
+                {t(
+                  'A read is the helper model reading what workstreams report; a wakeup is a turn started in the agent’s Agent Chat. Higher limits may spend more tokens; lower limits may miss checks or delay alerts. These limits don’t cap total tokens or ordinary work completion updates, and they don’t change how many workstreams run at once or what they’re allowed to do.'
+                )}
+              </p>
+            </>
+          ) : null}
           <p className="meta">{t('This doesn’t change what workstreams may do: their approvals stay as set under Safety.')}</p>
         </section>
       ) : null}
@@ -239,7 +425,7 @@ export function BotWorkSettings({ bot, botName, providers, host }: Props) {
               }}
             />
           </div>
-          <p className="meta">{t('New workstreams start on this model. Work that’s already running keeps its own.')}</p>
+          <p className="meta">{t('New workstreams start on this model, and so does new work sent to an older one, unless you changed that one’s model in its chat. A turn that’s already running keeps its own.')}</p>
         </section>
       ) : null}
 

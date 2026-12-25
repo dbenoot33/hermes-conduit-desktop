@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { gateway } from '../gateway'
 import { SAVED_ROWS, saveChatList, savedChatList } from './savedChatList'
+import { readOnChanges } from './visibility'
 import {
   CHAT_LIST_MAX_PAGES,
   CHAT_LIST_PAGE,
@@ -196,13 +197,14 @@ export function useChatList(connected: boolean, host = '') {
       return
     }
     void load()
+    // Coalesced, and slower while the window is in the background, where the list is read for the badge alone (issue 2102).
+    const changes = readOnChanges(() => void load(false), 400)
     const off = window.conduit.onEvent(event => {
-      if (event.type === 'sessions.changed' || event.type === 'session.title' || event.type === 'message.complete') {
-        refreshSoon()
-      }
+      if (event.type === 'sessions.changed' || event.type === 'session.title' || event.type === 'message.complete') changes.changed()
     })
     return () => {
       off()
+      changes.stop()
       if (timer.current) clearTimeout(timer.current)
       // A read still out is stale from here (the list is gone, or its connection or host changed): it commits
       // nothing and leaves no retry behind, so no later read asks, under this list's host, the dashboard
@@ -210,7 +212,7 @@ export function useChatList(connected: boolean, host = '') {
       generation.current++
       dropRetry(retry)
     }
-  }, [connected, load, refreshSoon])
+  }, [connected, load])
 
   /** Shows a row's change at once (a pin, a rename), ahead of the list Hermes sends next. */
   const patchRow = useCallback((id: string, patch: Partial<ChatRow> | null) => {

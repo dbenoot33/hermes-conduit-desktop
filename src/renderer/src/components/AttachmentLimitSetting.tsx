@@ -23,7 +23,7 @@ export function AttachmentLimitSetting() {
         </Select>
         <p className="meta">{t('Photos, videos and files larger than this are not attached.')}</p>
         {isRiskyAttachmentLimit(megabytes) ? (
-          <p className="meta warns">{t('Large files are held in memory while they upload. A high limit may make Conduit freeze or crash.')}</p>
+          <p className="meta warns">{t('Large files are held in memory while they upload. A high limit may make CollaborativeIA freeze or crash.')}</p>
         ) : null}
       </dd>
     </>

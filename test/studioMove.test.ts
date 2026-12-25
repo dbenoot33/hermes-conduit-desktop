@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -42,6 +42,19 @@ function film(): string {
   return f
 }
 
+/**
+ * Moves the fake clock a second at a time until `done`, letting the real file I/O a move does run between ticks. It
+ * stops after ten seconds of real time, not a count of ticks: a busy machine's disk can take longer than two thousand
+ * turns of the event loop, which pass in a few milliseconds.
+ */
+async function tickUntil(done: () => boolean): Promise<void> {
+  const until = performance.now() + 10_000
+  while (!done() && performance.now() < until) {
+    await vi.advanceTimersByTimeAsync(1000)
+    await new Promise(r => setImmediate(r))
+  }
+}
+
 describe('moving a film', () => {
   it('takes its folder without tools’ files, the phone’s small copies or where its copy for the phone went', () => {
     expect(filmFiles(film()).map(f => f.path).sort()).toEqual(['.conduit-studio/cuts/w.mp4', '.conduit-studio/state.json', 'clip.mov'])
@@ -82,17 +95,17 @@ describe('moving a film', () => {
   })
 
   it('fits its record to the new place: the folder’s paths, with that system’s separators, and the Hermes its bots are on', () => {
-    const from = 'C:\\Users\\Micro\\Videos\\Conduit Studio\\Anime'
-    const text = JSON.stringify({ cuts: { working: { file: 'C:\\Users\\Micro\\Videos\\Conduit Studio\\Anime\\.conduit-studio\\cuts\\w.mp4' } }, other: 'c:/users/micro/videos/conduit studio/anime/clip.mov', near: 'C:\\Users\\Micro\\Videos\\Conduit Studio\\Anime 2\\x.mp4', words: 'Anime', agents: { a: { kind: 'hermes', host: 'https://pc' }, b: { kind: 'codex' } } })
+    const from = 'C:\\Users\\Micro\\Videos\\CollaborativeIA Studio\\Anime'
+    const text = JSON.stringify({ cuts: { working: { file: 'C:\\Users\\Micro\\Videos\\CollaborativeIA Studio\\Anime\\.conduit-studio\\cuts\\w.mp4' } }, other: 'c:/users/micro/videos/conduit studio/anime/clip.mov', near: 'C:\\Users\\Micro\\Videos\\CollaborativeIA Studio\\Anime 2\\x.mp4', words: 'Anime', agents: { a: { kind: 'hermes', host: 'https://pc' }, b: { kind: 'codex' } } })
     const s = JSON.parse(movedState(text, from, '/root/.hermes/studio/films/Anime', 'hermes-host'))
     expect(s.cuts.working.file).toBe('/root/.hermes/studio/films/Anime/.conduit-studio/cuts/w.mp4')
     expect(s.other).toBe('/root/.hermes/studio/films/Anime/clip.mov')
     // a folder that only starts with the same name isn't this one
-    expect(s.near).toBe('C:\\Users\\Micro\\Videos\\Conduit Studio\\Anime 2\\x.mp4')
+    expect(s.near).toBe('C:\\Users\\Micro\\Videos\\CollaborativeIA Studio\\Anime 2\\x.mp4')
     expect(s.words).toBe('Anime')
     expect(s.agents).toEqual({ a: { kind: 'hermes', host: 'hermes-host' }, b: { kind: 'codex' } })
-    const back = JSON.parse(movedState(JSON.stringify(s), '/root/.hermes/studio/films/Anime', 'C:\\Users\\Micro\\Videos\\Conduit Studio\\Anime 3', 'https://10.1.10.52:9119'))
-    expect(back.cuts.working.file).toBe('C:\\Users\\Micro\\Videos\\Conduit Studio\\Anime 3\\.conduit-studio\\cuts\\w.mp4')
+    const back = JSON.parse(movedState(JSON.stringify(s), '/root/.hermes/studio/films/Anime', 'C:\\Users\\Micro\\Videos\\CollaborativeIA Studio\\Anime 3', 'https://10.1.10.52:9119'))
+    expect(back.cuts.working.file).toBe('C:\\Users\\Micro\\Videos\\CollaborativeIA Studio\\Anime 3\\.conduit-studio\\cuts\\w.mp4')
     expect(back.agents.a.host).toBe('https://10.1.10.52:9119')
   })
 
@@ -292,6 +305,85 @@ describe('moving a film', () => {
     await expect(sendToHost({ link, film: { id: 'a1b2c3d4e5', title: 'Anime', folder }, confirm: async () => true })).rejects.toThrow(/couldn’t take/)
   })
 
+  describe('the outbound file list', () => {
+    it.each(['reused', 'requested', 'added', 'renamed', 'backoff', 'upload retry', 'excluded'])('checks the local files again (%s)', async change => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] })
+      try {
+        const folder = film()
+        const clip = join(folder, 'clip.mov')
+        const cut = join(folder, '.conduit-studio', 'cuts', 'w.mp4')
+        const added = join(folder, 'new.mov')
+        let uploads = 0
+        let finishes = 0
+        let stops = 0
+        let polls = 0
+        const link: MoveLink = {
+          http: async <T,>(method: string, path: string, body?: unknown) => {
+            if (path === BASE + '/studio/moves') {
+              const { files } = body as { files: unknown[] }
+              expect(files).toContainEqual({ path: 'clip.mov', size: 4, sha256: sha('clip') })
+              return { move: '0123456789abcdef0123', need: change === 'reused' ? [] : ['clip.mov'], need_bytes: 4, reused_bytes: 3, free_bytes: 10 ** 10, fits: true } as T
+            }
+            if (path.endsWith('/done')) {
+              finishes++
+              if (change === 'backoff' && finishes === 1) {
+                writeFileSync(added, 'late')
+                throw Object.assign(new Error('busy'), { code: 429 })
+              }
+            }
+            if (method === 'DELETE') {
+              stops++
+              if (change === 'added') throw new Error('stop reply lost')
+            }
+            if (method === 'GET') {
+              polls++
+              return { state: 'adopted' } as T
+            }
+            return { ok: true } as T
+          },
+          studioFile: async () => { throw new Error('unexpected download') },
+          upload: async () => {
+            uploads++
+            if (change === 'upload retry' && uploads === 1) {
+              writeFileSync(clip, 'longer')
+              throw Object.assign(new Error('busy'), { code: 429 })
+            }
+            if (change === 'added') writeFileSync(added, 'late')
+            if (change === 'renamed') renameSync(cut, added)
+            if (change === 'excluded') writeFileSync(join(folder, '.conduit-studio', 'mirror.json'), '{"local":true}')
+            return { ok: true }
+          }
+        }
+        const confirm = async () => {
+          if (change === 'reused' || change === 'requested') {
+            // Same number of bytes, with a distinct write time even on coarse filesystems.
+            writeFileSync(clip, 'edit')
+            utimesSync(clip, 1, 1)
+          }
+          return true
+        }
+        let result: string | undefined
+        void sendToHost({ link, film: { id: 'a1b2c3d4e5', title: 'Film', folder }, confirm }).then(r => (result = r), (e: Error) => (result = e.message))
+        await tickUntil(() => result !== undefined)
+        if (change === 'excluded') {
+          expect(result).toBe('moved')
+          expect([uploads, finishes, stops, polls]).toEqual([1, 1, 0, 1])
+          return
+        }
+        expect(result).toMatch(/film changed/)
+        const beforeUpload = change === 'reused' || change === 'requested'
+        expect(uploads).toBe(beforeUpload ? 0 : 1)
+        expect(finishes).toBe(change === 'backoff' ? 1 : 0)
+        expect([stops, polls]).toEqual([1, 0])
+        expect(readFileSync(clip, 'utf8')).toBe(beforeUpload ? 'edit' : change === 'upload retry' ? 'longer' : 'clip')
+        if (change === 'added' || change === 'backoff') expect(readFileSync(added, 'utf8')).toBe('late')
+        if (change === 'renamed') expect(readFileSync(added, 'utf8')).toBe('cut')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+  })
+
   it('waits for the engine’s answer when a done’s answer was lost but the host had taken the film', async () => {
     const folder = film()
     let stops = 0
@@ -359,10 +451,7 @@ describe('moving a film', () => {
       let said: string | undefined
       void silent.sent.then(() => (said = 'moved'), (e: Error) => (said = e.message))
       // the files are read for real meanwhile, so each tick lets that I/O run too
-      for (let i = 0; said === undefined && i < 2000; i++) {
-        await vi.advanceTimersByTimeAsync(1000)
-        await new Promise(r => setImmediate(r))
-      }
+      await tickUntil(() => said !== undefined)
       expect(said).toBe('socket closed')
     } finally {
       vi.useRealTimers()
@@ -371,12 +460,7 @@ describe('moving a film', () => {
 
   it('waits out a host that says it has had too many requests, sending and bringing back, and gives up after a while', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] })
-    const tick = async (done: () => boolean) => {
-      for (let i = 0; !done() && i < 2000; i++) {
-        await vi.advanceTimersByTimeAsync(1000)
-        await new Promise(r => setImmediate(r))
-      }
-    }
+    const tick = tickUntil
     const busy = () => Object.assign(new Error('Too many Studio requests; try again shortly'), { code: 429 })
     try {
       // a send: the host turns two files away, then takes them
@@ -409,15 +493,19 @@ describe('moving a film', () => {
       const home = tmp()
       let asked = 0
       let released = 0
+      const state = JSON.stringify({ id: 'a1b2c3d4e5' })
       const out: MoveLink = {
         http: async <T,>(_method: string, path: string) => {
           // the release after every file came, once
-          if (path.endsWith('/release') && released++ === 0) throw busy()
-          return { folder: 'Duel', from: '/root/.hermes/studio/films/Duel', files: [{ path: 'clip.mov', size: 4 }], bytes: 4 } as T
+          if (path.endsWith('/release')) {
+            if (released++ === 0) throw busy()
+            return { ok: true } as T
+          }
+          return { folder: 'Duel', from: '/root/.hermes/studio/films/Duel', files: [{ path: 'clip.mov', size: 4 }, { path: '.conduit-studio/state.json', size: state.length }], bytes: 4 + state.length } as T
         },
-        studioFile: async () => {
+        studioFile: async path => {
           if (asked++ === 0) throw busy()
-          return new Response('clip')
+          return new Response(path.endsWith('state.json') ? state : 'clip')
         },
         upload: async () => ({})
       }
@@ -438,13 +526,68 @@ describe('moving a film', () => {
     }
   })
 
+  describe('inbound release', () => {
+    const id = 'a1b2c3d4e5'
+    const state = '.conduit-studio/state.json'
+    const from = '/films/Duel'
+    const valid = JSON.stringify({ id, file: from + '/clip.mov' })
+    function incoming(record: string | null, release: () => unknown) {
+      const home = tmp()
+      const files: Record<string, string> = { 'clip.mov': 'cut' }
+      if (record !== null) files[state] = record
+      const link: MoveLink = {
+        http: async <T,>(method: string, path: string) => {
+          if (method === 'POST') {
+            expect(path).toBe(BASE + '/studio/moves/out/' + id + '/release')
+            return release() as T
+          }
+          return { folder: 'Duel', from, files: Object.entries(files).map(([path, text]) => ({ path, size: text.length })), bytes: 3 + (record?.length ?? 0) } as T
+        },
+        studioFile: async path => new Response(files[new URL(path, 'http://fixture.invalid').searchParams.get('path')!]),
+        upload: async () => { throw new Error('unexpected upload') }
+      }
+      return { home, run: () => bringHere({ link, film: id, home, hermes: 'fixture', free: () => 10 ** 10, confirm: async () => true }) }
+    }
+
+    it.each([null, '{}', '{"id":"other"}', 'bad json'])('refuses a missing, mismatched or unreadable record (%s)', async record => {
+      const release = vi.fn(() => ({ ok: true }))
+      const { home, run } = incoming(record, release)
+      await expect(run()).rejects.toThrow(/record/)
+      expect(release).not.toHaveBeenCalled()
+      expect(readdirSync(home)).toEqual([])
+    })
+
+    it.each(['lost', 'empty', 'negative'])('keeps the fitted local copy when the release reply is %s', async reply => {
+      const release = vi.fn(() => {
+        if (reply === 'lost') throw new Error('connection closed after dispatch')
+        return reply === 'empty' ? {} : { ok: false }
+      })
+      const { home, run } = incoming(valid, release)
+      // An earlier local copy already occupies the first name.
+      mkdirSync(join(home, 'Duel'))
+      writeFileSync(join(home, 'Duel', 'clip.mov'), 'previous')
+      const folder = join(home, 'Duel 2')
+      const outcome = await run().catch((e: Error) => e)
+      expect(release).toHaveBeenCalledTimes(1)
+      expect(existsSync(join(folder, state))).toBe(true)
+      expect(JSON.parse(readFileSync(join(folder, state), 'utf8'))).toEqual({ id, file: join(folder, 'clip.mov') })
+      expect(readFileSync(join(folder, 'clip.mov'), 'utf8')).toBe('cut')
+      expect(readFileSync(join(home, 'Duel', 'clip.mov'), 'utf8')).toBe('previous')
+      expect(outcome).toBeInstanceOf(Error)
+      expect((outcome as Error).message).toContain(folder)
+    })
+  })
+
   it('brings a host film here, its record fit for this computer, then the engine lets it go', async () => {
     const home = tmp()
-    const files: Record<string, string> = { '.conduit-studio/state.json': JSON.stringify({ file: '/root/.hermes/studio/films/Duel/.conduit-studio/cuts/w.mp4', agents: { a: { kind: 'hermes', host: 'hermes-host' } } }), '.conduit-studio/cuts/w.mp4': 'cut' }
+    const files: Record<string, string> = { '.conduit-studio/state.json': JSON.stringify({ id: 'a1b2c3d4e5', file: '/root/.hermes/studio/films/Duel/.conduit-studio/cuts/w.mp4', agents: { a: { kind: 'hermes', host: 'hermes-host' } } }), '.conduit-studio/cuts/w.mp4': 'cut' }
     const posted: string[] = []
     const link: MoveLink = {
       http: async <T,>(method: string, path: string) => {
-        if (method === 'POST') posted.push(path)
+        if (method === 'POST') {
+          posted.push(path)
+          return { ok: true } as T
+        }
         return { folder: 'Duel', from: '/root/.hermes/studio/films/Duel', files: Object.entries(files).map(([path, v]) => ({ path, size: v.length })), bytes: 10 } as T
       },
       studioFile: async path => {

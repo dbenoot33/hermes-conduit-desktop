@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { StrictMode, act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { settle } from './hookHarness'
 
 vi.mock('../src/renderer/src/gateway', () => ({
@@ -38,6 +38,7 @@ let mints = 0
 let opens = 0
 let liveIds: string[] = []
 let closed: string[] = []
+afterEach(() => { vi.unstubAllGlobals() })
 beforeEach(() => {
   sessions = 0
   saves.length = 0
@@ -84,6 +85,12 @@ beforeEach(() => {
   ;(globalThis as unknown as { AudioContext: unknown }).AudioContext = Context
   peers = 0
   closedPeers = 0
+  vi.stubGlobal('Audio', class {
+    paused = false
+    volume = 1
+    async play() {}
+    pause() { this.paused = true }
+  })
   class Peer {
     iceGatheringState = 'complete'
     connectionState = 'new'
@@ -101,7 +108,10 @@ beforeEach(() => {
       return { type: 'offer', sdp: 'v=0' }
     }
     async setLocalDescription() {}
-    async setRemoteDescription() {}
+    ontrack?: (event: { streams: unknown[] }) => void
+    async setRemoteDescription() {
+      this.ontrack?.({ streams: [{ getAudioTracks: () => [{ enabled: true, muted: false, readyState: 'live' }] }] })
+    }
     addEventListener() {}
     getSenders() {
       return []
@@ -168,8 +178,11 @@ describe('a live call in a dev build (desktop#669)', () => {
     })
     try {
       gptSent.length = 0
+      vi.useFakeTimers()
       act(() => root.render(draw(true, 0)))
       for (let i = 0; i < 6; i++) await settle()
+      act(() => gptChannel.onmessage!({ data: JSON.stringify({ type: 'session.started' }) }))
+      act(() => gptChannel.onmessage!({ data: JSON.stringify({ type: 'turn.done', turn: { role: 'user', transcript: 'Check the calendar' } }) }))
       act(() => gptChannel.onmessage!({ data: JSON.stringify({ type: 'delegation.created', item: {
         id: 'd1', type: 'delegation', target: 'client', content: [{ type: 'input_text', text: 'Check the calendar' }]
       } }) }))
@@ -188,11 +201,18 @@ describe('a live call in a dev build (desktop#669)', () => {
       act(() => root.render(draw(false, 1, 'The calendar is clear')))
       act(() => root.render(draw(false, 2, 'The calendar is clear')))
       await settle()
-      expect(gptSent.some(text => text.includes('The calendar is clear'))).toBe(true)
+      const replies = () => gptSent.filter(text => text.includes('The calendar is clear'))
+      expect(replies()).toHaveLength(0)
+      act(() => { vi.advanceTimersByTime(2500) })
+      expect(replies()).toHaveLength(1)
+      act(() => gptChannel.onmessage!({ data: JSON.stringify({ type: 'turn.done', turn: { role: 'assistant', transcript: 'The calendar is clear' } }) }))
+      act(() => { vi.advanceTimersByTime(12000) })
+      expect(replies()).toHaveLength(1)
       expect(told()).toEqual([])
       expect(onSay).toHaveBeenCalledOnce()
     } finally {
       act(() => root.unmount())
+      vi.useRealTimers()
     }
   })
 
@@ -207,6 +227,8 @@ describe('a live call in a dev build (desktop#669)', () => {
     try {
       act(() => root.render(draw(true)))
       for (let i = 0; i < 6; i++) await settle()
+      act(() => gptChannel.onmessage!({ data: JSON.stringify({ type: 'session.started' }) }))
+      act(() => gptChannel.onmessage!({ data: JSON.stringify({ type: 'turn.done', turn: { role: 'user', transcript: 'Check the weather' } }) }))
       act(() => gptChannel.onmessage!({ data: JSON.stringify({ type: 'delegation.created', item: {
         id: 'd2', type: 'delegation', target: 'client', content: [{ type: 'input_text', text: 'Check the weather' }]
       } }) }))

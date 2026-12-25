@@ -30,28 +30,49 @@ export function reloadAsked(name: string, arg: string): { verb: 'mcp' | 'skills'
   return verb === 'mcp' || verb === 'skills' ? { verb, arg: rest.join(' ') } : null
 }
 
+type ReloadResult = { status?: unknown; message?: unknown; session?: unknown; unavailable?: unknown }
+
+/**
+ * A Hermes whose session authority predates `always` on `reload.mcp` (v1.0.4 and earlier)
+ * refuses the key as `invalid_params`, without a field the wire carries (the refusal's
+ * `fields` stay in `data`). `always` is the only key on the authority newer than the route
+ * itself, so that refusal is the key's and the call goes again without it (issue 1950).
+ */
+export function refusesAlways(error: unknown): boolean {
+  const refusal = (error ?? {}) as { reason?: unknown; message?: unknown }
+  if (refusal.reason === 'invalid_params') return true
+  const text = typeof refusal.message === 'string' ? refusal.message : error instanceof Error ? error.message : String(error ?? '')
+  return text.includes('invalid_params') || text.toLowerCase().includes('invalid params')
+}
+
+/** `reload.mcp`, without `always` once more where Hermes refuses that key. */
+async function reloadCall(rpc: Rpc, params: Record<string, unknown>): Promise<ReloadResult> {
+  try {
+    return await rpc<ReloadResult>('reload.mcp', params)
+  } catch (e) {
+    if (!params.always || !refusesAlways(e)) throw e
+    const { always: _, ...older } = params
+    return rpc<ReloadResult>('reload.mcp', older)
+  }
+}
+
 /**
  * Reloads the chat's MCP servers, and says what happened. Bare, Hermes may
  * only ask first (`confirm_required`); `now` and the other words go ahead,
  * `always` also turning the question off where Hermes keeps that setting
- * (`hermes dashboard`; the Webapp's listener refuses the key). `hermes
- * dashboard`'s contract has no `profile` for `reload.mcp` and refuses it
- * (Hermes 0.23.5), while its reload reaches every profile's chats, so the
- * profile goes only to the listener, which takes the session's.
+ * (`hermes dashboard`, and the session authority since Hermes 1.0.4; older
+ * authorities refuse `always` as `invalid_params`, so it goes again without
+ * it). Neither `hermes dashboard`'s contract (Hermes 0.23.5, issue 987) nor
+ * the session authority's (Hermes 1.0.4 to 1.0.7, hermes-conduit issue 4894)
+ * has `profile` for `reload.mcp`, and both refuse it, so none is sent: Hermes
+ * reloads the profile of the chat `session_id` names.
  */
-export async function reloadMcp(
-  rpc: Rpc,
-  sessionId: string,
-  profile: string | undefined,
-  authority: boolean,
-  arg: string
-): Promise<string> {
+export async function reloadMcp(rpc: Rpc, sessionId: string, arg: string): Promise<string> {
   const word = arg.trim().toLowerCase()
   const params: Record<string, unknown> = { session_id: sessionId }
   if (CONFIRM_WORDS.has(word)) params.confirm = true
-  if (word === 'always' && !authority) params.always = true
-  if (profile && authority) params.profile = profile
-  const result = await rpc<{ status?: unknown; message?: unknown; session?: unknown; unavailable?: unknown }>('reload.mcp', params)
+  if (word === 'always') params.always = true
+  const result = await reloadCall(rpc, params)
   const message = typeof result?.message === 'string' ? result.message.trim() : ''
   if (result?.status !== 'confirm_required') {
     // The listener holds back this chat's change while a turn runs or waits.

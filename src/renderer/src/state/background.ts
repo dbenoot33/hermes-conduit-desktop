@@ -350,14 +350,59 @@ export function backgroundStyle(background: Background, own = false): string {
   return [dark && `@media (prefers-color-scheme: dark) { ${dark} }`, light && `@media (prefers-color-scheme: light) { ${light} }`].filter(Boolean).join('\n')
 }
 
+/** The picture this page would draw behind it, or null: the quick window and the docked frames draw none (PICTURE_WINDOWS). */
+function drawnPicture(background: Background, own: boolean): string | null {
+  const window = document.documentElement.dataset.window
+  if (background.kind !== 'picture' || background.picture.v <= 0 || window === 'quick' || window === 'docked') return null
+  return pictureUrl(background, own)
+}
+
+/** The picture being read before it's drawn. A pick shown meanwhile takes its place, and it's left out when it lands. */
+let arriving: string | null = null
+
+/**
+ * Draws a background over the whole window. Another picture is read first,
+ * with what the window shows left up until it can be drawn: named in the
+ * stylesheet before that, it left the whole window blank for as long as the
+ * read took, on every switch to or from a bot with its own.
+ */
 function applyBackground(background: Background, own: boolean): void {
+  const picture = drawnPicture(background, own)
+  const style = document.getElementById(STYLE_ID)
+  // The first paint doesn't wait: there's nothing to leave up.
+  if (style && picture && picture !== style.dataset.picture) {
+    if (picture === arriving) return
+    const image = new Image()
+    if (typeof image.decode === 'function') {
+      arriving = picture
+      image.src = picture
+      const land = () => {
+        if (arriving !== picture) return
+        // As it's stored now: its dim or blur may have changed. One that can't be read is drawn too, as its flat ground.
+        const now = shownBackground(shown?.host ?? null, shown?.profile ?? null)
+        drawBackground(now.background, now.own)
+      }
+      void image.decode().then(land, land)
+      return
+    }
+  }
+  drawBackground(background, own)
+}
+
+function drawBackground(background: Background, own: boolean): void {
+  arriving = null
+  const picture = drawnPicture(background, own)
   let style = document.getElementById(STYLE_ID)
   if (!style) {
     style = document.createElement('style')
     style.id = STYLE_ID
     document.head.appendChild(style)
   }
-  style.textContent = backgroundStyle(background, own)
+  if (picture) style.dataset.picture = picture
+  else delete style.dataset.picture
+  const css = backgroundStyle(background, own)
+  // The same sheet written again restyles the whole page for nothing.
+  if (style.textContent !== css) style.textContent = css
 }
 
 /** The stored background with no picture: back to glow if the picture was what showed, the solid and gradient picks as they were. */

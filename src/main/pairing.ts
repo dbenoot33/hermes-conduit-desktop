@@ -8,7 +8,8 @@
  * mailbox only ever holds the sealed box, and the inbox is deleted after.
  */
 import { createHash, randomBytes } from 'node:crypto'
-import type { PairEvent, PairHost, SignInRequest } from '../shared/ipc'
+import type { IpcMainInvokeEvent } from 'electron'
+import { IPC, type PairEvent, type PairHost, type SignInRequest } from '../shared/ipc'
 import type { Fetch } from './auth'
 import { b64u, inboxId, makePairKeys, openFromPhone, ownerAuthorization, pairLink, pairWords, type PairKeys } from './pairCrypto'
 import { t } from '../shared/i18n'
@@ -212,6 +213,21 @@ export class Pairing {
   private owner(method: string, pathAndQuery: string, body: unknown, keys: PairKeys): Promise<unknown> {
     return mailboxOwner(this.deps.fetch, this.mailbox, method, pathAndQuery, body, keys, this.now)
   }
+}
+
+/**
+ * The renderer's way to pairing, answered only for the main window, which shows the code and its words. The code's
+ * link is enough to send this computer a host, and confirming signs in to it, so a window that draws a Hermes' own
+ * content (a chat, a dashboard, a card) may do neither, nor take back a code the main window is showing.
+ */
+export function handlePairing(
+  ipc: { handle(channel: string, listener: (event: IpcMainInvokeEvent) => unknown): void },
+  pairing: Pick<Pairing, 'start' | 'confirm' | 'cancel'>,
+  fromMain: (event: IpcMainInvokeEvent) => boolean
+): void {
+  ipc.handle(IPC.pairStart, event => (fromMain(event) ? pairing.start() : { ok: false, error: t('Only CollaborativeIA’s main window can do that.') }))
+  ipc.handle(IPC.pairConfirm, event => (fromMain(event) ? pairing.confirm() : undefined))
+  ipc.handle(IPC.pairCancel, event => (fromMain(event) ? pairing.cancel() : undefined))
 }
 
 /** One request to the mailbox as an inbox's owner; throws its error code. */

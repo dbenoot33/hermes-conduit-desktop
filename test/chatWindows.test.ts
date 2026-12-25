@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CHAT_WINDOW_LIMIT, ChatWindowSet } from '../src/main/chatWindowSet'
-import { KEPT_ON_TOP_LIMIT, LIVE_CALL_WINDOW_ID, onTopKey, withKeptOnTop, chatWindowRequest, chatWindowTitle, dockedChatRequest, dockedChatUrl, dockedFrameHost, dockedPulseUrl, dockedRoomUrl, pulseFrameRequest, roomFrameRequest } from '../src/shared/chatWindows'
+import { KEPT_ON_TOP_LIMIT, LIVE_CALL_WINDOW_ID, mainWindowTitle, onTopKey, withKeptOnTop, chatWindowRequest, chatWindowTitle, dockedChatRequest, dockedChatUrl, dockedFrameHost, dockedPulseUrl, dockedRoomUrl, openedChatWindow, pulseFrameRequest, roomFrameRequest } from '../src/shared/chatWindows'
 
 function harness() {
   const made: { id: string; focused: number; closed: boolean; onClosed: () => void }[] = []
@@ -140,6 +140,12 @@ describe('chat windows of their own', () => {
     const film = dockedChatUrl(main, { ...chat, studio: true })
     expect(chatWindowRequest(film.slice(main.length))).toEqual({ ...chat, docked: true, studio: true })
     expect(chatWindowRequest(`#chat=${encodeURIComponent(JSON.stringify({ ...chat, studio: true }))}`)).toEqual(chat)
+    // Its bot's Work list opens with it, asked for again by a new address; a window opened for it (during a call) has it too.
+    const work = { ...chat, work: 1_800_000_000_000 }
+    expect(chatWindowRequest(dockedChatUrl(main, work).slice(main.length))).toEqual({ ...work, docked: true })
+    expect(dockedChatUrl(main, work)).not.toBe(dockedChatUrl(main, { ...work, work: work.work + 1 }))
+    expect(chatWindowRequest(`#chat=${encodeURIComponent(JSON.stringify(openedChatWindow(work, chat.host, false)))}`)).toEqual(work)
+    expect(chatWindowRequest(`#chat=${encodeURIComponent(JSON.stringify({ ...chat, work: true }))}`)).toEqual(chat)
   })
 
   it('docks another dashboard’s Pulse feed the same way, and reads a docked chat’s words and new chat', () => {
@@ -156,6 +162,12 @@ describe('chat windows of their own', () => {
     // A Pulse card's Do it carries its words; one from no chat asks for a new chat.
     const chat = { id: 'new-1', host: 'https://b.example', profile: 'ops', draft: 'Book it', fresh: true }
     expect(dockedChatRequest(dockedChatUrl(main, chat), main)).toEqual({ ...chat, docked: true })
+    // A new bot's hello is sent by itself only in a fresh Bot Chat (New Bot on another dashboard).
+    const hello = { id: 'new-2', host: 'https://b.example', profile: 'scout', botChat: true, fresh: true, ask: 'Hey, tell me about yourself!' }
+    expect(dockedChatRequest(dockedChatUrl(main, hello), main)).toEqual({ ...hello, docked: true })
+    expect(dockedChatRequest(dockedChatUrl(main, { ...hello, botChat: false }), main)?.ask).toBeUndefined()
+    // Its one Bot Chat, when Hermes made it with the bot, takes the hello too.
+    expect(dockedChatRequest(dockedChatUrl(main, { ...hello, id: 'stored-1', fresh: false }), main)?.ask).toBe(hello.ask)
   })
 
   it('titles a window by its chat, then its bot', () => {
@@ -165,6 +177,11 @@ describe('chat windows of their own', () => {
     expect(chatWindowTitle('Trip plans')).toBe('Trip plans')
     expect(chatWindowTitle('  ', 'Nahida')).toBe('Nahida')
     expect(chatWindowTitle('')).toBe('Conduit')
+  })
+  it('names the main window for the chat it shows, and plain Conduit without one', () => {
+    expect(mainWindowTitle('Trip plans')).toBe('Trip plans · Conduit')
+    expect(mainWindowTitle(' ')).toBe('Conduit')
+    expect(mainWindowTitle('Conduit')).toBe('Conduit')
   })
   it('docks another dashboard’s group chat, a room it hosts or its copy, at the main window’s own page only', () => {
     const main = 'file:///app/index.html'

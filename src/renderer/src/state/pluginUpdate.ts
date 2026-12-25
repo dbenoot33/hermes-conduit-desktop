@@ -12,6 +12,7 @@ import {
   SELF_UPDATE_PATH,
   STATUS_PATH,
   isOlder,
+  offeredVersion,
   outcomeAfterStall,
   runningVersion,
   updateAvailable,
@@ -19,6 +20,8 @@ import {
   stallLimitMs,
   untilQuiet,
   jobState,
+  stashedEditsOf,
+  withStashedEdits,
   pluginStatus,
   type PluginStatus,
   type UpdateState
@@ -70,7 +73,14 @@ export const STALL_CHECK_MS = 15_000
  * quiet past their limit (`stallLimitMs`) stops there and asks the host where the update stands, so the
  * row can't sit on a step for good (Eric, 2026-11-21: "Downloading the plugin…" with nothing on the host).
  */
-export async function runUpdate(onDone: () => void, acceptScan = false, latest: string | null = null, http: UpdateHttp = hostHttp) {
+export async function runUpdate(
+  onDone: () => void,
+  acceptScan = false,
+  latest: string | null = null,
+  http: UpdateHttp = hostHttp,
+  /** The version to go up to, on a host that stays on the stable one (`heldVersion`). */
+  version: string | null = null
+) {
   if (running) return
   running = true
   startedAt = Date.now()
@@ -90,7 +100,7 @@ export async function runUpdate(onDone: () => void, acceptScan = false, latest: 
       heard =>
         follow(http, set, heard, acceptScan, following, id => {
           jobId = id
-        }, { current: currentUpdate, startedAt: runStarted }),
+        }, { current: currentUpdate, startedAt: runStarted, version }),
       () => stallLimitMs(update),
       STALL_CHECK_MS
     )
@@ -108,7 +118,7 @@ export async function runUpdate(onDone: () => void, acceptScan = false, latest: 
           await readStatus(http),
           latest,
           { startedMs: runStarted, jobId },
-          t("The update didn't get going on the host, so Conduit stopped waiting for it. Try again.")
+          t("The update didn't get going on the host, so CollaborativeIA stopped waiting for it. Try again.")
         )
       )
     }
@@ -125,6 +135,8 @@ export async function runUpdate(onDone: () => void, acceptScan = false, latest: 
 export interface FollowedRow {
   current: () => UpdateState
   startedAt: number
+  /** The version it goes up to, on a host that stays on the stable one; without one, the newest. */
+  version?: string | null
 }
 
 /**
@@ -143,7 +155,7 @@ export async function follow(
 ) {
   let job: Record<string, unknown> | null = null
   try {
-    const started = (await http('POST', selfUpdatePath(acceptScan))) as { job?: Record<string, unknown> }
+    const started = (await http('POST', selfUpdatePath(acceptScan, row.version))) as { job?: Record<string, unknown> }
     job = started?.job ?? null
   } catch (e) {
     // No answer may still have started it: follow one that runs.
@@ -156,7 +168,10 @@ export async function follow(
   if (!job || typeof id !== 'string') return set({ phase: 'failed', detail: null })
   onJob(id)
   heard()
+  // Seen on any poll: the restarted dashboard may lose the job before it ends.
+  let stashed = false
   for (;;) {
+    if (job.local_edits_stashed === true) stashed = true
     const state = jobState(job)
     if (state && state.phase !== 'updating') return set(state)
     set(state ?? row.current())
@@ -176,9 +191,12 @@ export async function follow(
       // The restarted dashboard lost the job: its report says where it stands.
       const status = await readStatus(http)
       return set(
-        status.state === 'reported' && !status.restartNeeded
-          ? { phase: 'updated', version: status.loadedVersion ?? status.version }
-          : { phase: 'needsDashboardRestart', detail: null }
+        withStashedEdits(
+          status.state === 'reported' && !status.restartNeeded
+            ? { phase: 'updated', version: status.loadedVersion ?? status.version }
+            : { phase: 'needsDashboardRestart', detail: null },
+          stashed
+        )
       )
     }
     job = latest.job
@@ -242,17 +260,18 @@ export async function settledOutcome(row: UpdateState, status: PluginStatus, lat
   const offered = updateAvailable(status, latest)
   switch (row.phase) {
     case 'needsDashboardRestart':
-      return offered || status.restartNeeded ? null : { phase: 'updated', version: running }
+      return offered || status.restartNeeded ? null : withStashedEdits({ phase: 'updated', version: running }, stashedEditsOf(row))
     case 'runningOnHost':
     case 'failed':
     case 'scanHeld': {
       // Until the release is read, nothing says whether the version running is the one on offer (desktop#776 review).
-      if (latest === null) return null
-      if (status.restartNeeded || !running || isOlder(running, latest)) return null
+      const target = offeredVersion(status, latest)
+      if (target === null) return null
+      if (status.restartNeeded || !running || isOlder(running, target)) return null
       // Running the offered version, past a restart: no update is on offer any more.
       if (row.phase === 'runningOnHost') return { phase: 'updated', version: running }
       if (!(await gatewayServes(http))) return null
-      return { phase: 'updated', version: running }
+      return withStashedEdits({ phase: 'updated', version: running }, stashedEditsOf(row))
     }
     default:
       return null

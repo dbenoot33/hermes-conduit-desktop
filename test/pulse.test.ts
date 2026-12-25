@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { restChoices, restTitle, actionMessage, backText, doItBots, doItMessage, doItOpensOwnChat, canAct, inProgressText, isInProgress, withTapHere, canBeDone, canPutAwayForGood, clearedTitle, freshAfterRead, heading, markSeenDue, SEEN_RETRY_MS, layout, lookedText, parseFeed } from '../src/renderer/src/state/pulse'
+import { restChoices, restTitle, actionMessage, backText, doItBots, doItMessage, doItOpensOwnChat, canAct, inProgressText, isInProgress, withTapHere, canBeDone, canPutAwayForGood, clearedTitle, freshAfterRead, heading, markSeenDue, SEEN_RETRY_MS, layout, lookedText, lostAccessLine, parseFeed, tint } from '../src/renderer/src/state/pulse'
 
 describe('Pulse Not now', () => {
   it('keeps existing choices until both capabilities are reported', () => {
@@ -41,6 +41,24 @@ describe('the Pulse feed', () => {
     expect([parseFeed(raw).trouble, parseFeed({ trouble: 7 }).trouble]).toEqual(['', ''])
   })
 
+  it('says what Pulse lost sight of (plugin 0.293.0)', () => {
+    const lost = parseFeed({
+      lost_access: [
+        { source: 'phone', device: " Ul'dah ", since: 1791954300, what: ['calendar'] },
+        { source: 'location', device: '', since: 1791954300 },
+        { source: 'inbox', since: 1791954300 },
+        { source: 'phone' }
+      ]
+    }).lostAccess
+    expect(lost).toEqual([
+      { source: 'phone', device: "Ul'dah", since: 1791954300000 },
+      { source: 'location', device: '', since: 1791954300000 }
+    ])
+    expect(lostAccessLine(lost[0]!)).toContain("Ul'dah")
+    expect(lostAccessLine(lost[1]!)).toContain('your phone')
+    expect(parseFeed(raw).lostAccess).toEqual([])
+  })
+
   it('gives each card the actions the phone does', () => {
     const [found, deadline, followup, report] = parseFeed(raw).cards as [any, any, any, any]
     expect([canAct(found), canBeDone(found)]).toEqual([true, true])
@@ -54,6 +72,9 @@ describe('the Pulse feed', () => {
     expect([canAct(meeting), canBeDone(meeting), meeting.look.actions[0].label]).toEqual([false, true, 'Join'])
     expect(heading(found)).toBe('Worth knowing')
     expect(heading(followup)).toBe('Follow-ups')
+    // A calendar entry's prep: its heading, tinted like its lines.
+    const [prep] = parseFeed({ cards: [{ id: 10, kind: 'noticed', topic: 'prep', news: 'Get ready', created_at: 1 }] }).cards as [any]
+    expect([heading(prep), tint(prep)]).toEqual(['Getting ready', 'var(--pulse-cyan)'])
   })
 
   it('splits New, Earlier and Done and cleared', () => {

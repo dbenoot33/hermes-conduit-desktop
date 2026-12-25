@@ -90,3 +90,9 @@ describe('strings', () => {
     setLanguage('en')
   })
 })
+
+describe('the Compact chat-row word', () => {
+  it('uses the usual UI word in Turkish and a setting-style word in Korean', () => {
+    expect([strings.Compact!.tr, strings.Compact!.ko]).toEqual(['Kompakt', '컴팩트'])
+  })
+})

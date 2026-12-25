@@ -260,6 +260,8 @@ export interface Render {
   frames: number
   /** The frame rate it was made at (STUDIO_FPS when none): a Cut at another rate doesn't use it. */
   fps?: number
+  /** The encoder it was made with (libx264 when it records none: every render before NVENC was x264). */
+  encoder?: VideoEncoder
   at: number
   /** For a scene Studio makes from its picture: that picture's version, and its frames. */
   base?: string
@@ -324,6 +326,9 @@ export interface CutState {
   musicIn?: number
   /** The music's level and fades and the sounds under it, as it was mixed (an export mixes it again so). */
   mix?: CutMix
+  /** The audio this Cut mixes, by the content of its sound files and its mix settings (no paths, no encoder):
+   * an export checks its own mix against it, so a moved folder or an upgraded FFmpeg still matches, a changed sound does not. */
+  audio?: string
   starts?: number[]
   items: CutItem[]
   missing: string[]
@@ -539,6 +544,14 @@ export interface Suggestion {
 /** When the last line on a note was said: what the Room orders its threads by. */
 export const lastSaid = (n: Note): number => n.thread?.at(-1)?.t ?? n.created
 
+/** What a shelf slot is for editorially, independent of its file's extension. */
+export type EditorialRole = 'reference' | 'source' | 'overlay' | 'audio' | 'review' | 'master'
+export const EDITORIAL_ROLES: readonly EditorialRole[] = ['reference', 'source', 'overlay', 'audio', 'review', 'master']
+/** Roles a Cut uses as material (a reference, review export or master is never inserted). */
+export const MATERIAL_ROLES: readonly EditorialRole[] = ['source', 'overlay', 'audio']
+/** Roles that are technical dependencies of the assembly, not requests for the person's review. */
+export const isTechnicalRole = (role?: string | null): boolean => role === 'source' || role === 'overlay' || role === 'audio'
+export type ShelfApproval = Pick<ShelfItem, 'id' | 'slot' | 'version'>
 export interface ShelfItem {
   id: string
   sha: string
@@ -552,6 +565,10 @@ export interface ShelfItem {
   created: number
   file: string
   bytes: number
+  /** What the slot is for editorially: reference, source, overlay, audio, review or master; shared by every version of the slot. */
+  role?: EditorialRole
+  /** For a master: the Working Cut key it was exported from, tracked apart from its approval. */
+  sourceCut?: string
   /** the agent that put it there (its id), whom asks and turn-downs about it go to. */
   agent?: string
   /** the person turned this version down. */
@@ -661,6 +678,12 @@ export interface Agent {
   noted?: string[]
   /** Notes Studio still owes the bot's Bot Chat (the host was away, a request dropped), by key: sent the next time Studio reaches it, after a restart too. */
   owed?: Record<string, string>
+  /** The person's words delivered to it in the Room since it last wrote a page of the Plan: every third gets a nudge to write the Plan down. */
+  planSaid?: number
+  /** Whether it has written a page of the Plan, so the nudge says "since you last wrote" only when it did. */
+  planWrote?: boolean
+  /** What the Room last told it of where the Cut lags (outOfStep, joined), so it's told again only when that changes. */
+  stepTold?: string
 }
 
 /** The title Studio gives a bot's chat for a film (Hermes keeps it when it compacts the chat into a new one). */
@@ -763,6 +786,20 @@ export interface ExportState {
 /** The `error` of an export the person stopped: no failure, so the Cut bar says nothing of it. */
 export const EXPORT_STOPPED = 'Stopped'
 
+/** Studio's video encoder: NVIDIA NVENC when this computer can encode with it, x264 otherwise. */
+export type VideoEncoder = 'libx264' | 'h264_nvenc'
+
+/** What the person picked in Settings › Conduit Studio for Studio's video encoding. */
+export type EncoderPreference = 'auto' | 'gpu' | 'cpu'
+
+/** The encoder Studio encodes with now, and why it isn't the one asked for when it fell back. */
+export interface VideoEncoding {
+  preference: EncoderPreference
+  encoder: VideoEncoder
+  /** Why the fallback happened (hardware unavailable or failed), null when the encoder is the one asked for. */
+  reason: string | null
+}
+
 export interface StudioView {
   id: string
   title: string
@@ -789,6 +826,8 @@ export interface StudioView {
   pages: PlanPage[]
   /** Where the film stands, as Studio keeps it at the top of Start here and hands it to every agent that joins. */
   facts: string[]
+  /** Where the Cut lags behind what the person approved (Production.outOfStep), also among the facts; empty when in step. */
+  outOfStep?: string[]
   agents: AgentView[]
   /** The Room's conversation with each agent Studio runs, by agent id, oldest first. */
   chats?: Record<string, ChatLine[]>
@@ -801,6 +840,8 @@ export interface StudioView {
   files: string
   /** FFmpeg missing, or what else stops renders. */
   problem: string | null
+  /** The video encoder Studio encodes with now (GPU or CPU), and the fallback reason when it is not what was asked. */
+  encoding?: VideoEncoding
   /** The render commands the plan names, each with the person's answer. */
   commands: CommandAsk[]
   /** A film whose home is the person's Hermes host (studio/hostFilms.ts): the dashboard it is read from, and its name. */
@@ -970,6 +1011,16 @@ export function studioFileUrl(v: Pick<StudioView, 'folder' | 'files'>, abs: stri
   if (!f.startsWith(root)) return null
   const [base, query] = v.files.split('?')
   return `${base}/${f.slice(root.length).split('/').map(encodeURIComponent).join('/')}${query ? '?' + query : ''}`
+}
+
+/**
+ * The still a shelf clip's card shows (StudioServer's /still route): from Studio's server on this computer only, so
+ * a film on the Hermes host (its files come through /h/) has none and its cards show the clip's icon.
+ */
+export function studioStillUrl(v: Pick<StudioView, 'folder' | 'files'>, abs: string | null | undefined): string | null {
+  const file = studioFileUrl(v, abs)
+  const at = file ? /^(.*\/p\/[^/]+)\/file\/(.*)$/.exec(file) : null
+  return at ? `${at[1]}/still/${at[2]}` : null
 }
 
 /** Where a window plays a Cut: Studio's own server on this computer, with the production's key. */

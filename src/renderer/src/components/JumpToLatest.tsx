@@ -18,9 +18,15 @@ export function JumpToLatest({ scroller, onJump }: { scroller: RefObject<HTMLDiv
     el.addEventListener('scroll', update, { passive: true })
     const resized = new ResizeObserver(update)
     resized.observe(el)
+    // Rows going away (a revert) can leave nothing to scroll without a scroll event or a change to the scroller's own size.
+    // This only ever takes the button away: on growth it is called before the chat has followed to the new end.
+    const emptied = new ResizeObserver(() => setBrowsing(shown => shown && !atEnd(el)))
+    const inner = el.querySelector('.transcript-inner')
+    if (inner) emptied.observe(inner)
     return () => {
       el.removeEventListener('scroll', update)
       resized.disconnect()
+      emptied.disconnect()
     }
   }, [scroller])
   if (!browsing) return null

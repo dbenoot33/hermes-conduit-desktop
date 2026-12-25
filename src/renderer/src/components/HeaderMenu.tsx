@@ -8,6 +8,8 @@ export interface HeaderMenuItem {
   label: string
   title?: string
   danger?: boolean
+  /** A mark beside the label: a combined dashboard's badge in New chat in. */
+  badge?: ReactNode
   onClick?: () => void
   /** The lines this one opens, shown in the menu's place; read when it's picked. */
   items?: () => HeaderMenuItem[] | Promise<HeaderMenuItem[]>
@@ -164,6 +166,7 @@ export function HeaderMenu({ menu, items, title, search }: { menu: ReturnType<ty
   }
   const line = (item: HeaderMenuItem) => (
     <button key={item.key} role="menuitem" className={item.danger ? 'danger' : undefined} title={item.title} aria-haspopup={item.items ? 'menu' : undefined} onClick={e => pick(item, e)}>
+      {item.badge}
       {menu.reported?.key === item.key
         ? menu.reported.ok
           ? (item.reports?.done ?? t('Copied'))

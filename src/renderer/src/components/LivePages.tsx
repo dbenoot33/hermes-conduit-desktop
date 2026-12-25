@@ -8,14 +8,19 @@
  * and keeps what the user enters on the host through `window.hermes.storage`.
  * A reply shows one where it writes `::page{id="…"}`.
  */
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { KeptHost } from '@shared/ipc'
 import { t } from '@shared/i18n'
+import { presentationPrelude, presentsAsSlides } from '@shared/livePresentation'
 import { dashboardHttp, gateway } from '../gateway'
 import { ask, tell } from '../state/dialogs'
 import { hostName } from '../state/hostNames'
 import { KEPT_PROFILES_MAX_AGE_MS, profileNames } from '../state/keptHosts'
+import { CardChatContext, type CardChat } from '../state/cardActions'
+import { drawnCard } from '../state/boards'
 import {
+  CARD_FRESH_S,
+  CARD_STATE_KEY,
   PAGES_CAPABILITY,
   PageData,
   PageStorage,
@@ -23,11 +28,13 @@ import {
   pageRows,
   pagesPath,
   parseHtml,
+  parseKeptCard,
   parseMeta,
   parsePages,
   rowKey,
   storeKey,
   titledRows,
+  type KeptCard,
   type PageDirective,
   type PageHttp,
   type PageMeta,
@@ -37,7 +44,11 @@ import {
 } from '../state/livePages'
 import { STATUS_PATH, askAgainMs, askPluginStatus, pluginStatus, serves } from '../state/plugin'
 import { relativeTime } from '../state/pulseLook'
+import { CardView } from './BoardView'
+import { CARD_EXPORT_CAPABILITY } from '../state/cardExport'
+import { ExportableCard } from './ExportCard'
 import { Icon } from './icons'
+import { Markdown } from './Markdown'
 import { PageCard, PageFull } from './PagePreview'
 import { PageLoading } from './PageLoading'
 import { PictureProfile } from './Picture'
@@ -50,6 +61,37 @@ const code = (error: unknown): number | undefined => {
 
 /** A store's calls: this dashboard's, or another combined dashboard's through its kept connection. */
 const httpFor = (store: Pick<PageStore, 'host'>): PageHttp => dashboardHttp(store.host)
+
+/** The calls that write a store's cards out, once its dashboard's plugin says it can (`card-export`); null until then. */
+export function useExportPost(store: PageStore): PageHttp | null {
+  const key = storeKey(store)
+  const [able, setAble] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    let timer: number | undefined
+    const read = (attempt: number) => {
+      void httpFor(store)('GET', STATUS_PATH)
+        .then(pluginStatus)
+        .then(
+          status => {
+            if (!live) return
+            if (serves(status, [CARD_EXPORT_CAPABILITY])) setAble(key)
+            else if (status.state !== 'reported') timer = window.setTimeout(() => read(attempt + 1), askAgainMs(attempt))
+          },
+          e => {
+            if (live && code(e) !== 404) timer = window.setTimeout(() => read(attempt + 1), askAgainMs(attempt))
+          }
+        )
+    }
+    read(0)
+    return () => {
+      live = false
+      window.clearTimeout(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
+  return able === key ? httpFor(store) : null
+}
 
 // --- Whether any dashboard in reach keeps pages -------------------------------------
 
@@ -91,18 +133,24 @@ export function usePluginServed(connected: boolean, host: string | undefined, ke
     let live = true
     const urls = liveUrls ? liveUrls.split('\n') : []
     setFar(current => Object.fromEntries(Object.entries(current).filter(([url]) => urls.includes(url))))
-    for (const url of urls) {
-      void window.conduit
-        .keptHttp(url, STATUS_PATH)
-        .then(outcome => {
-          if (!live || !outcome.ok) return
-          const status = pluginStatus(outcome.result)
-          if (status.state === 'reported') setFar(current => ({ ...current, [url]: serves(status, [capability]) }))
-        })
-        .catch(() => undefined)
+    // A live connection can precede a working status route. Only ask
+    // unanswered hosts again; a missing route is a definitive answer.
+    const timers = new Map<string, number>()
+    const read = async (url: string, attempt: number) => {
+      const answer = await window.conduit.keptHttp(url, STATUS_PATH).catch(() => null)
+      if (!live) return
+      const status = answer?.ok ? pluginStatus(answer.result) : null
+      if (status?.state === 'reported' || (answer && !answer.ok && answer.code === 404)) {
+        const served = status?.state === 'reported' && serves(status, [capability])
+        setFar(current => ({ ...current, [url]: served }))
+      } else {
+        timers.set(url, window.setTimeout(() => void read(url, attempt + 1), askAgainMs(attempt)))
+      }
     }
+    for (const url of urls) void read(url, 0)
     return () => {
       live = false
+      timers.forEach(timer => window.clearTimeout(timer))
     }
   }, [liveUrls, capability])
   const farServed = useMemo(() => Object.keys(far).filter(url => far[url]), [far])
@@ -178,7 +226,7 @@ export const foundPageDetail = (row: PageRow): string => (row.store.label ? `${t
 
 // --- A page's address ---------------------------------------------------------------
 
-type PageFound = { url: string } | { gone: true } | { failed: string }
+type PageFound = { url: string; html: string } | { gone: true } | { failed: string }
 /** What a page's read found, and the page (`page`) it found it for: a card handed another page never reads this as its own. */
 type Loaded = PageFound & { page: string }
 
@@ -186,22 +234,26 @@ type Loaded = PageFound & { page: string }
  * A version's HTML read from its store and handed to the page scheme with
  * its storage; `reads` counts Reload. Undefined while it's read.
  */
-function usePageAddress(store: PageStore, id: string, version: number | null, reads: number): Loaded | undefined {
+function usePageAddress(store: PageStore, id: string, version: number | null, reads: number, viewerData?: PageData, skip = false): Loaded | undefined {
   const [loaded, setLoaded] = useState<Loaded | undefined>(undefined)
   const page = `${storeKey(store)}\u0000${id}\u0000${version ?? ''}`
   const key = `${page}\u0000${reads}`
   useEffect(() => {
     let live = true
     setLoaded(undefined)
+    // A card is read as a card, not as the words it has for an older Conduit.
+    if (skip) return
     void (async () => {
       try {
         const html = parseHtml(await httpFor(store)('GET', pagesPath(store.profile, id, 'html', undefined, version)))
-        if (!html) throw new Error(t('Update the Conduit plugin'))
+        if (!html) throw new Error(t('Update the CollaborativeIA plugin'))
         // A read that Reload or another version overtook takes none of the 40 addresses the main process keeps.
         if (!live) return
         const url = await window.conduit.pageUrl(html, true)
         if (!live) return
-        setLoaded(url ? { page, url } : { page, failed: t('This page is too large to show here.') })
+        // Like the phone's viewer, full screen, Reload and a version pick read the host's data again.
+        if (url) viewerData?.invalidate()
+        setLoaded(url ? { page, url, html } : { page, failed: t('This page is too large to show here.') })
       } catch (error) {
         if (!live) return
         const status = code(error)
@@ -212,7 +264,7 @@ function usePageAddress(store: PageStore, id: string, version: number | null, re
       live = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
+  }, [key, viewerData, skip])
   return loaded
 }
 
@@ -226,6 +278,127 @@ function usePageData(store: PageStore, id: string): PageData {
   const key = `${storeKey(store)}\u0000${id}`
   // eslint-disable-next-line react-hooks/exhaustive-deps
   return useMemo(() => new PageData(id, store.profile, httpFor(store)), [key])
+}
+
+// --- A page that is a card ------------------------------------------------------------
+
+type CardRead = { page: string; kept?: KeptCard; gone?: boolean; failed?: string }
+
+/**
+ * A card page's version, read as `active`. The current one's live values are asked again as it opens, when they're
+ * older than CARD_FRESH_S, and every CARD_FRESH_S while it's up; `refresh` asks at once. A read that fails keeps what
+ * shows.
+ */
+function useKeptCard(store: PageStore, id: string, version: number | null, reads: number, data: PageData, active: boolean) {
+  const page = `${storeKey(store)}\u0000${id}\u0000${version ?? ''}`
+  const [read, setRead] = useState<CardRead | undefined>(undefined)
+  const [busy, setBusy] = useState(false)
+  const ask = useRef<(maxAge: number) => void>(() => undefined)
+  useEffect(() => {
+    if (!active) return
+    let live = true
+    let asking = false
+    const http = httpFor(store)
+    // Opened or reloaded, what another device set in it shows.
+    data.invalidate()
+    const take = (response: unknown) => {
+      const kept = parseKeptCard(response)
+      if (!kept) throw new Error(t('Update the CollaborativeIA plugin'))
+      // The same card stays the same object, so its code isn't started again.
+      if (live) setRead(last => ({ page, kept: last?.page === page && last.kept && JSON.stringify(last.kept.card) === JSON.stringify(kept.card) ? { ...kept, card: last.kept.card } : kept }))
+      return kept
+    }
+    const failed = (error: unknown) => {
+      if (!live) return
+      const status = code(error)
+      setRead(last => ({
+        page,
+        ...(status === 404 || status === 410 ? { gone: true } : { kept: last?.page === page ? last.kept : undefined, failed: error instanceof Error ? error.message : String(error) })
+      }))
+    }
+    ask.current = maxAge => {
+      if (asking || version !== null) return
+      asking = true
+      setBusy(true)
+      void http('POST', pagesPath(store.profile, id, 'refresh'), { max_age: maxAge })
+        .then(take)
+        .catch(failed)
+        .finally(() => {
+          asking = false
+          if (live) setBusy(false)
+        })
+    }
+    void http('GET', pagesPath(store.profile, id, 'card', undefined, version))
+      .then(take)
+      .then(kept => live && kept.filled.length > 0 && ask.current(CARD_FRESH_S))
+      .catch(failed)
+    const timer = window.setInterval(() => !document.hidden && ask.current(CARD_FRESH_S), CARD_FRESH_S * 1000)
+    return () => {
+      live = false
+      ask.current = () => undefined
+      setBusy(false)
+      window.clearInterval(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, reads, active])
+  return { read: read?.page === page ? read : undefined, busy, refresh: () => ask.current(0) }
+}
+
+/** The kept card itself: what the user sets in it is its page's, and one shown `readOnly` keeps nothing. `failed`: its values couldn't be asked again. */
+function KeptCardView({ kept, failed, store, data, readOnly }: { kept: KeptCard; failed: boolean; store: PageStore; data: PageData; readOnly: boolean }) {
+  const place = useMemo<CardChat>(() => {
+    const chat = `page\u0000${storeKey(store)}\u0000${data.pageId}\u0000${readOnly ? kept.version : ''}`
+    return {
+      chat,
+      host: store.host ?? '',
+      profile: store.profile,
+      sessionIds: [],
+      canSend: false,
+      taps: false,
+      drops: false,
+      states: true,
+      written: null,
+      page: {
+        read: async () => (await data.read())[CARD_STATE_KEY],
+        save: async state => {
+          if (!readOnly) await data.change(CARD_STATE_KEY, { value: state })
+          return true
+        }
+      },
+      send: async () => false,
+      latest: () => null
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storeKey(store), data, readOnly, readOnly && kept.version])
+  const post = useExportPost(store)
+  return (
+    <PictureProfile.Provider value={store.profile}>
+      <CardChatContext.Provider value={place}>
+        {drawnCard(kept.card) ? (
+          <ExportableCard card={kept.card} profile={store.profile} post={post}>
+            <CardView card={kept.card} titled={false} growing filled={kept.filled} />
+          </ExportableCard>
+        ) : (
+          <Markdown text={kept.markdown} />
+        )}
+      </CardChatContext.Provider>
+      {kept.problems.length || (failed && kept.filled.length) ? <div className="meta">{t('Some values couldn’t be updated, so they show as they last were.')}</div> : null}
+    </PictureProfile.Provider>
+  )
+}
+
+/** What shows in place of a card page that has no card to draw. */
+function KeptCardMissing({ read, onRetry }: { read: CardRead | undefined; onRetry: () => void }) {
+  if (!read) return <div className="meta">{t('Loading…')}</div>
+  if (read.gone) return <div className="empty">{t('Page no longer on the host')}</div>
+  return (
+    <div className="empty">
+      <p>{read.failed}</p>
+      <button className="secondary" onClick={onRetry}>
+        {t('Try Again')}
+      </button>
+    </div>
+  )
 }
 
 // --- A page over the window ---------------------------------------------------------
@@ -247,7 +420,9 @@ export function LivePageFull({
   id,
   title,
   first = null,
+  card = false,
   data: given,
+  again = 0,
   onClose,
   onAll
 }: {
@@ -255,8 +430,12 @@ export function LivePageFull({
   id: string
   title: string
   first?: number | null
+  /** Known to be a card already, from the list; otherwise the page's own read says. */
+  card?: boolean
   /** A reply's card's data, so the card shows what the page saves here. */
   data?: PageData
+  /** A changed count reads the page and its card again (a newer card version written while this is open). */
+  again?: number
   onClose: () => void
   onAll?: () => void
 }) {
@@ -267,9 +446,12 @@ export function LivePageFull({
   // card shows it (the phone's rule); picking a version in the menu ends that.
   const [named, setNamed] = useState(first !== null)
   const [reads, setReads] = useState(0)
+  const readCount = reads + again
   const [meta, setMeta] = useState<PageMeta | null>(null)
   const [metaFailed, setMetaFailed] = useState(false)
-  const loaded = usePageAddress(store, id, version, reads)
+  const isCard = meta?.card ?? card
+  const kept = useKeptCard(store, id, version, readCount, data, isCard)
+  const loaded = usePageAddress(store, id, version, readCount, data, isCard)
   useEffect(() => {
     let live = true
     setMetaFailed(false)
@@ -285,7 +467,7 @@ export function LivePageFull({
       live = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storeKey(store), id, reads])
+  }, [storeKey(store), id, readCount])
   // The version a reply named only reads its data, whatever the versions read says, until one is picked in the
   // menu. A version picked there is read-only when it's older than the current one.
   const older = named || (version !== null && (meta ? version < meta.current : !metaFailed))
@@ -293,14 +475,59 @@ export function LivePageFull({
   const versions = meta?.versions ?? []
   const shown = version ?? meta?.current ?? null
   const url = loaded && 'url' in loaded ? loaded.url : undefined
+  const deckRead = loaded && 'html' in loaded && presentsAsSlides(loaded.html) ? loaded : null
+  const deck = deckRead ? deckRead.html : null
+  const [presenting, setPresenting] = useState<string | null>(null)
+  // The read whose Present slides attempt failed, by identity: a re-read (version pick, Reload) drops the note.
+  const [presentFailedOn, setPresentFailedOn] = useState<Loaded | null>(null)
+  const presentRun = useRef(0)
+  const presentButton = useRef<HTMLButtonElement>(null)
+  const wasPresenting = useRef(false)
+  // Done and Escape return to a newly mounted reader. Leave its initial open alone.
+  useLayoutEffect(() => {
+    if (wasPresenting.current && !presenting) presentButton.current?.focus({ preventScroll: true })
+    wasPresenting.current = !!presenting
+  }, [presenting])
+  const presentFailed = presentFailedOn !== null && presentFailedOn === loaded
+  const present = useCallback(async (html: string, read: Loaded) => {
+    // The version shown, frozen as Present slides is pressed, without the page's storage (the phone's rule).
+    const prelude = presentationPrelude({ previous: t('Previous slide'), next: t('Next slide'), count: t('Slide'), navigation: t('Slide navigation') })
+    const run = ++presentRun.current
+    setPresentFailedOn(null)
+    try {
+      const address = await window.conduit.pageUrl(html + prelude, false)
+      // Only the newest press answers: an earlier attempt that fails late never notes over a later one.
+      if (run !== presentRun.current) return
+      if (address) setPresenting(address)
+      else setPresentFailedOn(read)
+    } catch {
+      // A deck near the size cap can make the main process refuse: say so instead of doing nothing.
+      if (run === presentRun.current) setPresentFailedOn(read)
+    }
+  }, [])
+  const shownCard = kept.read?.kept
+  if (presenting) return <PageFull key={presenting} presenting url={presenting} name={meta?.title ?? title} onClose={() => setPresenting(null)} />
   return (
     <PageFull
-      url={url}
+      live
+      url={isCard ? undefined : url}
       name={meta?.title ?? title}
       onClose={onClose}
       storage={storage}
       note={
-        loaded && 'gone' in loaded ? (
+        isCard ? (
+          <>
+            {older && shown !== null ? <div className="meta live-page-older">{t('Version {number}, read-only', { number: shown })}</div> : null}
+            <div className="live-card-page">
+              {shownCard ? <KeptCardView kept={shownCard} failed={kept.read?.failed !== undefined} store={store} data={data} readOnly={older} /> : <KeptCardMissing read={kept.read} onRetry={() => setReads(count => count + 1)} />}
+              {shownCard && shownCard.filled.length > 0 && shownCard.refreshedAt ? (
+                <div className="meta">{t('Updated {time}', { time: relativeTime(new Date(shownCard.refreshedAt * 1000)) })}</div>
+              ) : null}
+            </div>
+          </>
+        ) : presentFailed ? (
+          <div className="empty">{t('This page is too large to show here.')}</div>
+        ) : loaded && 'gone' in loaded ? (
           <div className="empty">{t('Page no longer on the host')}</div>
         ) : loaded && 'failed' in loaded ? (
           <div className="empty">
@@ -335,9 +562,20 @@ export function LivePageFull({
           ))}
         </Select>
       ) : null}
-      <button className="secondary" onClick={() => setReads(count => count + 1)}>
-        {t('Reload')}
-      </button>
+      {deck && deckRead ? (
+        <button ref={presentButton} className="secondary" onClick={() => void present(deck, deckRead)}>
+          {t('Present slides')}
+        </button>
+      ) : null}
+      {isCard && shownCard && shownCard.filled.length > 0 && version === null ? (
+        <button className="secondary" disabled={kept.busy} onClick={kept.refresh}>
+          {t('Refresh')}
+        </button>
+      ) : (
+        <button className="secondary" onClick={() => setReads(count => count + 1)}>
+          {t('Reload')}
+        </button>
+      )}
     </PageFull>
   )
 }
@@ -361,7 +599,7 @@ function LivePageUnavailable({ reason }: { reason: 'gone' | 'unserved' }) {
       <div className="page-preview-head">
         <span className="page-preview-name">{t('Live Page')}</span>
       </div>
-      <div className="meta">{reason === 'gone' ? t('Page no longer on the host') : t('Live Pages need a newer Conduit plugin on your Hermes host.')}</div>
+      <div className="meta">{reason === 'gone' ? t('Page no longer on the host') : t('Live Pages need a newer CollaborativeIA plugin on your Hermes host.')}</div>
     </div>
   )
 }
@@ -395,7 +633,13 @@ export function LivePageCard({ page }: { page: PageDirective }) {
   // Read again each time its full screen view closes: the main process keeps only the newest 40 addresses, so
   // the one this card had may be gone by then, and the page may have been published again meanwhile.
   const [reads, setReads] = useState(0)
-  const loaded = usePageAddress(store, page.id, page.version, reads)
+  // Its full screen view shares the data: back from there, the card's frame loads again and reads the host's data
+  // again, as its own Reload does, so a value saved elsewhere meanwhile is shown.
+  const data = usePageData(store, page.id)
+  // Whether the page is a card, once its read says; until then its frame waits, so a card's words for an older
+  // Conduit never show first.
+  const [isCard, setIsCard] = useState<boolean | null>(null)
+  const loaded = usePageAddress(store, page.id, page.version, reads, data, isCard === true)
   const pageKey = `${storeKey(store)}\u0000${page.id}\u0000${page.version ?? ''}`
   const mine = loaded && loaded.page === pageKey ? loaded : undefined
   // The frame the card drew last for this page, kept for a read again that failed (the host didn't answer for a
@@ -405,15 +649,22 @@ export function LivePageCard({ page }: { page: PageDirective }) {
   // the card says what failed rather than draw its Not found frame with no reason and no Try Again.
   const [unserved, setUnserved] = useState<string | null>(null)
   const kept = lastUrl.current?.page === pageKey && lastUrl.current.url !== unserved ? lastUrl.current.url : undefined
-  // Its full screen view shares the data: back from there, the card's frame loads again and shows what was saved.
-  const data = usePageData(store, page.id)
   const storage = usePageStorage(data, page.version !== null)
   const [title, setTitle] = useState<string | null>(null)
+  const [open, setOpen] = useState(false)
+  // Full screen asks for the values meanwhile, so they aren't asked for twice.
+  const cardRead = useKeptCard(store, page.id, page.version, reads, data, isCard === true && !open).read
   useEffect(() => {
     let live = true
+    setIsCard(null)
     void httpFor(store)('GET', pagesPath(store.profile, page.id))
-      .then(response => live && setTitle(parseMeta(response)?.title ?? null))
-      .catch(() => undefined)
+      .then(response => {
+        if (!live) return
+        const meta = parseMeta(response)
+        setTitle(meta?.title ?? null)
+        setIsCard(meta?.card ?? false)
+      })
+      .catch(() => live && setIsCard(false))
     return () => {
       live = false
     }
@@ -438,36 +689,57 @@ export function LivePageCard({ page }: { page: PageDirective }) {
   if (here.served === false) return <LivePageUnavailable reason="unserved" />
   if (mine && 'gone' in mine) return <LivePageUnavailable reason="gone" />
   const name = title ?? t('Live Page')
+  const full = (close: () => void) => (
+    <LivePageFull
+      store={store}
+      id={page.id}
+      title={name}
+      first={page.version}
+      card={isCard === true}
+      data={data}
+      onClose={() => {
+        setReads(count => count + 1)
+        close()
+      }}
+      onAll={
+        here.onAll
+          ? () => {
+              close()
+              here.onAll!()
+            }
+          : undefined
+      }
+    />
+  )
+  if (isCard) {
+    return (
+      <div className="page-preview live-card">
+        <div className="page-preview-head">
+          <span className="page-preview-name">{name}</span>
+          <button className="link" onClick={() => setOpen(true)}>
+            {t('Open full screen')}
+          </button>
+        </div>
+        {/* Full screen has the card meanwhile, so its code doesn't run twice. */}
+        {open ? null : (
+          <div className="live-card-page">
+            {cardRead?.kept ? <KeptCardView kept={cardRead.kept} failed={cardRead.failed !== undefined} store={store} data={data} readOnly={page.version !== null} /> : <KeptCardMissing read={cardRead} onRetry={() => setReads(count => count + 1)} />}
+          </div>
+        )}
+        {open ? full(() => setOpen(false)) : null}
+      </div>
+    )
+  }
   const failed = mine && 'failed' in mine ? mine.failed : null
   if (failed && !kept) return <LivePageFailed name={name} message={failed} onRetry={() => setReads(count => count + 1)} />
-  const url = mine && 'url' in mine ? mine.url : failed ? kept : undefined
+  const url = isCard === null ? undefined : mine && 'url' in mine ? mine.url : failed ? kept : undefined
   return (
     <PageCard
       url={url}
       name={name}
       title={name}
       storage={storage}
-      full={close => (
-        <LivePageFull
-          store={store}
-          id={page.id}
-          title={name}
-          first={page.version}
-          data={data}
-          onClose={() => {
-            setReads(count => count + 1)
-            close()
-          }}
-          onAll={
-            here.onAll
-              ? () => {
-                  close()
-                  here.onAll!()
-                }
-              : undefined
-          }
-        />
-      )}
+      full={full}
     />
   )
 }
@@ -484,6 +756,41 @@ const detail = (row: PageRow, now: Date): string => {
   return parts.join(' · ')
 }
 
+// Only use the ID for cover art. Opening a page is still the only way
+// the library requests its HTML or starts an interactive frame.
+function PageCover({ id }: { id: string }) {
+  let seed = 0
+  for (const letter of id) seed = (seed * 31 + letter.charCodeAt(0)) >>> 0
+  return <span aria-hidden="true" className={'page-cover tone-' + (seed % 5)}>
+    <svg viewBox="0 0 320 104" preserveAspectRatio="xMidYMid slice">
+      {seed % 3 === 0 ? (
+        <g fill="currentColor">
+          {[0, 1, 2, 3, 4].map(i => (
+            <circle key={i} cx={100 + i * 41} cy="52" r="70" opacity=".21" />
+          ))}
+          <circle cx="100" cy="52" r="28" fill="white" opacity=".8" />
+        </g>
+      ) : seed % 3 === 1 ? (
+        <g stroke="currentColor" fill="none" opacity=".65">
+          {Array.from({ length: 14 }, (_, i) => (
+            <path key={i} transform={`translate(0 ${i * 6})`} d="M-5 15Q68 -42 154 9T330 -4" />
+          ))}
+        </g>
+      ) : (
+        <>
+          <circle cx={65 + (seed % 185)} cy="44" r="24" fill="white" opacity=".78" />
+          <path d="M0 78Q52 24 138 65T320 27V104H0Z" fill="currentColor" opacity=".24" />
+          <path d="M0 54Q92 115 192 65T320 74V104H0Z" fill="currentColor" opacity=".42" />
+          <path d="M0 102Q74 53 171 83T320 67V104H0Z" fill="currentColor" opacity=".67" />
+        </>
+      )}
+    </svg>
+    <Icon name="file" />
+  </span>
+}
+
+const layoutKey = 'conduit.livePages.list'
+
 /**
  * The Live Pages section: every store's pages, the one changed last first,
  * each row naming whose it is when it isn't the profile in use's. A store that
@@ -494,6 +801,7 @@ export function LivePages({
   stores,
   served,
   farHosts,
+  onCreatePresentation,
   children
 }: {
   connected: boolean
@@ -503,8 +811,17 @@ export function LivePages({
   served: boolean | null
   /** The other combined dashboards whose plugins keep pages. */
   farHosts: readonly string[]
+  /** Create presentation: a new chat with the deck request in its composer, unsent (the phone's Live Pages button). */
+  onCreatePresentation?: () => void
   children?: ReactNode
 }) {
+  const [compact, setCompact] = useState(() => {
+    try { return localStorage.getItem(layoutKey) === '1' } catch { return false }
+  })
+  function layout(list: boolean) {
+    setCompact(list)
+    try { localStorage.setItem(layoutKey, list ? '1' : '0') } catch { /* In-memory only. */ }
+  }
   const [reads, setReads] = useState<Record<string, Read>>({})
   const [farStores, setFarStores] = useState<PageStore[]>([])
   const [loading, setLoading] = useState(false)
@@ -539,7 +856,7 @@ export function LivePages({
         all.map(async (store): Promise<[string, Read]> => {
           try {
             const pages = parsePages(await httpFor(store)('GET', pagesPath(store.profile)))
-            return [storeKey(store), pages ? { pages } : { error: t('Update the Conduit plugin') }]
+            return [storeKey(store), pages ? { pages } : { error: t('Update the CollaborativeIA plugin') }]
           } catch (error) {
             return [storeKey(store), code(error) === 404 ? { unserved: true } : { error: error instanceof Error ? error.message : String(error) }]
           }
@@ -608,23 +925,40 @@ export function LivePages({
         <div className="pulse-head">
           <h1>{t('Live Pages')}</h1>
           <span className="spacer" />
+          {onCreatePresentation && served ? (
+            <button className="secondary" onClick={onCreatePresentation}>
+              {t('Create presentation')}
+            </button>
+          ) : null}
           <button className="round" aria-label={t('Refresh')} title={t('Refresh')} disabled={!connected || loading} onClick={() => setReload(count => count + 1)}>
             <Icon name="refresh" />
           </button>
         </div>
         {children}
         {rows.length > 0 || query ? (
-          <label className="chatlist-search ws-search live-pages-search">
-            <Icon name="search" />
-            <input type="search" value={query} placeholder={t('Search Live Pages')} aria-label={t('Search Live Pages')} onChange={event => setQuery(event.target.value)} />
-          </label>
+          <div className="page-library-tools">
+            <label className="chatlist-search live-pages-search">
+              <Icon name="search" />
+              <input type="search" value={query} placeholder={t('Search Live Pages')} aria-label={t('Search Live Pages')} onChange={event => setQuery(event.target.value)} />
+            </label>
+            <div className="page-layout">
+              <button type="button" className="page-view" aria-label={t('Gallery view')} title={t('Gallery view')}
+                aria-pressed={!compact} onClick={() => layout(false)}><Icon name="grid" /></button>
+              <button type="button" className="page-view" aria-label={t('List view')} title={t('List view')}
+                aria-pressed={compact} onClick={() => layout(true)}>
+                <svg aria-hidden="true" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
+                  <path d="M5 6h14M5 12h14M5 18h14" />
+                </svg>
+              </button>
+            </div>
+          </div>
         ) : null}
         {!connected && rows.length === 0 ? (
           <div className="empty">{t('Connect to Hermes to see your Live Pages.')}</div>
         ) : nothingServes ? (
           <div className="empty">
-            <p>{t('Update the Conduit plugin')}</p>
-            <p className="meta">{t('Live Pages need a newer Conduit plugin on your Hermes host.')}</p>
+            <p>{t('Update the CollaborativeIA plugin')}</p>
+            <p className="meta">{t('Live Pages need a newer CollaborativeIA plugin on your Hermes host.')}</p>
           </div>
         ) : rows.length === 0 && failure && !anyRead ? (
           <div className="empty">
@@ -644,25 +978,21 @@ export function LivePages({
         ) : rows.length === 0 ? (
           <div className="empty">
             <p>{t('No Live Pages Yet')}</p>
-            <p className="meta">{t('Ask Hermes for a tracker, a checklist or a calculator and it can publish one here. A page keeps what you enter in it.')}</p>
+            <p className="meta">{t('Ask Hermes for a tracker, a checklist or a calculator and it can publish one here.')}</p>
           </div>
         ) : (
-          <ul className="inbox-list live-pages-list" role="list">
+          <ul className="live-pages-list" data-layout={compact ? 'list' : 'gallery'} role="list">
             {shown.map(row => (
-              <li key={row.key} className="inbox-row live-page-row">
-                <button className="inbox-row-main" onClick={() => setOpen(row)}>
-                  <span className="live-page-glyph" aria-hidden="true">
-                    <Icon name="window" />
-                  </span>
-                  <span className="inbox-row-body">
-                    <span className="inbox-row-top">
-                      <span className="inbox-row-title live-page-title">{row.page.title}</span>
-                    </span>
-                    {row.page.description ? <span className="inbox-row-preview">{row.page.description}</span> : null}
-                    <span className="inbox-row-preview live-page-detail">{detail(row, now)}</span>
+              <li key={row.key} className="live-page-row">
+                <button className="page-entry" onClick={() => setOpen(row)}>
+                  <PageCover id={row.page.id} />
+                  <span className="page-summary">
+                    <span className="live-page-title" dir="auto">{row.page.title}</span>
+                    {row.page.description && <span className="page-description" dir="auto">{row.page.description}</span>}
+                    <span className="live-page-detail">{detail(row, now)}</span>
                   </span>
                 </button>
-                <button className="staged-remove inbox-read-toggle" aria-label={t('Delete {title}', { title: row.page.title })} title={t('Delete')} onClick={() => void remove(row)}>
+                <button className="page-remove" aria-label={t('Delete {title}', { title: row.page.title })} title={t('Delete')} onClick={() => void remove(row)}>
                   <Icon name="trash" />
                 </button>
               </li>
@@ -670,7 +1000,7 @@ export function LivePages({
           </ul>
         )}
       </div>
-      {open ? <LivePageFull key={rowKey(open.store, open.page.id)} store={open.store} id={open.page.id} title={open.page.title} onClose={() => setOpen(null)} /> : null}
+      {open ? <LivePageFull key={rowKey(open.store, open.page.id)} store={open.store} id={open.page.id} title={open.page.title} card={open.page.card} onClose={() => setOpen(null)} /> : null}
     </main>
   )
 }

@@ -5,6 +5,7 @@ import {
   WORK,
   actionTitle,
   answerRequest,
+  canAnswerInOwnWords,
   canDismiss,
   goingAheadText,
   questionButtons,
@@ -29,6 +30,7 @@ import {
   type WorkManage,
   type WorkSnapshot
 } from '../state/work'
+import { CoordinationList } from './CoordinationList'
 import { Markdown } from './Markdown'
 import { Icon } from './icons'
 import { timeLabel } from '../state/chats'
@@ -37,9 +39,11 @@ import { askedInOf, type AskedIn, type OpenChat } from '../state/expiredQuestion
 import { useFittedMenu } from '../state/menuFit'
 import { useScrollReach } from '../state/scrollReach'
 import type { WaitingRow } from '../state/needsYou'
+import { useListMotion } from '../state/listMotion'
 import { Orb } from './Orb'
 import { $petsShown, usePet, useStore } from '../state/pets'
 import { PetSprite } from './PetSprite'
+import { Unfold } from './Unfold'
 
 interface Props {
   profile?: string
@@ -49,7 +53,7 @@ interface Props {
   snapshot: WorkSnapshot | null
   error: string | null
   onReload: () => void
-  /** A question answered here: Needs you reads its list again, so its row goes now. */
+  /** A question answered here, or work put away or reopened: Needs you reads its list again, so its row goes now. */
   onAnswered?: () => void
   onOpenChat: (item: WorkItem) => void
   /** Reads a row's chat ahead as the pointer or focus reaches it, so opening it draws it at once (desktop#612). */
@@ -60,6 +64,10 @@ interface Props {
   /** The chat the panel sits beside, so a dismissed question's kept card leaves the chat that asked and no other. */
   openChat?: OpenChat
 }
+
+/** What a card just did for the user, shown on it for a moment. */
+type WorkDone = 'sent' | 'copied'
+const DONE_MS = 2500
 
 type WorkCardAction = WorkAction | WorkManage | 'approve' | 'deny'
 const nativeMenuTarget = 'input, textarea, a[href]'
@@ -91,6 +99,9 @@ function WorkCard({
   profile,
   busy,
   problem,
+  opened,
+  onExpand,
+  done,
   onAct,
   onCopyBranch,
   onOpenChat,
@@ -104,13 +115,19 @@ function WorkCard({
   profile?: string
   busy: boolean
   problem: string | null
+  /** Opened or folded by the user, kept by the panel: a card that changes section is drawn anew there. */
+  opened?: boolean
+  onExpand: (ref: string, open: boolean) => void
+  done: WorkDone | null
   onAct: (ref: string, action: WorkCardAction, body?: Record<string, unknown>) => Promise<boolean>
   onCopyBranch: (item: WorkItem) => Promise<void>
   onOpenChat: (item: WorkItem) => void
   onReadAhead?: (item: WorkItem) => void
   onOpenMenu: (item: WorkItem, x: number, y: number, opener: HTMLElement | null) => void
 }) {
-  const [expanded, setExpanded] = useState(needsYou(item))
+  const [opens] = useState(needsYou(item))
+  const expanded = opened ?? opens
+  const setExpanded = (open: boolean) => onExpand(item.ref, open)
   const [reply, setReply] = useState('')
   const cardRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -133,7 +150,9 @@ function WorkCard({
   const opensChat = item.kind === 'workstream' && !!item.sessionId
   const hasMenu = workMenuItems(item, botName).length > 0
   const handOver = item.manage.find(manage => manage === 'leave_alone' || manage === 'coordinate')
-  const rowManage = item.manage.filter(manage => manage !== handOver)
+  // Putting it away (or taking it back) shows on every card that allows it, opened or not: one tap, no status to pick.
+  const file = item.manage.find(manage => manage === 'resolve' || manage === 'reopen')
+  const rowManage = item.manage.filter(manage => manage !== handOver && manage !== file)
   const tone = workTone(item)
   // The mark follows the status, as the phone's BotWorkLook.symbol: a stopped card is grey with a stop mark, not a check.
   const mark =
@@ -142,6 +161,7 @@ function WorkCard({
   return (
     <div
       ref={cardRef}
+      data-motion-key={item.ref}
       className={`work-card tone-${tone}`}
       onContextMenu={e => {
         if (!hasMenu) return
@@ -244,7 +264,7 @@ function WorkCard({
           </div>
         </div>
       ) : null}
-      {expanded ? (
+      <Unfold open={expanded} gap={10}>
         <div id={`work-details-${item.ref}`} className="work-details">
           {detailActivity ? (
             <div>
@@ -271,7 +291,7 @@ function WorkCard({
             <div className="meta work-branch">
               {t('Branch {name}', { name: item.branch })}{' '}
               <button className="link" onClick={() => void onCopyBranch(item)}>
-                {t('Copy Branch')}
+                {done === 'copied' ? t('Copied') : t('Copy Branch')}
               </button>
             </div>
           ) : null}
@@ -286,12 +306,17 @@ function WorkCard({
               <input
                 value={reply}
                 onChange={e => setReply(e.target.value)}
-                placeholder={t('Reply to {ref}…', { ref: item.ref })}
+                placeholder={done === 'sent' ? t('Sent') : t('Reply to {ref}…', { ref: item.ref })}
                 aria-label={t('Reply to {ref}…', { ref: item.ref })}
                 disabled={busy}
               />
-              <button type="submit" className="round send" aria-label={t('Send to {ref}', { ref: item.ref })} disabled={busy || !reply.trim()}>
-                <Icon name="send" />
+              <button
+                type="submit"
+                className={`round send${done === 'sent' && !reply ? ' sent' : ''}`}
+                aria-label={t('Send to {ref}', { ref: item.ref })}
+                disabled={busy || !reply.trim()}
+              >
+                <Icon name={done === 'sent' && !reply ? 'check' : 'send'} />
               </button>
             </form>
           ) : null}
@@ -329,6 +354,15 @@ function WorkCard({
             </div>
           ) : null}
         </div>
+      </Unfold>
+      <span className="sr-only" role="status">
+        {done === 'sent' ? t('Sent') : done === 'copied' ? t('Copied') : ''}
+      </span>
+      {file ? (
+        <button className="secondary work-file" disabled={busy} onClick={() => void act(file)}>
+          <Icon name={file === 'resolve' ? 'check' : 'undo'} />
+          {manageTitle(file, botName)}
+        </button>
       ) : null}
       {problem ? <div className="error-text" role="alert">{problem}</div> : null}
     </div>
@@ -361,6 +395,11 @@ export function QuestionCard({
   const going = goingAheadText(question)
   // No button to answer with (words only, or an action this app doesn't know): it's answered in its chat.
   const buttons = questionButtons(question)
+  // The user's own words (issue 4965): Other… opens the field; one with nothing to tap shows it at once.
+  const ownWords = canAnswerInOwnWords(question)
+  const [wordsOpen, setWordsOpen] = useState(false)
+  const [words, setWords] = useState('')
+  const showWords = ownWords && (wordsOpen || buttons.length === 0)
 
   const answer = async (given: QuestionAnswer) => {
     const { action, body } = answerRequest(given)
@@ -379,7 +418,7 @@ export function QuestionCard({
   }
 
   return (
-    <div className="work-card tone-needs work-question">
+    <div className="work-card tone-needs work-question" data-motion-key={`question:${question.id}`}>
       <div className="work-question-top">
         <span className="work-question-head">{questionHeadline(question)}</span>
         {question.at ? <span className="meta row-time">{timeLabel(question.at)}</span> : null}
@@ -391,9 +430,9 @@ export function QuestionCard({
         </div>
       ) : null}
       {going ? <div className="meta work-question-state">{going}</div> : null}
-      {buttons.length === 0 ? (
+      {buttons.length === 0 && !ownWords ? (
         <div className="meta">{inChat ? t('Answer it below, in your own words.') : t('Answer it in its chat, in your own words.')}</div>
-      ) : (
+      ) : buttons.length ? (
         <div className="pset-actions work-question-answers">
           {buttons.map((button, index) => (
             <button
@@ -406,8 +445,35 @@ export function QuestionCard({
               {button.label}
             </button>
           ))}
+          {ownWords && !showWords ? (
+            <button className="secondary" title={t('Answer in your own words')} disabled={busy} onClick={() => setWordsOpen(true)}>
+              {t('Other…')}
+            </button>
+          ) : null}
         </div>
-      )}
+      ) : null}
+      {showWords ? (
+        <form
+          className="work-reply work-question-words"
+          onSubmit={e => {
+            e.preventDefault()
+            if (words.trim()) void answer({ kind: 'words', text: words.trim() })
+          }}
+        >
+          <input
+            value={words}
+            onChange={e => setWords(e.target.value)}
+            placeholder={t('Your answer…')}
+            aria-label={t('Your answer…')}
+            // Opened with Other…: the field takes the keyboard; one shown at once leaves it where it is.
+            autoFocus={wordsOpen}
+            disabled={busy}
+          />
+          <button type="submit" className="round send" aria-label={t('Send your answer')} disabled={busy || !words.trim()}>
+            <Icon name="send" />
+          </button>
+        </form>
+      ) : null}
       {canDismiss(question) ? (
         <button
           className="link work-question-dismiss"
@@ -465,6 +531,7 @@ export function WorkPanel({ profile, hidden, botName, snapshot, error, onReload,
   const [allRecent, setAllRecent] = useState(false)
   const [resolved, setResolved] = useState<WorkItem[] | null>(null)
   const [resolvedError, setResolvedError] = useState<string | null>(null)
+  const [coordinating, setCoordinating] = useState(false)
   const panelRef = useRef<HTMLElement>(null)
   const movingFocus = useRef<string | null>(null)
   // Pinning moves the focused card between sections, replacing its DOM button.
@@ -480,6 +547,24 @@ export function WorkPanel({ profile, hidden, botName, snapshot, error, onReload,
   // A refusal is kept with what its card looked like, and drops once a refresh changes the card.
   const [problemByRef, setProblemByRef] = useState<Record<string, { text: string; stamp: string | null }>>({})
   const busyRefs = useRef(new Set<string>())
+  const [openByRef, setOpenByRef] = useState<Record<string, boolean>>({})
+  const [doneByRef, setDoneByRef] = useState<Record<string, WorkDone>>({})
+  const doneTimers = useRef(new Map<string, number>())
+  useEffect(() => {
+    const timers = doneTimers.current
+    return () => timers.forEach(timer => window.clearTimeout(timer))
+  }, [])
+  const showDone = (ref: string, done: WorkDone) => {
+    window.clearTimeout(doneTimers.current.get(ref))
+    setDoneByRef(current => ({ ...current, [ref]: done }))
+    doneTimers.current.set(
+      ref,
+      window.setTimeout(() => {
+        doneTimers.current.delete(ref)
+        setDoneByRef(({ [ref]: _shown, ...rest }) => rest)
+      }, DONE_MS)
+    )
+  }
   const [menu, setMenu] = useState<{ ref: string; x: number; y: number } | null>(null)
   const menuFit = useFittedMenu<HTMLDivElement>(menu)
   const openerRef = useRef<HTMLElement | null>(null)
@@ -537,6 +622,7 @@ export function WorkPanel({ profile, hidden, botName, snapshot, error, onReload,
     clearProblem(item.ref)
     try {
       await navigator.clipboard.writeText(item.branch)
+      showDone(item.ref, 'copied')
     } catch (e) {
       refuse(item.ref, e, null)
     }
@@ -553,6 +639,9 @@ export function WorkPanel({ profile, hidden, botName, snapshot, error, onReload,
     try {
       await gateway.http('POST', workPath(`${WORK}/${encodeURIComponent(ref)}/${action}`, profile), body)
       changed()
+      if (action === 'send') showDone(ref, 'sent')
+      // One that needed the user isn't waiting on them any more, or is again.
+      if (action === 'resolve' || action === 'reopen') onAnswered?.()
       return true
     } catch (e) {
       refuse(ref, e, stamp)
@@ -633,6 +722,9 @@ export function WorkPanel({ profile, hidden, botName, snapshot, error, onReload,
       profile={profile}
       busy={!!busyByRef[item.ref]}
       problem={problemOf(item)}
+      opened={openByRef[item.ref]}
+      onExpand={(ref, open) => setOpenByRef(current => ({ ...current, [ref]: open }))}
+      done={doneByRef[item.ref] ?? null}
       onAct={act}
       onCopyBranch={copyBranch}
       onOpenChat={onOpenChat}
@@ -641,11 +733,16 @@ export function WorkPanel({ profile, hidden, botName, snapshot, error, onReload,
     />
   )
 
+  // A card glides to its new section; another list (Resolved, or the first one read) is drawn afresh, still.
+  const body = useRef<HTMLDivElement>(null)
+  useListMotion(body, { enter: true, exit: true, resizes: true })
+  const view = resolved ? 'resolved' : coordinating ? 'coordination' : snapshot ? 'work' : 'unread'
+
   return (
     <aside ref={panelRef} className="ws-panel work-panel" style={hidden ? { display: 'none' } : undefined} aria-hidden={hidden || undefined} aria-label={t('{agent}’s work', { agent: botName })}>
       {tabs}
       <div className="ws-head">
-        {resolved ? (
+        {resolved || coordinating ? (
           <button
             className="staged-remove"
             aria-label={t('Back')}
@@ -653,12 +750,13 @@ export function WorkPanel({ profile, hidden, botName, snapshot, error, onReload,
             onClick={() => {
               setMenu(null)
               setResolved(null)
+              setCoordinating(false)
             }}
           >
             <Icon name="back" />
           </button>
         ) : null}
-        <span className="ws-title">{resolved ? t('Resolved') : t('{agent}’s work', { agent: botName })}</span>
+        <span className="ws-title">{resolved ? t('Resolved') : coordinating ? t('Coordination') : t('{bot}’s work', { bot: botName })}</span>
         <span className="spacer" />
         <button className="staged-remove" aria-label={t('Refresh')} title={t('Refresh')} onClick={changed}>
           ↻
@@ -667,12 +765,14 @@ export function WorkPanel({ profile, hidden, botName, snapshot, error, onReload,
           <Icon name="close" />
         </button>
       </div>
-      <div className="work-body" onScroll={() => (menu ? setMenu(null) : undefined)}>
+      <div key={view} ref={body} className="work-body" onScroll={() => (menu ? setMenu(null) : undefined)}>
         {resolved ? (
           <>
             {resolvedError ? <p className="error-text">{resolvedError}</p> : null}
             {resolved.length ? resolved.map(card) : <p className="meta">{t('Nothing resolved yet.')}</p>}
           </>
+        ) : coordinating && snapshot ? (
+          <CoordinationList items={snapshot.coordination} botName={botName} />
         ) : !snapshot ? (
           error ? (
             <div className="work-empty">
@@ -751,6 +851,19 @@ export function WorkPanel({ profile, hidden, botName, snapshot, error, onReload,
                   </button>
                 ) : null}
               </section>
+            ) : null}
+            {snapshot.coordination.length ? (
+              <button
+                className="pset-link"
+                onClick={() => {
+                  setMenu(null)
+                  setCoordinating(true)
+                }}
+              >
+                <span>{t('Coordination')}</span>
+                <span className="meta">{snapshot.coordination.length}</span>
+                <Icon name="chevron" />
+              </button>
             ) : null}
             {snapshot.resolvedCount > 0 ? (
               <button className="pset-link" onClick={() => void showResolved()}>

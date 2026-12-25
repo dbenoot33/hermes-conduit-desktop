@@ -257,3 +257,27 @@ describe("a Qwen Live call Qwen ends as idle (hermes-conduit#4307)", () => {
     })
   })
 })
+
+describe('a Qwen Live call on a Bailian Token Plan (hermes-conduit#4715)', () => {
+  it('tells the model of a shown picture, unseen, and sends no image', async () => {
+    const conduit = (window as unknown as { conduit: { liveOpenMinted: unknown } }).conduit
+    conduit.liveOpenMinted = async () => ({ ok: true, id: `live-${++opens}`, model: 'qwen-audio-3.0-realtime-plus', voice: 'longanqian', tokenPlan: true })
+    const path = '../src/renderer/src/components/GeminiLiveCall.tsx'
+    const mod = (await import(/* @vite-ignore */ path)) as Record<string, (props: unknown) => null>
+    const root = createRoot(document.createElement('div'))
+    const show = (props: Record<string, unknown>) => act(() => root.render(createElement(mod.GeminiLiveCall as never, { ...baseProps, provider: 'qwen', ...props })))
+    show({})
+    for (let i = 0; i < 6; i++) await settle()
+    await hear({ type: 'open', id: 'live-1' })
+    expect(sentTo('live-1')).toContain('"voice":"longanqian"')
+    await hear(frame({ type: 'session.updated' }, 'live-1'))
+    show({ pictureNote: { id: 1, kind: 'picture', change: 'shown', frame: 'abc' } })
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 450))
+    })
+    const out = sentTo('live-1')
+    expect(out).toContain("You can't see it")
+    expect(out).not.toContain('input_image_buffer.append')
+    act(() => root.unmount())
+  })
+})

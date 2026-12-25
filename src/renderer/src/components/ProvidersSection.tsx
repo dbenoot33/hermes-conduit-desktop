@@ -698,7 +698,7 @@ function KeySection({
       <h3>{t('API key')}</h3>
       <p className="meta">{caption}</p>
       {!onMain ? <p className="meta">{t('For the {profile} profile. Sign-ins and shared keys reach every profile.', { profile: profileName })}</p> : null}
-      {key.heldVars.length ? <p className="meta">{t("Another provider reads this key too, so Conduit leaves it in this profile's settings.")}</p> : null}
+      {key.heldVars.length ? <p className="meta">{t("Another provider reads this key too, so CollaborativeIA leaves it in this profile's settings.")}</p> : null}
       <div className="pset-row provider-key">
         <input
           type="password"
@@ -724,7 +724,7 @@ function KeySection({
         </button>
       </div>
       {refused ? <p className="error-text">{refused}</p> : null}
-      <p className="meta">{t("Conduit never shows a key, so you'd paste it again to use it.")}</p>
+      <p className="meta">{t("CollaborativeIA never shows a key, so you'd paste it again to use it.")}</p>
       <div className="pset-row provider-actions">
         {key.signupURL ? (
           <a className="link" href={key.signupURL} target="_blank" rel="noreferrer">

@@ -10,6 +10,7 @@ export interface CallSettings {
   decides?: boolean
   alerts?: boolean
   quiet_at_screen?: boolean
+  ring_near_expiry?: boolean
   min_gap_s: number
   per_hour: number
   per_day: number
@@ -105,6 +106,16 @@ export const TEST_CALL_SESSION = 'conduit-test-call'
 
 export const isTestRing = (sessionIds: readonly string[]) => sessionIds.includes(TEST_CALL_SESSION)
 
+/**
+ * The line a test ring that arrives while a call is running here says instead of ringing over the call: Settings
+ * already said it rang this computer, so the ring is confirmed rather than dropped without a word (desktop issue
+ * 2057). Null for any other ring, or when no call is running (it rings normally then).
+ */
+export const heldTestRingLine = (
+  ring: { sessionIds: readonly string[]; name?: string } | null | undefined,
+  inCall: boolean
+): string | null => (ring && inCall && isTestRing(ring.sessionIds) ? testCallSpokenLine(ring.name || 'Hermes') : null)
+
 export type TestCallOutcome = 'rang' | 'not_rung' | 'muted' | 'apple_refused' | 'refused' | 'blocked' | 'relay_failed' | 'computer' | 'nowhere'
 const OUTCOMES: readonly TestCallOutcome[] = ['rang', 'not_rung', 'muted', 'apple_refused', 'refused', 'blocked', 'relay_failed', 'computer', 'nowhere']
 
@@ -141,12 +152,12 @@ export const testCallRang = (result: TestCallResult) => result.outcome === 'rang
 /** Where the test ring went or where it stopped, in the app's language (the phone's words). */
 export function testCallMessage(result: TestCallResult): string {
   const name = result.deviceName ?? t('The paired device')
-  const devHint = t("A development build of Conduit can't be rung through the relay. Install Conduit from TestFlight or the App Store.")
+  const devHint = t("A development build of CollaborativeIA can't be rung through the relay. Install CollaborativeIA from TestFlight or the App Store.")
   switch (result.outcome) {
     case 'rang':
       return t('Rang {name}. Calls from this profile go to that device.', { name })
     case 'computer':
-      return t('Rang Conduit on your computer. No iPhone is paired with this profile.')
+      return t('Rang CollaborativeIA on your computer. No iPhone is paired with this profile.')
     case 'not_rung': {
       const lead = t('{name} got a notification instead of a ring.', { name })
       if (result.ringRefused === 'no_ring_token')
@@ -168,7 +179,7 @@ export function testCallMessage(result: TestCallResult): string {
     case 'relay_failed':
       return t("Nothing rang: the push relay couldn't take the call. Try again in a moment.")
     case 'nowhere':
-      return t('Nothing rang: no device is paired with this profile, and no computer running Conduit is asking for its calls.')
+      return t('Nothing rang: no device is paired with this profile, and no computer running CollaborativeIA is asking for its calls.')
   }
 }
 

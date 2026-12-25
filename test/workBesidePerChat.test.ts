@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { act } from 'react'
+import { act, useLayoutEffect } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { renderHook } from './hookHarness'
 import { useKeptBeside } from '../src/renderer/src/state/useKeptBeside'
@@ -29,6 +29,36 @@ describe('the workstream open in a Bot Chat’s Work panel (desktop#1416)', () =
     hook.rerender({ host: 'h', chat: 'bot-2' })
     hook.rerender({ host: 'h', chat: 'bot-1' })
     expect(hook.result()[0]).toBeNull()
+    hook.unmount()
+  })
+
+  it('is there from the first draw of the chat it belongs to, so the side panel never closes in between', () => {
+    const w3 = { id: 'w3', profile: 'carl', title: 'W3' }
+    const w5 = { id: 'w5', profile: 'nova', title: 'W5' }
+    const drawn: string[] = []
+    const hook = renderHook(
+      ({ chat }: { chat: string }) => {
+        const kept = useKeptBeside<typeof w3>('h', chat)
+        // What each draw that reached the page had.
+        useLayoutEffect(() => {
+          drawn.push(`${chat}: ${kept[0]?.id ?? 'none'}`)
+        })
+        return kept
+      },
+      { chat: 'bot-1' }
+    )
+    act(() => hook.result()[1](w3))
+    hook.rerender({ chat: 'bot-2' })
+    drawn.length = 0
+    hook.rerender({ chat: 'bot-1' })
+    expect(drawn).toEqual(['bot-1: w3'])
+    // Nor is one bot's ever drawn beside another's chat.
+    hook.rerender({ chat: 'bot-2' })
+    act(() => hook.result()[1](w5))
+    drawn.length = 0
+    hook.rerender({ chat: 'bot-1' })
+    hook.rerender({ chat: 'bot-2' })
+    expect(drawn).toEqual(['bot-1: w3', 'bot-2: w5'])
     hook.unmount()
   })
 

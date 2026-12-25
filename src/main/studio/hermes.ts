@@ -38,6 +38,7 @@ const TOOLS: Record<string, string> = {
   suggest: 'studio_suggest',
   status: 'studio_status',
   publish: 'studio_publish',
+  classify: 'studio_classify',
   find: 'studio_find',
   fetch: 'studio_fetch',
   plan: 'studio_plan',
@@ -46,6 +47,7 @@ const TOOLS: Record<string, string> = {
   sources: 'studio_sources',
   transcript: 'studio_transcript',
   frames: 'studio_frames',
+  stage_state: 'studio_stage_state',
   rhythm: 'studio_rhythm'
 }
 
@@ -56,7 +58,7 @@ export interface HermesLink {
   current?(): { sessionAuthority?: boolean }
   http<T>(method: string, path: string, body?: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<T>
   rpc<T>(method: string, params?: Record<string, unknown>): Promise<T>
-  studioFile(path: string, signal?: AbortSignal, timeoutMs?: number): Promise<Response>
+  studioFile(path: string, signal?: AbortSignal, timeoutMs?: number, range?: string): Promise<Response>
   upload(path: string, bytes: Uint8Array<ArrayBuffer>, timeoutMs?: number): Promise<unknown>
 }
 

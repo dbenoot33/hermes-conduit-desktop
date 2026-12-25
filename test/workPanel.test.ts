@@ -123,10 +123,10 @@ describe('WorkPanel right-click context menu', () => {
   it('closes the menu when a refresh folds its card out of Recent', async () => {
     await renderPanel()
     rightClick(cardByRef('A94'))
-    expect(menuLabels()).toContain('Resolve')
+    expect(menuLabels()).toContain('Mark as resolved')
     const row = snapshot.items.find(i => i.ref === 'A94')!
     await renderPanel({ snapshot: { ...snapshot, items: [...['A1', 'A2', 'A3'].map(ref => ({ ...row, ref })), row] } })
-    expect([...host.querySelectorAll('.work-ref')].map(el => el.textContent)).not.toContain('A94')
+    expect([...host.querySelectorAll('.work-card:not([inert]) .work-ref')].map(el => el.textContent)).not.toContain('A94')
     expect(host.querySelector('[role="menu"]')).toBeNull()
   })
 
@@ -173,10 +173,10 @@ describe('WorkPanel right-click context menu', () => {
     const props = await renderPanel()
     const ev = rightClick(cardByRef('A94'))
     expect(ev.defaultPrevented).toBe(true)
-    expect(menuLabels()).toEqual(['Pin', 'Resolve'])
+    expect(menuLabels()).toEqual(['Pin', 'Mark as resolved'])
 
     await act(async () => {
-      menuButton('Resolve').click()
+      menuButton('Mark as resolved').click()
     })
     expect(httpMock).toHaveBeenCalledWith('POST', '/api/plugins/conduit_push/workstreams/A94/resolve?profile=infra', {})
     expect(props.onReload).toHaveBeenCalledTimes(1)
@@ -217,7 +217,7 @@ describe('WorkPanel right-click context menu', () => {
 
     rightClick(cardByRef('A94'))
     expect(host.querySelectorAll('[role="menu"]')).toHaveLength(1)
-    expect(menuLabels()).toEqual(['Pin', 'Resolve'])
+    expect(menuLabels()).toEqual(['Pin', 'Mark as resolved'])
 
     const noMenu = rightClick(cardByRef('A95'))
     expect(noMenu.defaultPrevented).toBe(false)
@@ -250,7 +250,7 @@ describe('WorkPanel right-click context menu', () => {
     await renderPanel()
     rightClick(cardByRef('A94'))
     await act(async () => {
-      menuButton('Resolve').click()
+      menuButton('Mark as resolved').click()
     })
     expect(cardByRef('A94').querySelector('.error-text')?.textContent).toBe('Already resolved')
   })
@@ -278,7 +278,7 @@ describe('WorkPanel right-click context menu', () => {
       window.getSelection = (() => ({ toString: () => 'selected', anchorNode: outside.firstChild, focusNode: outside.firstChild })) as typeof window.getSelection
       const onOutsideSel = rightClick(cardA94)
       expect(onOutsideSel.defaultPrevented).toBe(true)
-      expect(menuLabels()).toEqual(['Pin', 'Resolve'])
+      expect(menuLabels()).toEqual(['Pin', 'Mark as resolved'])
     } finally {
       window.getSelection = origGetSelection
       outside.remove()
@@ -292,13 +292,13 @@ describe('WorkPanel right-click context menu', () => {
     act(() => {
       headBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }))
     })
-    expect(menuLabels()).toEqual(['Pin', 'Resolve'])
+    expect(menuLabels()).toEqual(['Pin', 'Mark as resolved'])
     expect(document.activeElement?.textContent).toBe('Pin')
 
     act(() => {
       document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
     })
-    expect(document.activeElement?.textContent).toBe('Resolve')
+    expect(document.activeElement?.textContent).toBe('Mark as resolved')
 
     act(() => {
       document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
@@ -319,7 +319,7 @@ describe('WorkPanel right-click context menu', () => {
     await renderPanel()
     rightClick(cardByRef('A94'))
     await act(async () => {
-      menuButton('Resolve').click()
+      menuButton('Mark as resolved').click()
     })
     expect(cardByRef('A94').querySelector('[role="alert"]')?.textContent).toBe('Already resolved')
     await renderPanel({ snapshot: { ...snapshot, items: [...snapshot.items] } })
@@ -365,6 +365,70 @@ describe('WorkPanel right-click context menu', () => {
     await act(async () => { menuButton('Copy Branch').click() })
     await renderPanel({ snapshot: { ...snapshot, items: snapshot.items.map(i => (i.ref === 'W37' ? { ...i, updatedAt: i.updatedAt + 1000 } : i)) } })
     expect(cardByRef('W37').querySelector('[role="alert"]')?.textContent).toContain('Clipboard unavailable')
+  })
+})
+
+describe('WorkPanel Mark as resolved', () => {
+  const stale = parseWork({
+    policy: 'on',
+    counts: { needs_you: 1 },
+    work: [
+      { ref: 'W40', kind: 'workstream', status: 'needs_you', title: 'Old question', session_id: 's40', actions: ['send', 'stop'], manage: ['pin', 'resolve', 'leave_alone'], updated_at: 50 },
+      { ref: 'W41', kind: 'workstream', status: 'done', title: 'Finished', session_id: 's41', actions: ['send'], manage: ['pin', 'resolve', 'leave_alone'], updated_at: 40 },
+      { ref: 'W42', kind: 'workstream', status: 'running', title: 'Going', session_id: 's42', actions: ['send', 'stop'], manage: ['pin', 'leave_alone'], updated_at: 30 }
+    ]
+  })
+  const file = (ref: string) => cardByRef(ref).querySelector<HTMLButtonElement>('.work-file')
+
+  it('is one button on a card that allows it, opened or not, and never on work still going', async () => {
+    await renderPanel({ snapshot: stale })
+    // W40 needs the user, so it starts opened; W41 is folded.
+    expect(cardByRef('W41').querySelector('.work-details')).toBeNull()
+    for (const ref of ['W40', 'W41']) {
+      const labels = [...cardByRef(ref).querySelectorAll('button')].filter(b => b.textContent === 'Mark as resolved')
+      expect(labels).toEqual([file(ref)])
+    }
+    expect(file('W42')).toBeNull()
+    act(() => cardByRef('W41').querySelector<HTMLButtonElement>('.work-card-more')!.click())
+    expect([...cardByRef('W41').querySelectorAll('button')].filter(b => b.textContent === 'Mark as resolved')).toHaveLength(1)
+  })
+
+  it('files a stale Needs you with one request, opens nothing, and has Needs you read again', async () => {
+    const onAnswered = vi.fn()
+    const props = await renderPanel({ snapshot: stale, onAnswered })
+    await act(async () => file('W40')!.click())
+    expect(httpMock.mock.calls).toEqual([['POST', '/api/plugins/conduit_push/workstreams/W40/resolve?profile=infra', {}]])
+    expect(props.onReload).toHaveBeenCalledTimes(1)
+    expect(onAnswered).toHaveBeenCalledTimes(1)
+    expect(props.onOpenChat).not.toHaveBeenCalled()
+  })
+
+  it('sends once however often it is clicked, and says why when the host refuses', async () => {
+    let fail: (e: Error) => void = () => undefined
+    httpMock.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)))
+    const onAnswered = vi.fn()
+    await renderPanel({ snapshot: stale, onAnswered })
+    act(() => {
+      file('W40')!.click()
+      file('W40')!.click()
+    })
+    expect(httpMock).toHaveBeenCalledTimes(1)
+    expect(file('W40')!.disabled).toBe(true)
+    await act(async () => fail(new Error('W40 is waiting for your answer right now.')))
+    expect(cardByRef('W40').querySelector('[role="alert"]')?.textContent).toBe('W40 is waiting for your answer right now.')
+    expect(file('W40')!.disabled).toBe(false)
+    expect(onAnswered).not.toHaveBeenCalled()
+  })
+
+  it('is Reopen on the Resolved list', async () => {
+    httpMock.mockImplementation(async (method: string) => (method === 'GET' ? resolvedPayload : { ok: true }))
+    const onAnswered = vi.fn()
+    await renderPanel({ onAnswered })
+    await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Resolved'))!.click())
+    expect(file('W38')!.textContent).toBe('Reopen')
+    await act(async () => file('W38')!.click())
+    expect(httpMock).toHaveBeenCalledWith('POST', '/api/plugins/conduit_push/workstreams/W38/reopen?profile=infra', {})
+    expect(onAnswered).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -456,5 +520,43 @@ describe('WorkPanel empty state with background processes (hermes-conduit-deskto
     expect(bodyText()).not.toContain('does everything in its Bot Chat itself')
     expect(bodyText()).not.toContain('No work yet')
     expect(host.querySelector('.work-chip.tone-background')?.textContent).toContain('1')
+  })
+
+  it('says a reply was sent, for a moment, and nothing when it was refused', async () => {
+    vi.useFakeTimers()
+    try {
+      await renderPanel()
+      const card = () => cardByRef('W37')
+      act(() => card().querySelector<HTMLButtonElement>('.work-card-more')!.click())
+      const reply = async () => {
+        const field = card().querySelector<HTMLInputElement>('.work-reply input')!
+        act(() => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Go on')
+          field.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+        await act(async () => void field.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+        return field
+      }
+      const field = await reply()
+      expect(field.value).toBe('')
+      expect(field.placeholder).toBe('Sent')
+      expect(card().querySelector('[role="status"]')!.textContent).toBe('Sent')
+      act(() => vi.advanceTimersByTime(3000))
+      expect(field.placeholder).toContain('W37')
+      httpMock.mockRejectedValueOnce(new Error('no'))
+      expect((await reply()).value).toBe('Go on')
+      expect(card().querySelector('[role="status"]')!.textContent).toBe('')
+      expect(card().querySelector('[role="alert"]')).not.toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a card the user opened open as it moves to another section', async () => {
+    await renderPanel()
+    act(() => cardByRef('W37').querySelector<HTMLButtonElement>('.work-card-more')!.click())
+    await renderPanel({ snapshot: { ...snapshot, items: snapshot.items.map(i => (i.ref === 'W37' ? { ...i, status: 'done' } : i)) } })
+    expect(cardByRef('W37').closest('section')!.querySelector('h3')!.textContent).toBe('Recent')
+    expect(cardByRef('W37').querySelector('.work-details')).not.toBeNull()
   })
 })

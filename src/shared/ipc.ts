@@ -4,7 +4,7 @@
  * connection to Hermes, to sign in and to make gateway calls for it.
  */
 import type { Language } from './i18n'
-import type { StudioView } from './studio'
+import type { EncoderPreference, StudioView, VideoEncoding } from './studio'
 import type { DeviceReport } from './deviceReports'
 import type { GraphicsState } from './graphics'
 import type { UpdateState } from './updates'
@@ -13,6 +13,7 @@ import type { StorageBackup } from './storageBackup'
 import type { DraftChange, StoredDraftEntry } from './composerDrafts'
 import type { BackgroundPick } from './backgroundRules'
 import type { PetOut, PetOutAction } from './petWindows'
+import type { GuestApi } from './guestTypes'
 
 /** How a dashboard lets us in, from its public sign-in discovery and status. */
 /** `browser`: signed in on the dashboard's own page, or its login proxy's, in Conduit's sign-in window; its cookies are the sign-in. */
@@ -71,15 +72,73 @@ export type TroubleshootingTopic = 'network' | 'tls' | 'cloudflare'
 /** The root certificate a server sends, read for the person to check and install. */
 export type CertificateCheck = { ok: true; fingerprint: string; name: string } | { ok: false; reason: 'noRoot' | 'unreachable' | 'notHttps' }
 
+/** A Hermes Cloud agent, as the Nous portal lists it. */
+export interface CloudAgentSummary {
+  id: string
+  name: string
+  /** The portal's word for its state (RUNNING, STOPPED, …). */
+  status: string
+  /** Its dashboard address, or null while it has none to open. */
+  url: string | null
+  sleeping: boolean
+}
+
+export type CloudResult =
+  | { ok: true; signedIn: boolean; team?: string; agents?: CloudAgentSummary[] }
+  | { ok: false; error: string; signedIn: boolean }
+
 export interface SignInRequest {
   url: string
   method: SignInMethod
+  /** With `oidc`: the Hermes Cloud agent at `url`, signed in through the Hermes Cloud sign-in instead of its own page. */
+  cloudAgent?: string
   username?: string
   password?: string
   token?: string
   /** Headers for a proxy in front of the dashboard, sent over HTTPS only. */
   headers?: Record<string, string>
+  /**
+   * The client certificate a proxy in front of the dashboard asks for (mTLS), presented to its host only, over HTTPS.
+   * Edit Connection: undefined keeps the saved one, null removes it.
+   */
+  certificate?: ClientCertificate | null
 }
+
+/** A file the person chose for a client certificate: its name and its bytes as base64. */
+export interface ClientCertificateFile {
+  name: string
+  data: string
+}
+
+/**
+ * A client certificate (mTLS) for one dashboard: a PKCS #12 file, or a PEM certificate (with its chain) and its key,
+ * with the password that opens it, and what it says for Settings.
+ */
+export interface ClientCertificate {
+  /** PKCS #12 (.p12, .pfx), base64. */
+  pfx?: string
+  /** PEM: the certificate first, then its chain. */
+  cert?: string
+  key?: string
+  passphrase?: string
+  /** Who it names (its common name). */
+  subject: string
+  /** Who issued it. */
+  issuer: string
+  /** ISO date its validity ends. */
+  expires: string
+  /** SHA-256, colon-separated, as Node writes it. */
+  fingerprint: string
+}
+
+/** A client certificate read from the files chosen, or why it couldn't be; null when nothing was chosen. */
+export type ClientCertificateRead =
+  | { ok: true; certificate: ClientCertificate }
+  | { ok: false; reason: 'passphrase' | 'noKey' | 'noCertificate' | 'unreadable' | 'mismatch'; error: string; files: ClientCertificateFile[] }
+  | null
+
+/** A client certificate as the window shows it: without its key or password. */
+export type ClientCertificateCard = Pick<ClientCertificate, 'subject' | 'issuer' | 'expires' | 'fingerprint'>
 
 /** `locked`: the saved hosts wait for Touch ID or Windows Hello (Settings > Windows & startup > Lock). */
 export type ConnectionPhase = 'signed-out' | 'locked' | 'connecting' | 'open' | 'reconnecting' | 'failed'
@@ -96,6 +155,8 @@ export interface AppLockState {
 
 /** The reason main gives a call pinned to a host that's no longer shown (gateway.ts's shownHostRpc): final, never a blip. */
 export const HOST_NOT_SHOWN = 'host_not_shown'
+/** Main's message for that refusal: a renderer can tell it apart from a real failure of the call. */
+export const HOST_NOT_SHOWN_MESSAGE = 'That Hermes is no longer shown.'
 
 export interface ConnectionStatus {
   phase: ConnectionPhase
@@ -166,6 +227,8 @@ export interface HostSummary {
   name?: string
   /** The person named it, so Rename starts from that name. */
   named?: boolean
+  /** The client certificate it presents (mTLS), for Connection Setup. */
+  certificate?: ClientCertificateCard
 }
 
 /** How a combined host beside the open one is doing, in the phone's words. */
@@ -228,6 +291,8 @@ export type RpcOutcome<T = unknown> = { ok: true; result: T } | { ok: false; err
 /** What main of hermes-conduit-notifier holds: nulls when GitHub didn't answer. */
 export interface PluginRelease {
   version: string | null
+  /** channels.yaml's `stable`: the version everyone on Stable versions only goes up to, when it's newer than their build's. */
+  stable: string | null
   changelog: string | null
 }
 
@@ -239,8 +304,8 @@ export type LanguageChoice = 'system' | Language
 export type ThemeChoice = 'system' | 'dark' | 'light'
 /** Which browser a web link in a chat opens in when clicked: the computer's, or Conduit's own beside the chat. */
 export type LinksOpenIn = 'computer' | 'conduit'
-/** The app icon, as on the phone: dark (the default) or light. */
-export type AppIconChoice = 'dark' | 'light'
+/** The app icon, as on the phone: Conduit Mark (the default), dark or light. */
+export type AppIconChoice = 'dark' | 'light' | 'mark'
 
 /** A global shortcut picked in Settings: Quick Ask's, or the one that starts a Live call. */
 export type HotkeyName = 'quickAsk' | 'liveCall' | 'liveCallHere'
@@ -264,6 +329,8 @@ export interface ConduitApi {
   composerDrafts?(): StoredDraftEntry[]
   /** Sends this window's draft changes to that list; the ids of files whose bytes it couldn't keep come back. */
   changeComposerDrafts?(changes: DraftChange[]): string[]
+  /** Another window changed the drafts the main process keeps (shared/composerDrafts.ts). */
+  onComposerDraftsChanged?(listener: (changes: DraftChange[]) => void): () => void
   /**
    * The one gateway-restart question at a time (main/restartAsk.ts): true while this window claimed `host`, false
    * while another window is asking for it. A window lets go with releaseRestartAsk when its question is answered.
@@ -289,6 +356,10 @@ export interface ConduitApi {
   /** Conduit Studio's opt-in (Settings › Browser & this computer): off, its window, server and FFmpeg search don't start. */
   studioOn(): Promise<boolean>
   setStudioOn(on: boolean): Promise<boolean>
+  /** Studio's video encoder now (GPU NVENC or CPU), and the reason when it fell back to CPU. */
+  studioEncoder(): Promise<VideoEncoding>
+  /** Settings › Conduit Studio: Auto (GPU when it can encode), GPU (NVENC) or CPU. */
+  setStudioEncoder(preference: EncoderPreference): Promise<VideoEncoding>
   /** The coding Workbench's opt-in (Settings › Browser & this computer): off, the Workbench and the rail's Code are gone. */
   workbenchOn(): Promise<boolean>
   setWorkbenchOn(on: boolean): Promise<boolean>
@@ -297,6 +368,9 @@ export interface ConduitApi {
   /** The Mac's Hide from the Dock while every window is closed (main/dockPresence.ts); null off the Mac. */
   hideDock(): Promise<boolean | null>
   setHideDock(on: boolean): Promise<boolean | null>
+  /** The Mac's icon in the menu bar (desktop issue 2135); null off the Mac. */
+  menuBarIcon(): Promise<boolean | null>
+  setMenuBarIcon(on: boolean): Promise<boolean | null>
   /** Settings › Graphics (desktop#816): whether Conduit draws with the graphics card, and Restart Now. */
   graphics(): Promise<GraphicsState>
   setGraphics(on: boolean): Promise<GraphicsState>
@@ -306,11 +380,13 @@ export interface ConduitApi {
   /** Crash and freeze reports kept on this computer, and those Conduit still asks about. */
   /** The wake phrase: its offline model and the listener (hidden window, on this computer only). */
   wake: {
+    guestListen(id: string, action: 'listen' | 'mute' | 'end'): void
+    onGuestHeard(listener: (event: { id: string; text?: string; ready?: boolean }) => void): () => void
     models(): Promise<WakeModelsState>
     /** WakeModelsState's `copy`, without reading Vosk's list: asked when Conduit opens, to delete the copies an earlier version left. */
     modelCopy(): Promise<string | null>
-    download(lang: string): Promise<void>
-    cancelDownload(): void
+    download(lang: string, callId?: string): Promise<'installed' | 'failed' | 'busy'>
+    cancelDownload(callId?: string): void
     remove(): Promise<void>
     onModels(listener: (state: WakeModelsState) => void): () => void
     /** The phrases to listen for, or null to stop (the microphone closes). */
@@ -370,6 +446,11 @@ export interface ConduitApi {
     closeAsk(session: string): void
     /** Runs one action the plugin handed over, once its chat is allowed. */
     run(request: PcRequest): Promise<Record<string, unknown>>
+    /**
+     * Talk, it clicks (main/talkClick.ts): the user's own short request. An instant command runs
+     * (or, in dry-run, is only planned); anything else comes back with route 'hermes' and a prompt.
+     */
+    talk(request: { text: string; mode?: 'dry-run' | 'live'; app?: string }): Promise<Record<string, unknown>>
     /** Stop was pressed elsewhere (the phone): the bar goes, and no plugin needs telling. */
     stoppedElsewhere(): void
     /** Stop, from Settings or the control bar. */
@@ -378,8 +459,16 @@ export interface ConduitApi {
     /** Stop was pressed (the bar, the hotkey): tell each allowed bot's plugin. */
     onStopped(listener: () => void): () => void
   }
-  /** `headers` are for a proxy in front of the dashboard (Cloudflare Access and the like). */
-  probe(url: string, headers?: Record<string, string>): Promise<HostProbe>
+  /**
+   * `headers` are for a proxy in front of the dashboard (Cloudflare Access and the like), `certificate` for one that
+   * asks for a client certificate. `editing`: Connection Setup's dashboard, whose saved certificate an undefined one keeps.
+   */
+  probe(url: string, headers?: Record<string, string>, certificate?: ClientCertificate | null, editing?: string): Promise<HostProbe>
+  /**
+   * A client certificate for a dashboard: `files` undefined asks the person to choose them (PKCS #12, or PEM
+   * certificate and key); the files come back with an answer that needs their password, to try again with it.
+   */
+  readClientCertificate(files?: ClientCertificateFile[], passphrase?: string): Promise<ClientCertificateRead>
   /** Reads the root certificate the server at `url` sends, trusting it for nothing. */
   checkCertificate(url: string): Promise<CertificateCheck>
   /** Saves the root certificate last read for `url` where the person picks; false when they didn't. */
@@ -452,6 +541,8 @@ export interface ConduitApi {
   saveBytes(name: string, bytes: ArrayBuffer): Promise<boolean>
   /** Puts a picture's bytes (PNG or JPEG) on the system clipboard as a picture; false when they aren't one the system reads. */
   copyImage(bytes: ArrayBuffer): Promise<boolean>
+  /** A card's page as a PNG at twice its size, drawn whole at `width` CSS pixels; null when it couldn't be. */
+  cardPicture(html: string, width: number): Promise<Uint8Array | null>
   /**
    * Saves a Kanban task's attachment where the person picks, streamed from
    * the board's /attachments/{id}. 'saved', 'cancelled', or what went wrong.
@@ -466,6 +557,13 @@ export interface ConduitApi {
   /** `movedFrom`: the saved host that signed in again in its place, its address on the other scheme before (shared/hostAddress.ts). */
   signIn(request: SignInRequest): Promise<{ ok: true; movedFrom?: string } | { ok: false; error: string }>
   cancelSignIn(): Promise<void>
+  /** Hermes Cloud: whether this computer is signed in to it, and the agents it reaches (none read when `read` is false). */
+  cloudStatus(read?: boolean): Promise<CloudResult>
+  /** Signs in to Hermes Cloud in the browser, then lists its agents. */
+  cloudSignIn(): Promise<CloudResult>
+  cloudCancelSignIn(): Promise<void>
+  /** Forgets the Hermes Cloud sign-in on this computer; dashboards already connected stay until their sign-ins run out. */
+  cloudSignOut(): Promise<void>
   /** Edit Connection: the open host signs in again at a new address or with a new sign-in, in its place. */
   editHost(from: string, request: SignInRequest): Promise<{ ok: true; url: string } | { ok: false; error: string; savedAs?: string }>
   signOut(): Promise<void>
@@ -482,11 +580,13 @@ export interface ConduitApi {
   setCombined(url: string, on: boolean): Promise<void>
   /** Settings' Rename for a saved host: '' goes back to the automatic name. */
   renameHost(url: string, name: string): Promise<void>
-  /** A GET through a kept host's connection, or a change to its scheduled jobs, task board or plugin update (KEPT_WRITE_PATHS). */
-  keptHttp<T = unknown>(url: string, path: string, method?: string, body?: unknown): Promise<RpcOutcome<T>>
-  /** A read over a kept host's socket (its bots: `profiles.list`). */
+  /** A GET through a kept host's connection, or a change to its scheduled jobs, task board, plugin update or a new bot's plugin turn-on (KEPT_WRITE_PATHS). */
+  keptHttp<T = unknown>(url: string, path: string, method?: string, body?: unknown, timeoutMs?: number): Promise<RpcOutcome<T>>
+  /** A read over a kept host's socket (its bots: `profiles.list`; whether a bot reaches a model), or New Bot made there and a bot's look (keptRpcWritable). */
   keptRpc<T = unknown>(url: string, method: string, params?: Record<string, unknown>): Promise<RpcOutcome<T>>
   /** Pairing from the phone: the QR code's link, then events as the phone answers. */
+  /** Guest access: this computer as a guest of other people's Hermes (guestService.ts). */
+  guest: GuestApi
   pairStart(): Promise<{ ok: true; link: string; expires: number } | { ok: false; error: string }>
   pairConfirm(): Promise<void>
   pairCancel(): Promise<void>
@@ -507,7 +607,10 @@ export interface ConduitApi {
    * refused, not sent elsewhere, once another is shown (issue 1312).
    */
   rpcOutcome<T = unknown>(method: string, params?: Record<string, unknown>, host?: string): Promise<RpcOutcome<T>>
-  /** `host` pins the call to that dashboard: refused, not sent elsewhere, once another is shown (issue 1024). `ticket` names the call so `httpCancel` can end it before its own timeout. */
+  /** `host` pins the call to that dashboard: refused, not sent elsewhere, once another is shown (issue 1024).
+   * `ticket` names the call so `httpCancel` can end it before its own timeout. For the pinned GPT-Live
+   * offer and memory recall POSTs only, a function body stays in the renderer. Main requests the current
+   * JSON object after authentication on every send; a null reply cancels that attempt. */
   httpOutcome<T = unknown>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: string, body?: unknown, timeoutMs?: number, host?: string, ticket?: string): Promise<RpcOutcome<T>>
   /** Ends the call `ticket` named, as if its own timeout had run out: a gap's transcription once the call stops waiting. */
   httpCancel(ticket: string): void
@@ -519,7 +622,7 @@ export interface ConduitApi {
    * A live call's socket to a plugin route (`/api/plugins/...`), opened by the
    * main process with this sign-in's credential; its events come on `onLive`.
    */
-  liveOpen(path: string, query?: Record<string, string>): Promise<{ ok: true; id: string } | { ok: false; error: string }>
+  liveOpen(path: string, query?: Record<string, string>, host?: string): Promise<{ ok: true; id: string } | { ok: false; error: string }>
   /** A live call's socket opened with a single-use token the host mints at `path` (Gemini Live); the token stays in the main process. */
   /** A page Hermes drew, served on its own scheme for a sandboxed frame; null when it's too large. */
   pageUrl(html: string, storage?: boolean): Promise<string | null>
@@ -529,7 +632,7 @@ export interface ConduitApi {
   pageServed(url: string): Promise<boolean>
   /** The screen Conduit's window is on, as a PNG data URL, with the window out of the way; null when it can't be captured (no permission). */
   screenshot(): Promise<string | null>
-  liveOpenMinted(path: string): Promise<{ ok: true; id: string; model: string | null; voice: string | null } | { ok: false; error: string; code?: number }>
+  liveOpenMinted(path: string): Promise<{ ok: true; id: string; model: string | null; voice: string | null; tokenPlan?: boolean } | { ok: false; error: string; code?: number }>
   liveSend(id: string, data: string | Uint8Array): void
   /** A bot's screen stream (`/api/display/ws`) on this sign-in, admitted by its `display.observe` ticket; its frames come binary on `onLive`. */
   screenOpen(path: string, ticket: string): Promise<{ ok: true; id: string } | { ok: false; error: string }>
@@ -578,6 +681,8 @@ export interface ConduitApi {
    * Chats is on screen, 'calling' and 'call-ended' as a call starts and ends in its chat, 'gone' when Hermes says its chat isn't there.
    */
   dockedToPane(message: 'moved' | 'closed' | 'ask' | 'calling' | 'call-ended' | 'gone'): void
+  /** The main window asks a docked chat to start a call (answering a ring on its dashboard), with the ring's opening. */
+  onDockedCallStart?(listener: (call: DockedCallStart) => void): () => void
   /** Whether this chat window is kept on top of every other window (issue 608); null outside a chat window. */
   chatWindowOnTop(): Promise<boolean | null>
   /** Keeps this chat window on top or not, remembered for its chat; what it is now, null outside a chat window. */
@@ -626,9 +731,13 @@ export interface ConduitApi {
   /** A pet window's page measured its pet and bubble (null: no pet to show). */
   sizePetWindow?(size: { width: number; height: number } | null): void
   /** A pet window's page drags it: the pointer's point on screen. */
-  dragPetWindow?(phase: 'start' | 'move' | 'end', point: { x: number; y: number }): void
-  /** A click (ask), a double click (show or hide Conduit), Needs you or the menu on a popped-out pet. */
-  actOnPetWindow?(what: 'ask' | 'toggle-app' | 'needs' | 'menu' | 'gone'): void
+  dragPetWindow?(phase: 'start' | 'move' | 'end' | 'cancel', point: { x: number; y: number }): void
+  /** A click (ask), a double click (show or hide Conduit), Needs you, its reply's chat (open) or the menu on a popped-out pet. */
+  actOnPetWindow?(what: 'ask' | 'toggle-app' | 'needs' | 'menu' | 'gone' | 'open', host?: string, line?: string): void
+  /** A pet window's page asks its pet to stand still (bubble open, pointer on it, less motion asked for), or lets it stroll. */
+  holdPetWindow?(still: boolean): void
+  /** A pet window's page hears which way its pet walks along the screen's bottom (0: it stands). */
+  onPetWindowWalk?(listener: (dir: -1 | 0 | 1) => void): () => void
   /** Sizes the quick ask window: true for a reply, false for the field alone, or the px the field and its staged files need. */
   setQuickAskExpanded(expanded: boolean | number): void
   /** Puts text on the system clipboard (a message's Copy). */
@@ -683,10 +792,9 @@ export interface ConduitApi {
   studioBesideNote(id: string, note: { frame: number; text: string; host: string; profile: string }): Promise<{ ok: boolean; why?: string }>
   /** A production changed (renders, agents, notes): the tab reads it again. */
   onStudioBesideChanged(listener: (id: string) => void): () => void
-  /** A Link invite opened from another app before the window could take it, taken once. */
-  takeLinkUrl(): Promise<string | null>
-  /** A Link invite opened from another app while Conduit runs. */
-  onLinkUrl(listener: (url: string) => void): () => void
+  /** Pending and incoming Link invites and new chats, taken only by the main window. `host` is the dashboard the
+   * subscription belongs to: a link taken for one host is not handed to another host's Shell (listenPending.ts). */
+  onLinkUrl(host: string, listener: (url: string) => void): () => void
   /** A ringing call as a system notification with Answer and Decline on it (issue 1391; main/callNotice.ts). */
   callNotice: {
     show(notice: CallNotice): void
@@ -694,6 +802,13 @@ export interface ConduitApi {
     close(id: string): void
     /** A button on it, or a click: only the page that showed it hears. */
     onAction(listener: (action: CallNoticeAction) => void): () => void
+  }
+  /** Every other system notification a page shows, made by the main process so a click in Windows' Notification Center is heard (main/pageNotice.ts). */
+  notice: {
+    show(notice: PageNotice): void
+    close(id: string): void
+    /** A click on one, or its going away: only the page that showed it hears. */
+    onEvent(listener: (event: PageNoticeEvent) => void): () => void
   }
   window: {
     minimize(): void
@@ -726,6 +841,8 @@ export type MenuAction =
   | 'record'
   | 'toggle-sidebar'
   | 'toggle-workbench'
+  /** ⌘⇧B: the side panel beside the chat. */
+  | 'toggle-side-panel'
   | 'go-1'
   | 'go-2'
   | 'go-3'
@@ -773,6 +890,18 @@ export interface ScreenWindowRequest {
   host?: string
 }
 
+/** How long an answered far ring waits for its docked page to start the call. */
+export const DOCKED_CALL_TTL_MS = 15_000
+
+/** What a docked chat's call starts with when answered from a ring on its dashboard. */
+export interface DockedCallStart {
+  ringId?: string
+  scheduled?: boolean
+  brief?: { kind: string | null; title: string; reason: string; name: string } | null
+  /** Absolute deadline (ms): a retry or late page never starts the call after it. */
+  expiresAt: number
+}
+
 /** A chat for a window of its own. */
 export interface ChatWindowRequest {
   id: string
@@ -792,8 +921,12 @@ export interface ChatWindowRequest {
   studio?: boolean
   /** Words the message box starts with (a Pulse card's Do it). */
   draft?: string
+  /** Words sent once as a Bot Chat opens: a new bot's hello, made on another combined dashboard in place. */
+  ask?: string
   /** A new chat in its profile (a Pulse card from no chat): `id` only names the pane. */
   fresh?: boolean
+  /** Its bot's Work list opens with it, asked for at this time, so asking again is a new address: the Bots list's last row under another combined dashboard's bot. */
+  work?: number
   /** A small window that starts a Live call as it opens: the Live call shortcut's (Eric, 2026-11-27). */
   call?: boolean
   /** Opened again at launch because it was open at the last quit (issue 931): it closes if its chat doesn't open. */
@@ -802,6 +935,7 @@ export interface ChatWindowRequest {
 
 export const IPC = {
   menu: 'conduit:menu',
+  dockedCallStart: 'conduit:docked-call-start',
   navigateBack: 'conduit:navigate-back',
   naturalScroll: 'conduit:natural-scroll',
   setRailSections: 'conduit:set-rail-sections',
@@ -814,6 +948,9 @@ export const IPC = {
   callNoticeShow: 'conduit:call-notice-show',
   callNoticeClose: 'conduit:call-notice-close',
   callNoticeAction: 'conduit:call-notice-action',
+  noticeShow: 'conduit:notice-show',
+  noticeClose: 'conduit:notice-close',
+  noticeEvent: 'conduit:notice-event',
   requests: 'conduit:requests',
   requestsChanged: 'conduit:requests-changed',
   answerRequest: 'conduit:answer-request',
@@ -871,6 +1008,8 @@ export const IPC = {
   browserVaultMenu: 'conduit:browser-vault-menu',
   browserZoomMenu: 'conduit:browser-zoom-menu',
   browserNote: 'conduit:browser-note',
+  browserAway: 'conduit:browser-away',
+  browserShowAway: 'conduit:browser-show-away',
   screenWindows: 'conduit:screen-windows',
   screenWindowsChanged: 'conduit:screen-windows-changed',
   noteScreenViewer: 'conduit:note-screen-viewer',
@@ -886,6 +1025,8 @@ export const IPC = {
   petWindowSize: 'conduit:pet-window-size',
   petWindowDrag: 'conduit:pet-window-drag',
   petWindowAct: 'conduit:pet-window-act',
+  petWindowHold: 'conduit:pet-window-hold',
+  petWindowWalk: 'conduit:pet-window-walk',
   hotkey: 'conduit:hotkey',
   setHotkey: 'conduit:set-hotkey',
   hotkeyRecording: 'conduit:hotkey-recording',
@@ -895,11 +1036,48 @@ export const IPC = {
   callWindowChat: 'conduit:call-window-chat',
   windowShow: 'conduit:window-show',
   probe: 'conduit:probe',
+  readClientCertificate: 'conduit:read-client-certificate',
   signIn: 'conduit:sign-in',
   cancelSignIn: 'conduit:cancel-sign-in',
+  cloudStatus: 'conduit:cloud-status',
+  cloudSignIn: 'conduit:cloud-sign-in',
+  cloudCancelSignIn: 'conduit:cloud-cancel-sign-in',
+  cloudSignOut: 'conduit:cloud-sign-out',
   editHost: 'conduit:edit-host',
   signOut: 'conduit:sign-out',
   switchHost: 'conduit:switch-host',
+  guestAvailable: 'conduit:guest-available',
+  guestOwners: 'conduit:guest-owners',
+  guestReadInvite: 'conduit:guest-read-invite',
+  guestJoin: 'conduit:guest-join',
+  guestResetUnreadable: 'conduit:guest-reset-unreadable',
+  guestTurns: 'conduit:guest-turns',
+  guestClassicGrant: 'conduit:guest-classic-grant',
+  guestClassicSend: 'conduit:guest-classic-send',
+  guestListen: 'conduit:guest-listen',
+  guestHeard: 'conduit:guest-heard',
+  guestBots: 'conduit:guest-bots',
+  guestChats: 'conduit:guest-chats',
+  guestPage: 'conduit:guest-page',
+  guestSend: 'conduit:guest-send',
+  guestCancelSend: 'conduit:guest-cancel-send',
+  guestSendProgress: 'conduit:guest-send-progress',
+  guestStop: 'conduit:guest-stop',
+  guestAnswer: 'conduit:guest-answer',
+  guestSync: 'conduit:guest-sync',
+  guestLeave: 'conduit:guest-leave',
+  guestTakeInvite: 'conduit:guest-take-invite',
+  guestTakeRevoked: 'conduit:guest-take-revoked',
+  guestTurn: 'conduit:guest-turn',
+  guestRevoked: 'conduit:guest-revoked',
+  guestOwnersChanged: 'conduit:guest-owners-changed',
+  guestInvite: 'conduit:guest-invite',
+  guestStage: 'conduit:guest-stage',
+  guestUnstage: 'conduit:guest-unstage',
+  guestFile: 'conduit:guest-file',
+  guestAvatar: 'conduit:guest-avatar',
+  guestSaveFile: 'conduit:guest-save-file',
+  guestSetNotify: 'conduit:guest-set-notify',
   pairStart: 'conduit:pair-start',
   pairConfirm: 'conduit:pair-confirm',
   pairCancel: 'conduit:pair-cancel',
@@ -934,6 +1112,7 @@ export const IPC = {
   openHostPageInBrowser: 'conduit:open-host-page-in-browser',
   saveBytes: 'conduit:save-bytes',
   copyImage: 'conduit:copy-image',
+  cardPicture: 'conduit:card-picture',
   saveKanbanAttachment: 'conduit:save-kanban-attachment',
   saveChatExport: 'conduit:save-chat-export',
   keptRpc: 'conduit:kept-rpc',
@@ -941,6 +1120,7 @@ export const IPC = {
   rpc: 'conduit:rpc',
   http: 'conduit:http',
   httpCancel: 'conduit:http-cancel',
+  voiceHttpBody: 'conduit:voice-http-body',
   statusChanged: 'conduit:status-changed',
   event: 'conduit:event',
   windowMinimize: 'conduit:window-minimize',
@@ -952,6 +1132,7 @@ export const IPC = {
   storageBackup: 'conduit:storage-backup',
   saveStorage: 'conduit:save-storage',
   composerDrafts: 'conduit:composer-drafts',
+  composerDraftsChanged: 'conduit:composer-drafts-changed',
   changeComposerDrafts: 'conduit:change-composer-drafts',
   restartAsk: 'conduit:restart-ask',
   releaseRestartAsk: 'conduit:release-restart-ask',
@@ -964,6 +1145,8 @@ export const IPC = {
   setAskHost: 'conduit:set-ask-host',
   studioOn: 'conduit:studio-on',
   setStudioOn: 'conduit:set-studio-on',
+  studioEncoder: 'conduit:studio-encoder',
+  setStudioEncoder: 'conduit:set-studio-encoder',
   workbenchOn: 'conduit:workbench-on',
   setWorkbenchOn: 'conduit:set-workbench-on',
   workbenchChanged: 'conduit:workbench-changed',
@@ -971,6 +1154,8 @@ export const IPC = {
   setLinksOpenIn: 'conduit:set-links-open-in',
   hideDock: 'conduit:hide-dock',
   setHideDock: 'conduit:set-hide-dock',
+  menuBarIcon: 'conduit:menu-bar-icon',
+  setMenuBarIcon: 'conduit:set-menu-bar-icon',
   graphics: 'conduit:graphics',
   setGraphics: 'conduit:set-graphics',
   restartApp: 'conduit:restart-app',
@@ -1004,6 +1189,7 @@ export const IPC = {
   pcControlInstall: 'conduit:pc-control-install',
   pcControlDelete: 'conduit:pc-control-delete',
   pcControlRun: 'conduit:pc-control-run',
+  pcControlTalk: 'conduit:pc-control-talk',
   pcControlAsk: 'conduit:pc-control-ask',
   pcControlCloseAsk: 'conduit:pc-control-close-ask',
   pcControlStoppedElsewhere: 'conduit:pc-control-stopped-elsewhere',
@@ -1039,21 +1225,28 @@ export type LiveSocketEvent =
   | { id: string; type: 'close'; code: number; reason: string }
   | { id: string; type: 'error'; message: string }
 
+/** Hermes' live speech to text, which every dictation streams to while it records (liveDictation.ts). */
+export const TRANSCRIBE_SOCKET_PATH = '/api/audio/transcribe-stream'
+
 /** The token routes whose minted socket the main process opens (Gemini Live's). */
 export const LIVE_TOKEN_PATHS = ['/api/plugins/conduit_push/gemini-live/token', '/api/plugins/conduit_push/qwen-live/token']
 
 /** Alibaba Cloud's realtime hosts, the only ones a Qwen Live credential is sent to (the phone's QwenLiveSocket.request). */
 const QWEN_HOSTS = ['.cn-beijing.maas.aliyuncs.com', '.ap-southeast-1.maas.aliyuncs.com']
+/** The Bailian (百炼) Token Plan's realtime host: the only one its plan key (`sk-sp-…`) is sent to. */
+export const QWEN_TOKEN_PLAN_HOST = 'token-plan.cn-beijing.maas.aliyuncs.com'
 
 export type MintedSocket =
-  | { ok: true; url: string; headers?: Record<string, string>; model: string | null; voice: string | null }
+  | { ok: true; url: string; headers?: Record<string, string>; model: string | null; voice: string | null; tokenPlan?: boolean }
   | { ok: false; error: string }
 
 /**
  * A minted credential's socket, after the phone's GeminiLiveToken: Gemini's
  * `websocket_url` (wss only) with the single-use token as `access_token`;
  * Qwen's on Alibaba Cloud's realtime path, with the temporary key (`st-…`)
- * in the upgrade's Authorization header.
+ * in the upgrade's Authorization header. On the Bailian Token Plan's host,
+ * when the plan mints no temporary key, the plan key (`sk-sp-…`) itself, for
+ * that host alone (Eric's ruling, 2026-12-16).
  */
 export function mintedSocket(response: unknown): MintedSocket {
   const r = (response ?? {}) as Record<string, unknown>
@@ -1069,9 +1262,11 @@ export function mintedSocket(response: unknown): MintedSocket {
   if (!token || !url || url.protocol !== 'wss:') return { ok: false, error: 'malformed' }
   if (r.provider === 'qwen') {
     const host = url.hostname.toLowerCase()
-    if (!token.startsWith('st-') || !QWEN_HOSTS.some(suffix => host.endsWith(suffix)) || url.pathname !== '/api-ws/v1/realtime')
+    const tokenPlan = host === QWEN_TOKEN_PLAN_HOST
+    const credential = token.startsWith('st-') || (tokenPlan && token.startsWith('sk-sp-'))
+    if (!credential || !QWEN_HOSTS.some(suffix => host.endsWith(suffix)) || url.pathname !== '/api-ws/v1/realtime')
       return { ok: false, error: 'Invalid Qwen Live credential.' }
-    return { ok: true, url: url.toString(), headers: { Authorization: `Bearer ${token}` }, model: text(r.model), voice: text(r.voice) }
+    return { ok: true, url: url.toString(), headers: { Authorization: `Bearer ${token}` }, model: text(r.model), voice: text(r.voice), tokenPlan }
   }
   if (!url.searchParams.has('access_token')) url.searchParams.set('access_token', token)
   return { ok: true, url: url.toString(), model: text(r.model), voice: text(r.voice) }
@@ -1164,6 +1359,24 @@ export interface CallNotice {
   /** The buttons' words. */
   answer: string
   decline: string
+}
+
+/** A page's system notification (main/pageNotice.ts). */
+export interface PageNotice {
+  id: string
+  /** A newer one with the same tag takes its place. */
+  tag: string
+  title: string
+  body: string
+  silent: boolean
+  /** The chat a click opens once the page that showed it has gone. */
+  chat?: OpenChatRequest
+}
+
+/** A click on a page's notification, or its going away. */
+export interface PageNoticeEvent {
+  id: string
+  what: 'click' | 'close'
 }
 
 /** What was done on a call's notification: a button, a click on it (which opens the window on the banner), or it went away unanswered. */

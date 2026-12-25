@@ -28,7 +28,9 @@ import { $plugins, type PluginRecord } from './pluginList'
 /** Whether the dashboard on screen serves desktop plugins at all: null until asked. */
 export const $pluginsServed = atom<boolean | null>(null)
 
-const ENABLED_KEY = 'conduit.hermesPlugins.v1'
+/** The shared store of turned-on plugins; a window writes it and every other window hears `storage`. */
+export const PLUGINS_ENABLED_KEY = 'conduit.hermesPlugins.v1'
+const ENABLED_KEY = PLUGINS_ENABLED_KEY
 const IMPORT_TIMEOUT_MS = 10_000
 const SOURCE_MAX_BYTES = 16 * 1024 * 1024
 
@@ -275,11 +277,14 @@ let refreshCount = 0
  * Everything from another dashboard is unloaded first. A read that fails
  * (a timeout, a drop) leaves what is running as it is: only a host that
  * has neither route counts as serving none.
+ * `fresh` starts a new read even while one for this dashboard is still out:
+ * after the shared enabled store changed, a read that already sampled the old
+ * set must not answer this ask.
  */
-export function refreshPlugins(host: string): Promise<void> {
+export function refreshPlugins(host: string, fresh = false): Promise<void> {
   // A read of this dashboard that is still out answers this ask too: a second
   // one would only replace it, and a slow host would never be heard.
-  if (reading?.host === host) return reading.read
+  if (!fresh && reading?.host === host) return reading.read
   const read = readPlugins(host).finally(() => {
     if (reading?.read === read) reading = null
   })
@@ -326,6 +331,17 @@ async function readPlugins(host: string): Promise<void> {
     return { ...(kept ?? { missing: [], notShown: [], state: 'off' as const }), host, ...each, enabled: enabled[keyOf(host, each.folder)] === true }
   })
   for (const each of before) if (!found.some(now => now.folder === each.folder)) unload(each.host, each.folder)
+  // Turned off in another window (its shared store read again): unload the copy running here, as a local off does.
+  for (const each of found) {
+    const kept = before.find(old => old.host === each.host && old.folder === each.folder)
+    if (kept?.enabled && !each.enabled) {
+      unload(each.host, each.folder)
+      each.state = 'off'
+      each.error = undefined
+      each.missing = []
+      each.notShown = []
+    }
+  }
   $plugins.set(found)
   $pluginsServed.set(true)
   // One already on, or on its way, is left alone: a second refresh never loads it twice.
@@ -347,8 +363,11 @@ export async function setPluginEnabled(host: string, folder: string, on: boolean
 
 /** Unloads everything: the window signed out or its dashboard changed. */
 export function unloadAllPlugins(): void {
-  // A list read still out must not bring them back.
+  // A list read still out must not bring them back. Forget it, so the next
+  // refresh on this dashboard (a re-keyed chat pane, a remounted page) starts
+  // a fresh read instead of joining the one this unload already doomed.
   refreshCount++
+  reading = null
   for (const each of $plugins.get()) unload(each.host, each.folder)
   $plugins.set([])
   $pluginsServed.set(null)

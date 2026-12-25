@@ -10,6 +10,7 @@ const FAR = 'https://far.example'
 type Outcome = { ok: true; result: unknown } | { ok: false; error: string }
 type Call = { host: string | null; method: string; path: string }
 let calls: Call[] = []
+let outcomesFail = false
 
 const job = (id: string, profile: string) => ({ id, name: id, enabled: true, profile })
 function answer(host: string | null, path: string): Outcome {
@@ -18,11 +19,15 @@ function answer(host: string | null, path: string): Outcome {
       ok: true,
       result: {
         runs: [
-          { id: 'local-1', source: 'cron', title: 'Morning brief', started_at: 1795830764 },
+          { id: 'local-1', cron_execution_id: 7, source: 'cron', title: 'Morning brief', started_at: 1795830764 },
           { id: 'cron_output:own-1:2026-11-28_10-10-45', source: 'cron_output', title: 'COMPLETED', preview: 'Collected 3 alerts', started_at: 1795831845 }
         ]
       }
     }
+  }
+  if (path.startsWith('/api/plugins/conduit_push/cron/push-outcomes')) {
+    if (outcomesFail) throw new Error('no route')
+    return { ok: true, result: { ok: true, runs: [{ execution_id: 7, outcome: 'delivered' }] } }
   }
   if (path.startsWith('/api/cron/jobs')) {
     const profile = new URLSearchParams(path.split('?')[1] ?? '').get('profile')
@@ -37,6 +42,7 @@ function answer(host: string | null, path: string): Outcome {
 beforeEach(() => {
   localStorage.clear()
   calls = []
+  outcomesFail = false
   ;(window as unknown as { conduit: unknown }).conduit = {
     httpOutcome: async (method: string, path: string) => {
       calls.push({ host: null, method, path })
@@ -51,6 +57,19 @@ beforeEach(() => {
 })
 
 describe('Scheduled across combined dashboards', () => {
+  it("reads a far job's run history with each run's push outcome, from the job's profile (notifier issue 1490)", async () => {
+    const hook = renderHook(({ s }: { s: CronSource[] }) => useCron(s, true), { s: [{ host: FAR, profile: 'nova' }] })
+    await settle()
+    const far = hook.result().jobs!.find(j => j.id === 'far-1')!
+    const runs = await hook.result().runs(far)
+    expect(runs.map(run => [run.id, run.host, run.pushOutcome?.kind])).toEqual([['local-1', FAR, 'delivered'], [undefined, FAR, undefined]])
+    const read = calls.find(c => c.path.startsWith('/api/plugins/conduit_push/cron/push-outcomes'))!
+    expect([read.host, new URLSearchParams(read.path.split('?')[1]).get('profile')]).toEqual([FAR, 'nova'])
+    outcomesFail = true
+    expect((await hook.result().runs(far)).map(run => run.pushOutcome)).toEqual([undefined, undefined])
+    hook.unmount()
+  })
+
   it("All lists this dashboard's jobs and every kept one's, each tagged with its dashboard", async () => {
     const sources: CronSource[] = [{ host: null, profile: null }, { host: FAR, profile: null }]
     const hook = renderHook(({ s }: { s: CronSource[] }) => useCron(s, true), { s: sources })

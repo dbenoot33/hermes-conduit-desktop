@@ -231,6 +231,9 @@ export function chatFinder(profile: string | undefined, http: typeof gateway.htt
   let sequence = 0
   const found = (reference: string) => matches.find(m => m.sessionId === reference.trim()) ?? matches[(matchNumber(reference) ?? 0) - 1]
   return {
+    get matchCount() {
+      return matches.length
+    },
     /** `retryWords` false asks once: Grok holds its turn on every tool call. */
     async find(raw: string, retryWords = true): Promise<Record<string, string>> {
       matches = []

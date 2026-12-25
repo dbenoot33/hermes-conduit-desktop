@@ -83,6 +83,7 @@ describe('what Hermes waits on', () => {
             'link-asks',
             'room-work',
             'pc-asks',
+            'run-asks',
             'chat-cards',
             'info-cards',
             'media-cards',
@@ -90,12 +91,33 @@ describe('what Hermes waits on', () => {
             'board-cards',
             'diff-cards',
             'composed-cards',
+            'card-code',
+            'ui-cards', 'card-pictures', 'card-data', 'card-pages', 'card-charts',
             'placed-boards',
-            'pulse-added'
+            'pulse-added',
+            'pulse-looks',
+            'pulse-more-shapes',
+            'pulse-prep'
           ]
         }
       ]
     ])
     await expect(exchange(async () => ({ ok: false }), store, 's', 'default', { installationId: 'desktop-x1234567', name: 'n', version: 'v' })).rejects.toThrow()
+  })
+})
+
+describe('another computer’s Run on this computer ask (notifier#1748)', () => {
+  it('reads it as Run on this computer, with Allow Once sent as a confirm for that one action', () => {
+    const run = parsePrompt({ id: 'p9', title: 'Allow Atlas to work on Asuka?', action_label: 'Allow', pc: { computer: 'pc-2', name: 'Asuka', bot: 'Atlas', kind: 'run' } })!
+    expect(run.pc).toEqual({ computer: 'pc-2', name: 'Asuka', bot: 'Atlas', run: true })
+    expect(askerLine(run)).toBe('Run on this computer')
+    expect(declineLabel(run)).toBe('Don’t Allow')
+    expect(answerResult(run, 'once')).toEqual({ id: 'p9', outcome: 'confirmed', via: 'tap', scope: 'once' })
+    expect(answerResult(run, 'confirmed')).toEqual({ id: 'p9', outcome: 'confirmed', via: 'tap' })
+    // Control from Hermes' ask has no Allow Once.
+    const control = parsePrompt({ id: 'p8', title: 'Allow Atlas to control Asuka?', pc: { computer: 'pc-2', name: 'Asuka', bot: 'Atlas' } })!
+    expect(control.pc?.run).toBe(false)
+    expect(askerLine(control)).toBe('Control from Hermes')
+    expect(answerResult(control, 'once')).toBeNull()
   })
 })

@@ -75,11 +75,11 @@ export function LocalLiveSettings({ profile }: { profile?: string }) {
       {ready ? (
         ready.ownModel && ready.available ? (
           <p className="meta settings-caption">
-            {t("This server's own model answers Live calls, and the Conduit plugin runs every other call's turns on it, so there's nothing to set up on it.")}
+            {t("This server's own model answers Live calls, and the CollaborativeIA plugin runs every other call's turns on it, so there's nothing to set up on it.")}
           </p>
         ) : ready.drivesTurns && ready.available ? (
           <p className="meta settings-caption">
-            {t("Hermes answers on this server, so there's nothing to set up on it. The Conduit plugin runs each turn and has the server read the reply aloud.")}
+            {t("Hermes answers on this server, so there's nothing to set up on it. The CollaborativeIA plugin runs each turn and has the server read the reply aloud.")}
           </p>
         ) : ready.modelAddress && ready.apiKey ? (
           <div className="local-live-setup">

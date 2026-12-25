@@ -441,6 +441,6 @@ describe('HostEngine', () => {
     await expect(engine.act(p, { op: 'reveal' } as never)).rejects.toThrow('Only Studio on a computer does that (reveal).')
     await engine.act(p, { op: 'configure', title: 'Duel 2' } as never)
     expect(engine.films.list()[0].title).toBe('Duel 2')
-    await expect(hostRenderer.render('about:blank', join(root, 'x.mp4'), {} as never)).rejects.toThrow('renders only on a computer with Conduit Studio open')
+    await expect(hostRenderer.render('about:blank', join(root, 'x.mp4'), {} as never)).rejects.toThrow('renders only on a computer with CollaborativeIA Studio open')
   })
 })

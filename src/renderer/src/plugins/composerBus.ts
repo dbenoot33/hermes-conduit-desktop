@@ -5,8 +5,9 @@
  * a session id (live or stored) the composer of that chat, `'new'` the chat's
  * composer while it holds a New Chat. Every verb fails closed: with no
  * composer on screen for the address, nothing is written or sent anywhere
- * else. Only the main window's chat and the chat beside it take part, as
- * only they carry plugin pieces. No React here.
+ * else. Only the main window's chat, the chat beside it and a chat window
+ * (of its own or docked) take part, as only they carry plugin pieces. No
+ * React here.
  */
 import { $chatsOnScreen } from './panes'
 

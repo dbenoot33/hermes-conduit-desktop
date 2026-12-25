@@ -6,6 +6,7 @@ import type { BenchPage } from '../state/workbench'
 import { Icon } from './icons'
 import { PASSKEY_WAITING_MESSAGE } from '@shared/sharedBrowser'
 import { benchPasskeyNote } from '../state/benchPasskey'
+import { WEBVIEW_POPUPS } from '../state/webviewPopups'
 
 /** What the bench uses of Electron's <webview>. */
 type PageFrame = HTMLElement & {
@@ -210,6 +211,7 @@ export function BrowserView({
           key={kind}
           ref={frame as React.Ref<HTMLElement>}
           className="bench-browser-page"
+          {...WEBVIEW_POPUPS}
           partition={kind === 'host' ? HOST_PAGES_PARTITION : WEB_PAGES_PARTITION}
           src={load}
         />

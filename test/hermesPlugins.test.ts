@@ -351,6 +351,13 @@ describe('the commands a plugin brings', () => {
     expect(ran).toEqual(['refresh', 'refresh'])
   })
 
+  it('holds Alt and a number for the suggestion list', () => {
+    for (const mac of [false, true]) {
+      const held = reservedCombos(mac)
+      for (let digit = 1; digit <= 9; digit++) expect(held.has(`alt+${digit}`), `${mac ? 'mac' : 'pc'} alt+${digit}`).toBe(true)
+    }
+  })
+
   it('holds every key Conduit answers, shifted too, since its plain keys don’t look at Shift', () => {
     for (const mac of [false, true]) {
       const held = reservedCombos(mac)

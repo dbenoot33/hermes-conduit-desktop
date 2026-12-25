@@ -3,10 +3,12 @@ import { act, createElement, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderHook, settle } from './hookHarness'
-import { KEPT_CHATS_CHANGE_WAIT_MS, keptChatsRead, keptWorkKey, patchKeptChat, refreshKeptHostChats, useKeptChats, useKeptRooms, useKeptWork, type OtherBot } from '../src/renderer/src/state/keptHosts'
+import { KEPT_CAPABILITIES_RETRY_MS, KEPT_CHATS_CHANGE_WAIT_MS, keptChatsRead, useKeptCanDisband, keptWorkKey, patchKeptChat, refreshKeptHostChats, useKeptChats, useKeptGuestHosts, useKeptRooms, useKeptWork, useListedOthers, type OtherBot, type OtherChatRow } from '../src/renderer/src/state/keptHosts'
+import { STATUS_PATH } from '../src/renderer/src/state/plugin'
 import { COPIES_PATH } from '../src/renderer/src/state/roomCopies'
 import { PREFS_PATH } from '../src/renderer/src/state/pinnedOrder'
 import { useShownAgain } from '../src/renderer/src/state/keptScroll'
+import type { BotWork } from '../src/renderer/src/state/useWork'
 import type { KeptHost } from '../src/shared/ipc'
 
 const HOST = 'https://far.example'
@@ -59,20 +61,42 @@ describe("a kept host's synced room order (desktop#248)", () => {
   })
 })
 
+describe("another host's bots' workstreams, which aren't chats of its list (desktop#2436)", () => {
+  const rows = [
+    { id: 'plain', title: 'Plain', pinned: false, host: HOST, profile: 'mira' },
+    { id: 's-W1', title: 'Login bug · 6e69f0b9322f', pinned: false, host: HOST, profile: 'mira' }
+  ] as OtherChatRow[]
+  const work = (doing: string, sessions = ['s-W1']) => new Map([[keptWorkKey(HOST, 'mira'), { working: 1, needsYou: 0, doing, chats: [], sessions }]])
+
+  it('leave the same list however often the bot moves on, and stay out while its work is read again', () => {
+    const hook = renderHook(({ work }: { work: ReadonlyMap<string, BotWork> }) => useListedOthers(rows, work), { work: new Map() })
+    expect(hook.result().map(r => r.id)).toEqual(['plain', 's-W1'])
+    hook.rerender({ work: work('Reading') })
+    const listed = hook.result()
+    expect(listed.map(r => r.id)).toEqual(['plain'])
+    hook.rerender({ work: work('Testing') })
+    expect(hook.result()).toBe(listed)
+    // Chats was away: its bots' work is read again after its chats are.
+    hook.rerender({ work: new Map() })
+    expect(hook.result()).toBe(listed)
+    hook.unmount()
+  })
+})
+
 describe("another host's bot renamed only in case (desktop#249)", () => {
   it('is read under its new spelling, and keeps its entry', async () => {
     const bot = (name: string): OtherBot[] => [{ host: HOST, bot: { name, hasAvatar: false } as OtherBot['bot'] }]
     const hook = renderHook(({ others }: { others: OtherBot[] }) => useKeptWork(others, true), { others: bot('Mira') })
     await settle()
     expect(paths.filter(p => p.includes('workstreams'))).toEqual(['/api/plugins/conduit_push/workstreams?profile=Mira'])
-    expect(hook.result().get(keptWorkKey(HOST, 'Mira'))).toEqual({ working: 1, needsYou: 0, doing: null })
+    expect(hook.result().get(keptWorkKey(HOST, 'Mira'))).toEqual({ working: 1, needsYou: 0, doing: null, chats: [], sessions: [] })
 
     paths = []
     hook.rerender({ others: bot('mira') })
     await settle()
     expect(paths.filter(p => p.includes('workstreams'))).toEqual(['/api/plugins/conduit_push/workstreams?profile=mira'])
     expect(keptWorkKey(HOST, 'mira')).toBe(keptWorkKey(HOST, 'Mira'))
-    expect(hook.result().get(keptWorkKey(HOST, 'mira'))).toEqual({ working: 1, needsYou: 0, doing: null })
+    expect(hook.result().get(keptWorkKey(HOST, 'mira'))).toEqual({ working: 1, needsYou: 0, doing: null, chats: [], sessions: [] })
     hook.unmount()
   })
 })
@@ -120,6 +144,7 @@ describe("a kept host's own chat changes", () => {
     const conduit = (window as unknown as { conduit: Record<string, unknown> }).conduit
     const http = conduit.keptHttp as (url: string, path: string) => Promise<Outcome>
     conduit.keptHttp = async (url: string, path: string): Promise<Outcome> => {
+      if (path.endsWith('/guests')) return { ok: true, result: { private_sessions: [] } }
       if (path === '/api/profiles') return { ok: true, result: { profiles: [{ name: 'default' }] } }
       if (path.includes('/api/profiles/sessions')) {
         paths.push(path)
@@ -163,12 +188,41 @@ describe("a kept host's own chat changes", () => {
 })
 
 describe("a kept host's chats read", () => {
+  it('publishes only chats checked against that host’s private exclusions after fetching them', async () => {
+    const conduit = (window as unknown as { conduit: Record<string, unknown> }).conduit
+    conduit.onKeptChatsChanged = () => () => {}
+    let checked = false
+    const reads: string[] = []
+    conduit.keptHttp = async (host: string, path: string): Promise<Outcome> => {
+      expect(host).toBe(HOST)
+      if (path === '/api/profiles') return { ok: true, result: { profiles: [{ name: 'default' }] } }
+      if (path.endsWith('/guests')) {
+        reads.push('guests')
+        return { ok: true, result: { private_sessions: checked ? ['root'] : null } }
+      }
+      reads.push('chats')
+      return { ok: true, result: { sessions: [
+        { id: 'tip', _lineage_root_id: 'root', message_count: 1 }, { id: 'shared', message_count: 1 }
+      ] } }
+    }
+    const hook = renderHook(() => useKeptChats(live, true), {})
+    await settle()
+    expect(hook.result()).toEqual([])
+    checked = true
+    act(() => refreshKeptHostChats(HOST))
+    await settle()
+    expect(reads).toEqual(['chats', 'guests', 'chats', 'guests'])
+    expect(hook.result().map(row => row.id)).toEqual(['shared'])
+    hook.unmount()
+  })
+
   it('counts as read after a read that lists none, not after reads that all fail, and not past the hook', async () => {
     const conduit = (window as unknown as { conduit: Record<string, unknown> }).conduit
     let fail = true
     conduit.onKeptChatsChanged = () => () => {}
     conduit.keptHttp = async (_url: string, path: string): Promise<Outcome> => {
       if (fail) return { ok: false, error: 'down' }
+      if (path.endsWith('/guests')) return { ok: true, result: { private_sessions: [] } }
       if (path === '/api/profiles') return { ok: true, result: { profiles: [{ name: 'default' }] } }
       return { ok: true, result: { sessions: [] } }
     }
@@ -193,6 +247,7 @@ describe("a kept host's chats read", () => {
     let reads = 0
     conduit.onKeptChatsChanged = () => () => {}
     conduit.keptHttp = async (_url: string, path: string): Promise<Outcome> => {
+      if (path.endsWith('/guests')) return { ok: true, result: { private_sessions: [] } }
       if (path === '/api/profiles') return { ok: true, result: { profiles: [{ name: 'default' }] } }
       if (path.includes('/api/profiles/sessions')) {
         reads++
@@ -213,6 +268,137 @@ describe("a kept host's chats read", () => {
     await settle()
     expect(reads).toBe(2)
     expect(hook.result()[0]?.pinned).toBe(true)
+    hook.unmount()
+  })
+})
+
+describe('Delete Group Chat on another combined dashboard’s rooms (#3280 audit)', () => {
+  it('is offered only where the host can disband, and a failed read is asked again', async () => {
+    vi.useFakeTimers()
+    let fails = true
+    ;(window as unknown as { conduit: { keptRpc: unknown } }).conduit.keptRpc = async (url: string, method: string) => {
+      if (method !== 'groups.capabilities') return { ok: false, error: 'no' }
+      if (url === HOST) return fails ? { ok: false, error: 'down' } : { ok: true, result: { methods: ['groups.disband'] } }
+      return { ok: true, result: {} }
+    }
+    const two: KeptHost[] = [...live, { url: 'https://other.example', state: 'live' }]
+    const hook = renderHook(({ kept }: { kept: KeptHost[] }) => useKeptCanDisband(kept, true), { kept: two })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect([...hook.result()]).toEqual([])
+    fails = false
+    await act(async () => { await vi.advanceTimersByTimeAsync(KEPT_CAPABILITIES_RETRY_MS) })
+    expect([...hook.result()]).toEqual([HOST])
+    hook.unmount()
+  })
+
+  it('asks only a host whose read failed again, and never one whose Hermes has no groups.capabilities', async () => {
+    vi.useFakeTimers()
+    const asked: string[] = []
+    ;(window as unknown as { conduit: { keptRpc: unknown } }).conduit.keptRpc = async (url: string, method: string) => {
+      if (method !== 'groups.capabilities') return { ok: false, error: 'no' }
+      asked.push(url)
+      if (url === HOST) return { ok: false, error: 'down' }
+      return { ok: false, error: 'Method not found: groups.capabilities', code: -32601 }
+    }
+    const two: KeptHost[] = [...live, { url: 'https://other.example', state: 'live' }]
+    const hook = renderHook(({ kept }: { kept: KeptHost[] }) => useKeptCanDisband(kept, true), { kept: two })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(asked.sort()).toEqual([HOST, 'https://other.example'].sort())
+    asked.length = 0
+    await act(async () => { await vi.advanceTimersByTimeAsync(KEPT_CAPABILITIES_RETRY_MS) })
+    expect(asked).toEqual([HOST])
+    hook.unmount()
+  })
+
+  it('asks a host that left and came back again, after a retry that left it out', async () => {
+    vi.useFakeTimers()
+    const asked: string[] = []
+    let otherFails = true
+    ;(window as unknown as { conduit: { keptRpc: unknown } }).conduit.keptRpc = async (url: string, method: string) => {
+      if (method !== 'groups.capabilities') return { ok: false, error: 'no' }
+      asked.push(url)
+      if (url === HOST) return { ok: true, result: { methods: ['groups.disband'] } }
+      return otherFails ? { ok: false, error: 'down' } : { ok: true, result: {} }
+    }
+    const other: KeptHost = { url: 'https://other.example', state: 'live' }
+    const both: KeptHost[] = [...live, other]
+    const hook = renderHook(({ kept }: { kept: KeptHost[] }) => useKeptCanDisband(kept, true), { kept: both })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    otherFails = false
+    await act(async () => { await vi.advanceTimersByTimeAsync(KEPT_CAPABILITIES_RETRY_MS) })
+    expect([...hook.result()]).toEqual([HOST])
+    hook.rerender({ kept: [other] })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect([...hook.result()]).toEqual([])
+    asked.length = 0
+    hook.rerender({ kept: both })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(asked).toContain(HOST)
+    expect([...hook.result()]).toEqual([HOST])
+    hook.unmount()
+  })
+})
+
+describe('Share with a guest on another combined dashboard’s bots (far-host menu)', () => {
+  it('offers a host only where its plugin reports guests, and asks a host whose read failed again', async () => {
+    vi.useFakeTimers()
+    let fails = true
+    ;(window as unknown as { conduit: { keptHttp: unknown } }).conduit.keptHttp = async (url: string, path: string) => {
+      if (path !== STATUS_PATH) return { ok: false, error: 'not served' }
+      if (url === HOST) return fails ? { ok: false, error: 'down' } : { ok: true, result: { capabilities: ['guests'] } }
+      return { ok: true, result: { capabilities: [] } }
+    }
+    const two: KeptHost[] = [...live, { url: 'https://other.example', state: 'live' }]
+    const hook = renderHook(({ kept }: { kept: KeptHost[] }) => useKeptGuestHosts(kept, true), { kept: two })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect([...hook.result()]).toEqual([])
+    fails = false
+    await act(async () => { await vi.advanceTimersByTimeAsync(KEPT_CAPABILITIES_RETRY_MS) })
+    expect([...hook.result()]).toEqual([HOST])
+    hook.unmount()
+  })
+
+  it('asks only a host whose read failed again, never one that answered or whose Hermes has no status route', async () => {
+    vi.useFakeTimers()
+    const asked: string[] = []
+    ;(window as unknown as { conduit: { keptHttp: unknown } }).conduit.keptHttp = async (url: string, path: string) => {
+      if (path !== STATUS_PATH) return { ok: false, error: 'not served' }
+      asked.push(url)
+      if (url === HOST) return { ok: false, error: 'down' }
+      return { ok: false, error: 'Not Found', code: 404 }
+    }
+    const two: KeptHost[] = [...live, { url: 'https://other.example', state: 'live' }]
+    const hook = renderHook(({ kept }: { kept: KeptHost[] }) => useKeptGuestHosts(kept, true), { kept: two })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(asked.sort()).toEqual([HOST, 'https://other.example'].sort())
+    asked.length = 0
+    await act(async () => { await vi.advanceTimersByTimeAsync(KEPT_CAPABILITIES_RETRY_MS) })
+    expect(asked).toEqual([HOST])
+    hook.unmount()
+  })
+})
+
+describe('Share with a guest across a narrowed retry', () => {
+  it('keeps a host that answered guests when another host is asked again alone', async () => {
+    vi.useFakeTimers()
+    const A = 'https://a.example'
+    const B = 'https://b.example'
+    let bFails = true
+    ;(window as unknown as { conduit: { keptHttp: unknown } }).conduit.keptHttp = async (url: string, path: string) => {
+      if (path !== STATUS_PATH) return { ok: false, error: 'not served' }
+      if (url === A) return { ok: true, result: { capabilities: ['guests'] } }
+      return bFails ? { ok: false, error: 'down' } : { ok: true, result: { capabilities: [] } }
+    }
+    const both: KeptHost[] = [
+      { url: A, state: 'live' },
+      { url: B, state: 'live' }
+    ]
+    const hook = renderHook(({ kept }: { kept: KeptHost[] }) => useKeptGuestHosts(kept, true), { kept: both })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect([...hook.result()]).toEqual([A])
+    bFails = false
+    await act(async () => { await vi.advanceTimersByTimeAsync(KEPT_CAPABILITIES_RETRY_MS) })
+    expect([...hook.result()]).toEqual([A])
     hook.unmount()
   })
 })

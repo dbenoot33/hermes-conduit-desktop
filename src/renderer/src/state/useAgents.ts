@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { gateway } from '../gateway'
-import { agentFromEvent, isActive, isBareHandlerError, merged, parseRoster, storedTranscriptTail, withRoster, type DelegateAgent } from './agents'
+import { agentFromEvent, isActive, isBareHandlerError, merged, parseRoster, storedTranscriptTail, toolResultsPath, wantsToolResults, withRoster, withToolResults, type AgentTail, type DelegateAgent } from './agents'
+import { toolAnswers } from './transcript'
 import { isRunningProcess, killFailure, parseProcesses, seenRunningProcesses, type BackgroundProcess } from './processes'
 
 /**
@@ -10,7 +11,7 @@ import { isRunningProcess, killFailure, parseProcesses, seenRunningProcesses, ty
  * can't hide an agent and a missed end frame can't leave a card running. Another chat starts with none. The background processes the
  * chat started (`process.list`) are read at the same times.
  */
-export function useAgents(liveId: string | null, connected: boolean, running: boolean) {
+export function useAgents(liveId: string | null, connected: boolean, running: boolean, profile?: string | null) {
   const [agents, setAgents] = useState<DelegateAgent[]>([])
   const [processes, setProcesses] = useState<BackgroundProcess[]>([])
   const current = useRef(liveId)
@@ -117,10 +118,12 @@ export function useAgents(liveId: string | null, connected: boolean, running: bo
    * the agent, while `subagent.list` also names agents the chat reached
    * through a resume, a compression or a reconnect, so when the tail has
    * nothing the agent's own stored transcript is read by the roster's rule
-   * (issue 4360). Throws when neither read got an answer (a dropped
+   * (issue 4360). That transcript names each tool call but not what it
+   * returned, so its results are read from the agent's stored messages;
+   * without them the rows stand as they are. Throws when neither read got an answer (a dropped
    * connection), so the card says that rather than that Hermes had none.
    */
-  const tail = useCallback(async (id: string): Promise<{ text: string; truncated: boolean } | null> => {
+  const tail = useCallback(async (id: string): Promise<AgentTail | null> => {
     const sid = current.current
     if (!sid) return null
     let answered = false
@@ -132,8 +135,9 @@ export function useAgents(liveId: string | null, connected: boolean, running: bo
       // The stored transcript below may still have it.
     }
     if (current.current !== sid) return null
+    let stored: AgentTail | null
     try {
-      return storedTranscriptTail(
+      stored = storedTranscriptTail(
         await gateway.rpc('session.transcript', { session_id: sid, subagent_id: id, order: 'latest', limit: 40 })
       )
     } catch (e) {
@@ -141,7 +145,13 @@ export function useAgents(liveId: string | null, connected: boolean, running: bo
       if (answered) return null
       throw e
     }
-  }, [])
+    if (current.current !== sid || !wantsToolResults(stored)) return stored
+    try {
+      return withToolResults(stored, toolAnswers(await gateway.http('GET', toolResultsPath(stored.childSession, profile))))
+    } catch {
+      return stored
+    }
+  }, [profile])
 
   /** Ends one background process. Null when it went, else why it couldn't. */
   const kill = useCallback(

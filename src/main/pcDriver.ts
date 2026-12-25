@@ -6,11 +6,20 @@
  * SHA256 below, and turning it off can delete it. Conduit talks to it over
  * stdio MCP (`cua-driver mcp`), one process while the feature is on, with its
  * telemetry off.
+ *
+ * On a Mac that process only passes requests on: CuaDriver.app, which holds the
+ * Accessibility and Screen Recording permissions, runs the actions as a service
+ * behind a socket. Left to itself `mcp` starts the service from
+ * /Applications/CuaDriver.app alone, a path the driver has fixed, so Conduit
+ * starts its own copy's (desktop issue 2401), on a socket of its own: a
+ * CuaDriver the user installed, maybe of another version, is never used or stopped.
  */
 import { app, net } from 'electron'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { connect } from 'node:net'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -139,10 +148,14 @@ export function installDriver(onProgress?: (fraction: number) => void): Promise<
   return installing
 }
 
-export function deleteDriver(): void {
+export async function deleteDriver(): Promise<void> {
   deleted++
   stopDriver()
+  // The Mac's service is told to stop through its socket, which the folder holds.
+  await stopping
   rmSync(join(app.getPath('userData'), 'cua-driver'), { recursive: true, force: true })
+  // The socket's files, when they had to be in the temporary folder.
+  if (process.platform === 'darwin') for (const end of ['', '.pid', '.lock']) rmSync(serviceSocket() + end, { force: true })
 }
 
 /** One tool result, as cua-driver answers over MCP. */
@@ -158,19 +171,30 @@ export class McpClient {
   private buffer = ''
   private waiting = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>()
   private closed = false
+  private exited = false
+  /** The end of what the driver wrote to stderr: why it exited, when it says. */
+  private errors = ''
 
   constructor(private readonly child: ChildProcessWithoutNullStreams) {
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (text: string) => this.read(text))
-    child.on('exit', () => this.close(new Error('driver exited')))
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', (text: string) => (this.errors = (this.errors + text).slice(-4000)))
+    // stderr's last words, why it exited, can still be on their way at 'exit'; a helper of the driver's
+    // that keeps the pipe open mustn't hold up the answer, though.
+    child.on('exit', (code, signal) => {
+      this.exited = true
+      const end = () => this.close(new Error(exitReason(code, signal, this.errors)))
+      child.once('close', end)
+      setTimeout(end, 300)
+    })
     child.on('error', error => this.close(error))
-    child.stderr.resume()
     // A write after the driver died fails here, not as a main-process error; the next action restarts it.
     child.stdin.on('error', error => this.close(error))
   }
 
   get alive() {
-    return !this.closed
+    return !this.closed && !this.exited
   }
 
   private read(text: string) {
@@ -202,7 +226,7 @@ export class McpClient {
   }
 
   request(method: string, params: unknown, timeoutMs = 30_000): Promise<unknown> {
-    if (this.closed) return Promise.reject(new Error('driver exited'))
+    if (!this.alive) return Promise.reject(new Error('driver exited'))
     const id = this.next++
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -224,7 +248,7 @@ export class McpClient {
   }
 
   notify(method: string, params: unknown) {
-    if (!this.closed) this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n')
+    if (this.alive) this.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n')
   }
 
   callTool(name: string, args: Record<string, unknown>, timeoutMs?: number): Promise<ToolResult> {
@@ -237,6 +261,89 @@ export class McpClient {
   }
 }
 
+/** Why the driver exited, in one line for the bot and the user: the last thing it said, without the user's home folder. */
+export function exitReason(code: number | null, signal: string | null, stderr: string): string {
+  const last = plain(stderr).split('\n').map(line => line.trim()).filter(Boolean).pop() ?? ''
+  const how = signal ? `driver exited (${signal})` : code === null ? 'driver exited' : `driver exited (code ${code})`
+  return last ? `${how}: ${last.slice(0, 300)}` : how
+}
+
+/** Without terminal colours, and with the home folder (it names the user) as ~. */
+const plain = (text: string) => text.replace(/\u001b\[[0-9;]*m/g, '').split(homedir()).join('~')
+
+/** How long the Mac's service gets to answer once opened; it listens before it asks for permissions. */
+const SERVICE_START_MS = 15_000
+/** The longest socket path macOS takes. */
+const SOCKET_PATH_MAX = 103
+
+/**
+ * The Mac service's socket: in Conduit's data folder, which only the user can open, and named by the
+ * version, so a service of another version is never taken for this one. A data folder too deep for a
+ * socket path uses the user's own temporary folder.
+ */
+export function serviceSocket(userData = app.getPath('userData'), temp = tmpdir()): string {
+  const path = join(userData, 'cua-driver', `${DRIVER_VERSION}.sock`)
+  return Buffer.byteLength(path) <= SOCKET_PATH_MAX ? path : join(temp, `conduit-cua-${sha256(Buffer.from(path)).slice(0, 12)}.sock`)
+}
+
+/** Whether a service answers on the socket. */
+const answers = (socket: string) =>
+  new Promise<boolean>(resolve => {
+    const probe = connect(socket)
+    const done = (yes: boolean) => {
+      probe.destroy()
+      resolve(yes)
+    }
+    probe.setTimeout(1000, () => done(false))
+    probe.once('connect', () => done(true))
+    probe.once('error', () => done(false))
+  })
+
+/** What opens the Mac's service: the CuaDriver.app around `path`, so macOS asks for, and keeps, its permissions as that app's. */
+export function serviceOpenArgs(path: string, socket: string): string[] {
+  const bundle = path.slice(0, path.lastIndexOf('.app/') + '.app'.length)
+  // An opened app gets none of Conduit's environment, so telemetry is turned off here too.
+  return ['-n', '-g', '--env', 'CUA_DRIVER_RS_TELEMETRY_ENABLED=0', bundle, '--args', 'serve', '--socket', socket, '--pid-file', `${socket}.pid`]
+}
+
+/** Starts Conduit's own CuaDriver.app as the service, unless it's already running, and waits until it answers. */
+export async function startService(path: string, socket: string, open: (args: string[]) => Promise<unknown> = args => run('/usr/bin/open', args), waitMs = SERVICE_START_MS): Promise<void> {
+  const until = Date.now() + waitMs
+  while (!(await answers(socket))) {
+    if (Date.now() >= until) throw new Error('CuaDriver.app opened but didn’t start. Look for a macOS message about it on this Mac, then try again.')
+    try {
+      await open(serviceOpenArgs(path, socket))
+    } catch (error) {
+      const said = plain(String((error as { stderr?: string }).stderr || (error as Error).message)).trim().split('\n').pop()!
+      throw new Error(`macOS couldn’t open Conduit’s copy of CuaDriver.app (${said.slice(0, 300)}). In Conduit’s Settings, turn Control from Hermes off, choose Delete It, and turn it on again to download a new copy.`)
+    }
+    // Opened again after a while: one opened as the last service was still finishing gives up its turn. Two never run on one socket.
+    const again = Math.min(until, Date.now() + waitMs / 3)
+    while (Date.now() < again) {
+      if (await answers(socket)) return
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+  }
+}
+
+/** The Mac's service on its way out, which the next start and Delete wait for. */
+let stopping: Promise<void> = Promise.resolve()
+
+/** Ends the Mac's service, which outlives `mcp`, and Conduit too unless it's told. Only the one on Conduit's own socket. */
+function stopService(): void {
+  if (process.platform !== 'darwin') return
+  const path = driverPath()
+  const socket = serviceSocket()
+  if (!path || !existsSync(socket)) return
+  stopping = new Promise(resolve => {
+    // On its own, so it still finishes when Conduit is quitting.
+    const child = spawn(path, ['stop', '--socket', socket], { stdio: 'ignore', detached: true, env: { ...process.env, CUA_DRIVER_RS_TELEMETRY_ENABLED: '0' } })
+    child.once('close', () => resolve())
+    child.once('error', () => resolve())
+    child.unref()
+  })
+}
+
 let client: McpClient | null = null
 let starting: Promise<McpClient> | null = null
 
@@ -244,9 +351,18 @@ let starting: Promise<McpClient> | null = null
 export function driver(): Promise<McpClient> {
   if (client?.alive) return Promise.resolve(client)
   starting ??= (async () => {
+    await stopping
+    const generation = stops
     const path = driverPath()
     if (!path) throw new Error('not installed')
-    const child = spawn(path, ['mcp'], {
+    const socket = process.platform === 'darwin' ? serviceSocket() : null
+    if (socket) await startService(path, socket)
+    // Turned off or deleted while the service started: it goes again.
+    if (generation !== stops) {
+      stopService()
+      throw new Error('driver stopped')
+    }
+    const child = spawn(path, ['mcp', ...(socket ? ['--socket', socket] : [])], {
       env: { ...process.env, CUA_DRIVER_RS_TELEMETRY_ENABLED: '0' },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true
@@ -258,6 +374,8 @@ export function driver(): Promise<McpClient> {
         capabilities: {},
         clientInfo: { name: 'conduit-desktop', version: app.getVersion() }
       })
+      // Stopped mid-handshake, before stopDriver could see this one.
+      if (generation !== stops) throw new Error('driver stopped')
     } catch (error) {
       started.kill()
       throw error
@@ -271,7 +389,12 @@ export function driver(): Promise<McpClient> {
   return starting
 }
 
+/** Bumped by every stop, so a start still waiting for the Mac's service doesn't outlast one. */
+let stops = 0
+
 export function stopDriver(): void {
+  stops++
   client?.kill()
   client = null
+  stopService()
 }

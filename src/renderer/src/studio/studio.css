@@ -113,7 +113,7 @@ select {
   padding: 5px 12px;
   cursor: pointer;
   font-weight: 500;
-  transition: background var(--hover-time), color var(--hover-time), border-color var(--hover-time), box-shadow var(--hover-time);
+  transition: background var(--hover-time), color var(--hover-time), border-color var(--hover-time), box-shadow var(--hover-time), var(--press-ease);
 }
 select {
   border-radius: 9px;
@@ -801,7 +801,7 @@ button.ghost.pressed {
   background: var(--raised);
   border: 1px solid var(--hair-2);
   color: var(--ink);
-  transition: background var(--hover-time), border-color var(--hover-time);
+  transition: background var(--hover-time), border-color var(--hover-time), var(--press-ease);
 }
 .h-way:hover {
   background: var(--raised-2);
@@ -1581,12 +1581,31 @@ body.sizing-side .studio main {
 body.sizing-side .film-chat {
   pointer-events: none;
 }
+/* the tabs' panels: the one shown fills the panel; the Room kept behind Your changes sits in the same box, undrawn */
+.side-panes {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 /* the Room on a bot with a film chat: the agents above, the chat (Conduit's own page) filling the rest */
 .side-room {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+/* kept while Your changes shows, as the main window keeps Chats behind another section: laid out, not painted */
+.side-room.away,
+.side.away {
+  content-visibility: hidden;
+  pointer-events: none;
+}
+.side-room.away {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
 }
 .room-agents {
   flex: none;
@@ -1927,12 +1946,18 @@ body.sizing-side .film-chat {
   background: var(--problem);
 }
 .shelf img,
-.shelf video {
+.shelf .clip-still {
+  flex: none;
   width: 64px;
   height: 40px;
   object-fit: cover;
   border-radius: 7px;
   background: #000;
+}
+.shelf .clip-still.icon {
+  display: grid;
+  place-items: center;
+  color: var(--ink-2);
 }
 .log {
   list-style: none;
@@ -4415,5 +4440,93 @@ button.ghost.blue {
   }
   .pg-body {
     flex-direction: column;
+  }
+}
+
+/* An approval on its way: the button stays where the keyboard has it, takes no other press, and says so. */
+button[aria-disabled='true'] {
+  cursor: default;
+}
+button.approve {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+button[data-busy] {
+  opacity: 0.7;
+}
+/* already approved, and still where the keyboard is */
+button.approve[aria-disabled='true']:not([data-busy], [aria-busy]) {
+  opacity: 0.45;
+}
+.approve-spin {
+  display: inline-block;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: approve-spin 0.8s steps(24) infinite;
+}
+/* in the Room the word keeps its place under the ring, so what's beside the button stays put */
+.said button[data-busy] {
+  color: transparent;
+  opacity: 1;
+}
+.said button[data-busy] .approve-spin {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  border-color: var(--ink-2);
+  border-right-color: transparent;
+}
+@keyframes approve-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+.approve-cut {
+  flex: none;
+}
+.approve-cut > .chip:focus {
+  outline: none;
+}
+.approve-cut > .chip:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+/* why something wasn't approved, right under what was pressed */
+.approval-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 0 100%;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+.approval-note.failed {
+  background: color-mix(in srgb, var(--problem) 14%, transparent);
+}
+.approval-note .grow {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* the whole cut's, as wide as the other words under the header */
+.approval-note.strip-note {
+  flex: none;
+  padding: 8px 16px;
+  border-radius: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  /* still there to see, not turning */
+  .approve-spin {
+    animation: none;
   }
 }

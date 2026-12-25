@@ -66,7 +66,7 @@ export function PairWithPhone({ onBack }: { onBack: () => void }) {
       {stage.kind === 'starting' ? <p>{t('Making a code…')}</p> : null}
       {stage.kind === 'showing' ? (
         <>
-          <p>{t('In Conduit on your iPhone, open Settings, then Connection, then Pair a Computer, and scan this code.')}</p>
+          <p>{t('In CollaborativeIA on your iPhone, open Settings, then Connection, then Pair a Computer, and scan this code.')}</p>
           <img className="pair-qr" src={stage.qr} alt={t('Pairing code')} />
           <p className="pair-note">
             {t('Your phone sends its sign-ins sealed to this computer. Nobody in between can read them. The code works for {time} more.', {

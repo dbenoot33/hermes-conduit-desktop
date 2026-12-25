@@ -2,6 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cancelFrontDialog } from '../src/renderer/src/state/dialogs'
 import { settle } from './hookHarness'
 import { setPictureHost } from '../src/renderer/src/state/gatewayPictures'
 
@@ -1549,6 +1550,261 @@ describe('editing an artifact from In This Chat and the Artifacts page (desktop 
     await settle()
     expect(saves[1]?.expected_mtime).toBe(200)
     act(() => root.unmount())
+  })
+
+  it('keeps an undo unsaved when the save timed out but landed (hermes-conduit#5372)', async () => {
+    let text = 'before'
+    let mtime = 100
+    let answer: (() => void) | null = null
+    const saves: { content: string; expected_mtime?: number }[] = []
+    const { host, root } = await draw([{ ...row('/r/notes.txt', 5_000), kind: 'document' }], (_method, path, body) => {
+      if (path.includes('/workspace/list')) return { entries: [{ name: 'notes.txt', path: '/r/notes.txt', mtime }] }
+      if (path.includes('/workspace/save')) {
+        saves.push(body as { content: string; expected_mtime?: number })
+        const land = () => {
+          text = saves.at(-1)!.content
+          mtime += 100
+          return { ok: true, entry: { mtime } }
+        }
+        if (saves.length > 1) return land()
+        return new Promise((_, reject) => {
+          answer = () => {
+            land()
+            reject(Object.assign(new Error('The host took too long to answer.'), { code: 504 }))
+          }
+        })
+      }
+      if (path.includes('read-text')) return { text }
+      return undefined
+    })
+    const type = (words: string) => {
+      const editor = host.querySelector<HTMLTextAreaElement>('textarea.ws-editor')!
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, words)
+        editor.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    try {
+      await openRow(host, 'notes.txt')
+      act(() => button(host, 'Edit')!.click())
+      await settle()
+      type('after')
+      act(() => button(host, 'Save')!.click())
+      await settle()
+      type('before')
+      act(() => answer!())
+      await settle()
+      for (const leave of ['Cancel', '‹']) {
+        act(() => button(host, leave)!.click())
+        await settle()
+        act(() => { expect(cancelFrontDialog()).toBe(true) })
+        await settle()
+        expect(host.querySelector<HTMLTextAreaElement>('textarea.ws-editor')?.value).toBe('before')
+      }
+      act(() => button(host, 'Save')!.click())
+      await settle()
+      expect(saves.map(s => [s.content, s.expected_mtime])).toEqual([['after', 100], ['before', 200]])
+      expect(text).toBe('before')
+      expect(host.querySelector('textarea.ws-editor')).toBeNull()
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('keeps the first Markdown edit when Edit is triggered twice during a slow read', async () => {
+    const content = '# Notes'
+    const reads: ((value: { text: string }) => void)[] = []
+    let editing = false
+    const { host, root } = await draw([{ ...row('/r/notes.md', 5_000), kind: 'document' }], (_method, path) => {
+      if (path.includes('/workspace/list')) return { entries: [{ name: 'notes.md', path: '/r/notes.md', mtime: 100 }] }
+      if (path.includes('read-text')) return editing
+        ? new Promise<{ text: string }>(resolve => reads.push(resolve))
+        : { text: content }
+      return undefined
+    })
+    try {
+      await openRow(host, 'notes.md')
+      editing = true
+      const edit = button(host, 'Edit')!
+      act(() => { edit.click(); edit.click() })
+      await settle()
+      expect(reads).toHaveLength(1)
+      expect(button(host, 'Edit')!.disabled).toBe(true)
+      // A read that fails hands Edit back, and the next one opens the editor.
+      await act(async () => reads[0]!(Promise.reject(new Error('offline')) as never))
+      await settle()
+      expect(host.querySelector('.document-editor')).toBeNull()
+      expect(button(host, 'Edit')!.disabled).toBe(false)
+      act(() => button(host, 'Edit')!.click())
+      await settle()
+      expect(reads).toHaveLength(2)
+      await act(async () => reads[1]!({ text: content }))
+      const editor = host.querySelector<HTMLTextAreaElement>('.document-editor textarea')!
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      act(() => {
+        setter.call(editor, '# My unsaved heading')
+        editor.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(editor.value).toBe('# My unsaved heading')
+      expect(host.querySelector('.document-editor-preview')?.textContent).toContain('My unsaved heading')
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('formats and previews Markdown as a draft before explicitly saving and reopening', async () => {
+    let text = '# Planning\n\nA budget.'
+    let mtime = 100
+    const saves: unknown[] = []
+    const { host, root } = await draw([{ ...row('/r/plan.md', 5_000), kind: 'document' }], (_method, path, body) => {
+      if (path.includes('/workspace/list')) return { entries: [{ name: 'plan.md', path: '/r/plan.md', mtime }] }
+      if (path.includes('/workspace/save')) {
+        saves.push(body)
+        text = (body as { content: string }).content
+        mtime += 10
+        return { ok: true, entry: { mtime } }
+      }
+      if (path.includes('read-text')) return { text }
+      return undefined
+    })
+    try {
+      await openRow(host, 'plan.md')
+      act(() => button(host, 'Edit')!.click())
+      await settle()
+      const editor = host.querySelector<HTMLTextAreaElement>('.document-editor textarea')!
+      const begin = editor.value.indexOf('budget')
+      editor.setSelectionRange(begin, begin + 6)
+      const bold = [...host.querySelectorAll<HTMLButtonElement>('.document-editor-format button')].find(b => b.textContent === 'Bold')!
+      act(() => bold.click())
+      expect(host.querySelector('.document-editor-preview strong')?.textContent).toBe('budget')
+      expect(saves).toHaveLength(0)
+      act(() => button(host, 'Save')!.click())
+      await settle()
+      expect(saves).toEqual([{ root: '/r', path: '/r/plan.md', content: '# Planning\n\nA **budget**.', expected_mtime: 100 }])
+      act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Back"]')!.click())
+      await openRow(host, 'plan.md')
+      expect(host.querySelector('.ws-markdown strong')?.textContent).toBe('budget')
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it.each(['changed back to the original', 'changed again'])('asks before Back drops words %s while a save still carries others', async words => {
+    const saves: string[] = []
+    let finish!: () => void
+    const { host, root } = await draw([{ ...row('/r/notes.txt', 5_000), kind: 'document' }], (_method, path, body) => {
+      if (path.includes('/workspace/list')) return { entries: [{ name: 'notes.txt', path: '/r/notes.txt', mtime: 100 }] }
+      if (path.includes('read-text')) return { text: 'original' }
+      if (path.includes('/workspace/save')) {
+        saves.push((body as { content: string }).content)
+        return new Promise(resolve => (finish = () => resolve({ ok: true, entry: { mtime: 200 } })))
+      }
+      return undefined
+    })
+    const editor = () => host.querySelector<HTMLTextAreaElement>('.ws-viewer textarea.ws-editor')
+    const type = (text: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor(), text)
+        editor()!.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    const kept = words === 'changed again' ? 'changed again' : 'original'
+    try {
+      await openRow(host, 'notes.txt')
+      act(() => button(host, 'Edit')!.click())
+      await settle()
+      type('changed')
+      act(() => button(host, 'Save')!.click())
+      await settle()
+      type(kept)
+      act(() => button(host, '‹')!.click())
+      await settle()
+      act(() => { expect(cancelFrontDialog()).toBe(true) })
+      await settle()
+      expect(editor()?.value).toBe(kept)
+      await act(async () => finish())
+      await settle()
+      expect(editor()?.value).toBe(kept)
+      act(() => button(host, 'Save')!.click())
+      await settle()
+      expect(saves).toEqual(['changed', kept])
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('goes Back without a question when the running save carries the words shown', async () => {
+    const { host, root } = await draw([{ ...row('/r/notes.txt', 5_000), kind: 'document' }], (_method, path) => {
+      if (path.includes('/workspace/list')) return { entries: [{ name: 'notes.txt', path: '/r/notes.txt', mtime: 100 }] }
+      if (path.includes('read-text')) return { text: 'original' }
+      return path.includes('/workspace/save') ? new Promise(() => {}) : undefined
+    })
+    try {
+      await openRow(host, 'notes.txt')
+      act(() => button(host, 'Edit')!.click())
+      await settle()
+      act(() => button(host, 'Save')!.click())
+      await settle()
+      act(() => button(host, '‹')!.click())
+      await settle()
+      expect(cancelFrontDialog()).toBe(false)
+      expect(host.querySelector('.ws-viewer')).toBeNull()
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('keeps a stale Markdown edit without overwriting the file when Replace is declined', async () => {
+    const saves: unknown[] = []
+    const { host, root } = await draw([{ ...row('/r/plan.md', 5_000), kind: 'document' }], (_method, path, body) => {
+      if (path.includes('/workspace/list')) return { entries: [{ name: 'plan.md', path: '/r/plan.md', mtime: 100 }] }
+      if (path.includes('read-text')) return { text: 'budget' }
+      if (path.includes('/workspace/save')) {
+        saves.push(body)
+        throw Object.assign(new Error('File changed'), { code: 409 })
+      }
+      return undefined
+    })
+    try {
+      await openRow(host, 'plan.md')
+      act(() => button(host, 'Edit')!.click())
+      await settle()
+      const editor = host.querySelector<HTMLTextAreaElement>('.document-editor textarea')!
+      editor.setSelectionRange(0, 6)
+      const format = (key: string) => act(() => {
+        editor.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true }))
+      })
+      format('b')
+      format('i')
+      expect(editor.value).toBe('***budget***')
+      expect(saves).toEqual([])
+      format('s')
+      await settle()
+      act(() => { expect(cancelFrontDialog()).toBe(true) })
+      await settle()
+      expect(saves).toEqual([{ root: '/r', path: '/r/plan.md', content: '***budget***', expected_mtime: 100 }])
+      expect(host.querySelector<HTMLTextAreaElement>('.document-editor textarea')?.value).toBe('***budget***')
+      expect(button(host, 'Save')!.disabled).toBe(false)
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('does not send a Markdown save if its original version cannot be verified', async () => {
+    const { host, root } = await draw([{ ...row('/r/notes.md', 5_000), kind: 'document' }], (_method, path) => {
+      if (path.includes('/workspace/list')) return { entries: [] }
+      return path.includes('read-text') ? { text: '# Notes' } : undefined
+    })
+    try {
+      await openRow(host, 'notes.md')
+      act(() => button(host, 'Edit')!.click())
+      await settle()
+      expect(button(host, 'Save')).toBeUndefined()
+      expect(host.querySelector('.document-editor')).toBeNull()
+      expect(http.mock.calls.some(c => String(c[1]).includes('/workspace/save'))).toBe(false)
+      expect(host.textContent).toContain("This file couldn't be opened for editing.")
+    } finally {
+      act(() => root.unmount())
+    }
   })
 
   it('offers no Edit on a file the user sent or one only partly read', async () => {

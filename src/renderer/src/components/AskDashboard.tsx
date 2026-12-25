@@ -34,7 +34,7 @@ export function AskDashboardSetting({ hosts }: { hosts: number }) {
           />
           {t('Ask Which Dashboard at Launch')}
         </label>
-        <p className="meta">{t('When Conduit opens, your dashboards stay listed until you pick one, instead of signing in to the last one you used.')}</p>
+        <p className="meta">{t('When CollaborativeIA opens, your dashboards stay listed until you pick one, instead of signing in to the last one you used.')}</p>
       </dd>
     </>
   )

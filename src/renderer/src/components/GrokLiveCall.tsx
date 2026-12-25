@@ -38,24 +38,29 @@ import {
   type ServerEvent
 } from '../state/grokLive'
 import { MEMORY_RECALL_PATH, RECALL_MEMORY, SHOW_ON_SCREEN, canRecall, recallAnswer, screenCard, withCard, type ScreenCard } from '../state/liveCall'
+import { ASK_THREAD_CLAIM_NOTE, LiveWorkClaim } from '../state/liveWorkClaim'
 import { newCallId, saveCall, type CallResume, type CallTurn } from '../state/voiceSave'
 import type { PendingRequest } from '@shared/ipc'
 import { ANSWER_APPROVAL, ANSWER_QUESTION, answerApproval, answerQuestion, requestUpdate } from '../state/liveRequests'
 import { Icon } from './icons'
 import { MicLevelBars } from './MicLevelBars'
 import { openingTurn } from '../state/liveGreeting'
+import { briefBlock, briefOpeningTurn, type CallBrief } from '../state/callBrief'
 import { AskFirst, SEND_REQUEST, SET_ASK_FIRST, liveAsksFirst, switchedNote } from '../state/askFirst'
 import { AskFirstButton } from './AskFirstButton'
 import { CallCards } from './CallCards'
 import { FIND_CHAT, READ_CHAT, chatFinder } from '../state/chatFinder'
 import { pictureNoteText, type PictureNote } from '../state/callPicture'
 import { CANCEL_JOB, INTERRUPT_JOB, LIST_JOBS, START_JOB, VoiceJobs, type VoiceJob } from '../state/voiceJobs'
+import { useChatReports, type ChatReport } from '../state/chatReports'
+import { workstreamToolResponse, type WorkstreamSendResult } from '../state/workstreamCall'
 import { dashboardProfileQuery } from '../state/dashboardProfile'
 import { RECONNECT_ATTEMPTS, isRefusalClose, reconnectDelayMs } from '@shared/liveReconnect'
 import { NO_PHONE_READS, loadPhoneReads, phoneTool, type PhoneReads } from '../state/phoneReads'
 import { NO_CALL_BROWSER, callBrowserBlock, callTool, loadCallBrowser, withCallBrowser, type CallBrowser } from '../state/callBrowser'
 import { ECHO_TAIL_MS, SpeakerGate, echoDelay, micLatency, talksOver } from '../state/speakerGate'
 import { CallGap, gapNote, playDropCue } from '../state/callGap'
+import { applyCorrections } from '../state/dictationVocabulary'
 
 interface Props {
   profile?: string
@@ -77,6 +82,8 @@ interface Props {
   turnsDone: number
   /** The chat's newest reply. */
   lastReply: string | null
+  /** The chat's newest visible words, including display progress notes, for an explicit read-last. */
+  readableReply?: string | null
   /** Why the request's turn failed, when it gave no reply: the model tells it (hermes-conduit issue 4376). */
   lastFailure?: string | null
   onEnd: () => void
@@ -96,6 +103,17 @@ interface Props {
   resume?: CallResume
   /** The ring of a call from Hermes this call answers, sent with its save. */
   ringId?: string | null
+  /** Why Hermes called, for a call answered from its ring: the call opens by saying so (issue 2040). */
+  brief?: CallBrief | null
+  /** The call's own id, shared by its voice save and its jobs' adoption. */
+  callId?: string
+  /** The chat this call is kept with for its jobs' adoption; none for a scheduled run's own chat. */
+  keepChatId?: string | null
+  /** Coordinator reports arriving in the Bot Chat while the call runs. */
+  reports?: ChatReport[]
+  onReportSpoken?: (id: string) => void
+  /** Sends an explicit request into the workstream this call is kept with; null when its chat isn't one. */
+  sendToCallWorkstream?: (request: string) => Promise<WorkstreamSendResult | null>
 }
 
 type Phase = 'starting' | 'reconnecting' | 'listening' | 'speaking' | 'ending' | 'failed'
@@ -135,6 +153,7 @@ export function GrokLiveCall({
   running,
   turnsDone,
   lastReply,
+  readableReply = lastReply,
   lastFailure,
   onEnd,
   modeMenu,
@@ -144,7 +163,13 @@ export function GrokLiveCall({
   onLeft,
   requests = [],
   resume,
-  ringId
+  ringId,
+  brief = null,
+  callId: callIdProp,
+  keepChatId,
+  reports = [],
+  onReportSpoken,
+  sendToCallWorkstream
 }: Props) {
   const [phase, setPhase] = useState<Phase>('starting')
   const [problem, setProblem] = useState<string | null>(null)
@@ -164,6 +189,8 @@ export function GrokLiveCall({
   const finder = useRef(chatFinder(profile))
   const [jobList, setJobList] = useState<VoiceJob[]>([])
   const jobs = useRef<VoiceJobs | null>(null)
+  // The call's id, owned by ChatCall and shared with its save and its adopts.
+  const callId = useRef(callIdProp ?? resume?.callId ?? newCallId())
   // "Call me when it's done": the call's jobs and its request in the chat, as they run.
   const callbacks = useRef<CallBacks | null>(null)
   const chatRequest = useRef<CallWork | null>(null)
@@ -185,13 +212,17 @@ export function GrokLiveCall({
       }
     )
     jobs.current = kept
-    // Jobs an earlier call in this chat left come back; this call's are kept with it.
-    kept.keepWith(chatId)
     return () => {
       kept.dispose()
       void asked.hangUp()
     }
   }, [])
+  // Jobs an earlier call in this chat left come back; this call's are kept with it and its call. A call in a new
+  // chat learns its chat id after the first send, so bind then as well.
+  useEffect(() => {
+    const keepChat = keepChatId === undefined ? chatId : keepChatId
+    jobs.current?.keepWith(keepChat, keepChat ? callId.current : null)
+  }, [chatId, keepChatId])
 
   const socket = useRef<string | null>(null)
   // The steps Diagnostics shows for the last call: kinds and levels, never words.
@@ -225,12 +256,17 @@ export function GrokLiveCall({
   const spoken = useRef('')
   // Updates for the model (Hermes' replies), sent once the conversation is quiet.
   const updates = useRef<string[]>([])
+  // Coordinator reports from the Bot Chat, relayed once the conversation is quiet.
+  const reportSent = useChatReports(reports, onReportSpoken, prompt => { updates.current.push(prompt); return true }, !ended.current, updates.current)
   // Requests for Hermes, one at a time in the chat.
+  // The user's request the model talks about but never hands over (hermes-conduit issue 5324).
+  const claim = useRef(new LiveWorkClaim())
+  const userStoppedAt = useRef(0)
   const queue = useRef<string[]>([])
   const active = useRef<{ from: number; at: number; started: boolean } | null>(null)
   // The latest props, for the socket's handlers.
-  const live = useRef({ running, turnsDone, lastReply, onSay, chatId, sideChatId, requestChatId, requests })
-  live.current = { running, turnsDone, lastReply, onSay, chatId, sideChatId, requestChatId, requests }
+  const live = useRef({ running, turnsDone, lastReply: readableReply, onSay, chatId, sideChatId, requestChatId, requests, sendToCallWorkstream })
+  live.current = { running, turnsDone, lastReply: readableReply, onSay, chatId, sideChatId, requestChatId, requests, sendToCallWorkstream }
   // A side chat's first request makes its session: its watch, if the call asked for one, starts then.
   // The chat the requests run in, as it was last drawn: a request sent before the side chat was decided took the
   // home chat's turn count, while the chat it went into is the one its reply is matched against (issue 1501).
@@ -243,10 +279,11 @@ export function GrokLiveCall({
   const told = useRef(new Set<string>())
   // The call's finished turns, kept with the chat when it ends.
   const record = useRef<CallTurn[]>([])
-  const callId = useRef(resume?.callId ?? newCallId())
   const resumed = useRef(resume)
   const saved = useRef(false)
-  const keep = (role: CallTurn['role'], text: string) => text.trim() && record.current.push({ role, text: text.trim(), at: Date.now() / 1000 })
+  // What the user said is saved with their corrections made (issue 4858).
+  const keep = (role: CallTurn['role'], text: string) =>
+    text.trim() && record.current.push({ role, text: role === 'user' ? applyCorrections(text.trim()) : text.trim(), at: Date.now() / 1000 })
   const save = () => {
     if (saved.current) return
     saved.current = true
@@ -275,6 +312,7 @@ export function GrokLiveCall({
       // Dropped again while Hermes transcribed: the words go once the call is back.
       if (!ready.current) return gap.current.carry(words)
       keep('user', words)
+      claim.current.heard(words)
       userLine(null, words, true)
       send(textTurn(gapNote(words)))
       respond()
@@ -419,21 +457,34 @@ export function GrokLiveCall({
     answered.current.add(event.id)
     callConnection.current.set(event.id, connection.current)
     trace.current?.step(`Tool call: ${event.name}`)
+    claim.current.acted(event.name)
+    // A workstream's chat: its session takes the request, never a chat turn or job queued behind its question.
+    const routeWorkstream = async (request: string, said: string[]): Promise<boolean> => {
+      const routed = await live.current.sendToCallWorkstream?.(request)
+      if (ended.current) return true
+      if (!routed) return false
+      if (!routed.passedOn) askFirst.current.settle(said, { status: 'error' })
+      answer(event.id, workstreamToolResponse(routed))
+      return true
+    }
     if (event.args.invalid_arguments) return answer(event.id, BAD_ARGUMENTS)
     switch (event.name) {
       case ASK_THREAD: {
         const request = (event.args.request ?? '').trim()
         if (!request) return answer(event.id, NO_REQUEST)
-        void askFirst.current.ask(ASK_THREAD, request).then(asked => {
+        void askFirst.current.ask(ASK_THREAD, request).then(async asked => {
           if (ended.current) return
-          answer(event.id, 'held' in asked ? asked.held : toChat(asked.request))
+          if ('held' in asked) return answer(event.id, asked.held)
+          if (await routeWorkstream(asked.request, asked.said)) return
+          answer(event.id, toChat(asked.request))
         })
         return
       }
       case SEND_REQUEST:
-        void askFirst.current.release().then(release => {
+        void askFirst.current.release().then(async release => {
           if (ended.current) return
           if (!release.send) return answer(event.id, release.result)
+          if (await routeWorkstream(release.request, release.said)) return
           if (release.tool === ASK_THREAD) return answer(event.id, toChat(release.request))
           void jobs.current?.start(release.request).then(result => !ended.current && answer(event.id, askFirst.current.settle(release.said, result)))
         })
@@ -449,9 +500,10 @@ export function GrokLiveCall({
         )
         return
       case START_JOB: {
-        void askFirst.current.ask(START_JOB, (event.args.instructions ?? '').trim()).then(asked => {
+        void askFirst.current.ask(START_JOB, (event.args.instructions ?? '').trim()).then(async asked => {
           if (ended.current) return
           if ('held' in asked) return answer(event.id, asked.held)
+          if (await routeWorkstream(asked.request, asked.said)) return
           void jobs.current?.start(asked.request).then(result => !ended.current && answer(event.id, askFirst.current.settle(asked.said, result)))
         })
         return
@@ -515,7 +567,7 @@ export function GrokLiveCall({
   }
 
   const sendOpening = () => {
-    const opening = openingTurn()
+    const opening = brief ? briefOpeningTurn(brief) : openingTurn()
     if (opened.current || !opening) return
     opened.current = true
     trace.current?.step('Opening sent')
@@ -544,6 +596,7 @@ export function GrokLiveCall({
         gate.current.replyEnded()
         // A response cut off before its whole transcript keeps what was said of it.
         keep('assistant', spoken.current)
+        claim.current.said(spoken.current)
         spoken.current = ''
         if (wantsResponse.current) {
           wantsResponse.current = false
@@ -563,12 +616,17 @@ export function GrokLiveCall({
         trace.current?.speechStopped()
         userSpeaking.current = false
         userSpokeAt.current = Date.now()
+        userStoppedAt.current = Date.now()
         return
       case 'input':
         userSpokeAt.current = Date.now()
         askFirst.current.heard(event.text, true)
         userLine(event.itemId, event.text, event.final)
-        if (event.final) keep('user', event.text)
+        if (event.final) {
+          keep('user', event.text)
+          // The transcript can come after the call it asked for.
+          claim.current.heard(event.text, { saidAt: userStoppedAt.current || undefined })
+        }
         return
       case 'audio':
         if (ended.current || !gate.current.audio(responding.current)) return
@@ -585,6 +643,7 @@ export function GrokLiveCall({
         if (gate.current.dropped) return
         spoken.current = ''
         keep('assistant', event.text)
+        claim.current.said(event.text)
         assistantLine(event.text, true)
         return
       case 'toolCall':
@@ -604,8 +663,15 @@ export function GrokLiveCall({
       const speaking = playing() || gate.current.replying
       if (!ending.current) setPhase(current => (current === 'failed' ? current : speaking ? 'speaking' : 'listening'))
       const quiet = !responding.current && !speaking && !userSpeaking.current && Date.now() - userSpokeAt.current > USER_QUIET_MS
+      if (quiet && !ending.current && !updates.current.length && claim.current.take()) {
+        trace.current?.step('The model spoke of work it never handed over: told nothing ran')
+        updates.current.push(ASK_THREAD_CLAIM_NOTE)
+      }
       if (quiet && !ending.current && updates.current.length) {
-        send(textTurn(updates.current.shift()!))
+        const update = updates.current.shift()!
+        if (update !== ASK_THREAD_CLAIM_NOTE) claim.current.told()
+        reportSent(update)
+        send(textTurn(update))
         respond()
       }
     }, 200)
@@ -716,7 +782,7 @@ export function GrokLiveCall({
           loadPhoneReads(profile, 'grok-live'),
           loadCallBrowser()
         ])
-        const asked = await askedQuestionsForCall(profile)
+        const asked = (await askedQuestionsForCall(profile)) + (brief ? briefBlock(brief, false) : '')
         if (over()) return
         recall = memory.recall
         browserRef.current = browser
@@ -756,7 +822,7 @@ export function GrokLiveCall({
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e)
         if (e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'SecurityError'))
-          fail(t("Conduit can't use the microphone. Allow it for Conduit in your computer's privacy settings, then try again."))
+          fail(t("CollaborativeIA can't use the microphone. Allow it for CollaborativeIA in your computer's privacy settings, then try again."))
         else if (e instanceof DOMException && e.name === 'NotFoundError') fail(t('No microphone found.'))
         else fail(message)
       }

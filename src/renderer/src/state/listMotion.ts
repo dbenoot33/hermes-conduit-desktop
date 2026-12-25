@@ -16,6 +16,11 @@ import { motionStill } from './panelMotion'
  * `enter` fades a new row in; `exit` fades a removed one out where it was,
  * from a copy laid over the list (React has already taken the row away).
  * Nothing moves the first time the list draws, or under Reduce Motion.
+ *
+ * A list inside another's row (a bot's workstreams under its row) moves by
+ * itself: the outer list takes its box along and leaves its rows to it.
+ * `resizes` is for rows that change height by themselves: their list learns
+ * where they are then, so the next render doesn't play that back as a move.
  */
 export const LIST_MOVE_MS = 240
 const EASE = 'cubic-bezier(0.2, 0, 0, 1)'
@@ -27,17 +32,20 @@ type Move = { animation: Animation; dx: number; dy: number; entering: boolean }
 /** Where a move has its row now, from how far it has run: the translate and the opacity. */
 type Seen = { dx: number; dy: number; opacity: number }
 
-export function useListMotion(container: RefObject<HTMLElement | null>, options: { enter?: boolean; exit?: boolean } = {}) {
+export function useListMotion(container: RefObject<HTMLElement | null>, options: { enter?: boolean; exit?: boolean; resizes?: boolean } = {}) {
   const places = useRef<Map<string, Place> | null>(null)
   const rows = useRef(new Map<string, HTMLElement>())
   const moving = useRef(new Map<string, Move>())
   const drawnIn = useRef<HTMLElement | null>(null)
   // The ghosts still fading out, each taken away at once if the list goes first (desktop#885).
   const leaving = useRef(new Set<() => void>())
+  const sizes = useRef<ResizeObserver | null>(null)
   useLayoutEffect(() => {
     const now = leaving.current
     return () => {
       for (const remove of [...now]) remove()
+      sizes.current?.disconnect()
+      sizes.current = null
     }
   }, [])
   useLayoutEffect(() => {
@@ -47,9 +55,11 @@ export function useListMotion(container: RefObject<HTMLElement | null>, options:
       places.current = null
       rows.current = new Map()
       moving.current = new Map()
+      sizes.current?.disconnect()
       drawnIn.current = box
     }
     if (!box) return
+    box.dataset.motionList = ''
     // A list kept but hidden (display: none) measures every row at nothing: it starts still once it shows again.
     if (!box.getClientRects().length) {
       for (const move of moving.current.values()) move.animation.cancel()
@@ -58,23 +68,12 @@ export function useListMotion(container: RefObject<HTMLElement | null>, options:
       moving.current = new Map()
       return
     }
-    const boxRect = box.getBoundingClientRect()
-    const originX = boxRect.left - box.scrollLeft
-    const originY = boxRect.top - box.scrollTop
     const before = places.current
     const still = motionStill()
     const next = new Map<string, Place>()
     const nextRows = new Map<string, HTMLElement>()
     const starts: { row: HTMLElement; key: string; dx: number; dy: number; entering: boolean }[] = []
-    for (const row of box.querySelectorAll<HTMLElement>('[data-motion-key]')) {
-      const key = row.dataset.motionKey!
-      if (nextRows.has(key)) continue
-      // Where a move under way has it now, so a second move starts there rather than snapping.
-      const [offsetX, offsetY] = moving.current.has(key) ? currentTranslate(row) : [0, 0]
-      const rect = row.getBoundingClientRect()
-      // Inside the list's own scrolling (a Kanban lane scrolls by itself), so a scroll is never a move.
-      const [scrollX, scrollY] = scrolledWithin(row, box)
-      const place = { x: rect.left - originX - offsetX + scrollX, y: rect.top - originY - offsetY + scrollY, width: rect.width, height: rect.height, scrollX, scrollY }
+    for (const { key, row, place, offsetX, offsetY } of placesIn(box, moving.current)) {
       next.set(key, place)
       nextRows.set(key, row)
       if (!before || still || typeof row.animate !== 'function') continue
@@ -122,9 +121,38 @@ export function useListMotion(container: RefObject<HTMLElement | null>, options:
         leave(box, gone, was, seenGone.get(key), leaving.current)
       }
     }
+    if (options.resizes && typeof ResizeObserver === 'function') {
+      const watch = (sizes.current ??= new ResizeObserver(() => {
+        if (!places.current || !drawnIn.current?.getClientRects().length) return
+        places.current = new Map(placesIn(drawnIn.current, moving.current).map(({ key, place }) => [key, place]))
+      }))
+      const seen = new Set(rows.current.values())
+      for (const row of nextRows.values()) if (!seen.delete(row)) watch.observe(row)
+      for (const row of seen) watch.unobserve(row)
+    }
     places.current = next
     rows.current = nextRows
   })
+}
+
+/** Each of a list's own rows, where it is in the list's content, less how far a move under way has it from there. */
+function placesIn(box: HTMLElement, moving: ReadonlyMap<string, Move>) {
+  const boxRect = box.getBoundingClientRect()
+  const originX = boxRect.left - box.scrollLeft
+  const originY = boxRect.top - box.scrollTop
+  const found = new Map<string, { key: string; row: HTMLElement; place: Place; offsetX: number; offsetY: number }>()
+  for (const row of box.querySelectorAll<HTMLElement>('[data-motion-key]')) {
+    const key = row.dataset.motionKey!
+    if (found.has(key) || row.parentElement?.closest('[data-motion-list]') !== box) continue
+    // Where a move under way has it now, so a second move starts there rather than snapping.
+    const [offsetX, offsetY] = moving.has(key) ? currentTranslate(row) : [0, 0]
+    const rect = row.getBoundingClientRect()
+    // Inside the list's own scrolling (a Kanban lane scrolls by itself), so a scroll is never a move.
+    const [scrollX, scrollY] = scrolledWithin(row, box)
+    const place = { x: rect.left - originX - offsetX + scrollX, y: rect.top - originY - offsetY + scrollY, width: rect.width, height: rect.height, scrollX, scrollY }
+    found.set(key, { key, row, place, offsetX, offsetY })
+  }
+  return [...found.values()]
 }
 
 /** How far the boxes between a row and its list have scrolled it. */

@@ -34,6 +34,7 @@ import {
 import { PetSprite } from './PetSprite'
 import { PetHatch } from './PetHatch'
 import { $petsRoam, letPetsRoam } from '../state/petRoam'
+import { $petReplies, letPetsSayReplies } from '../state/petReplies'
 
 /**
  * A bot's pet, picked from Hermes' petdex gallery: the bot's own, kept in its
@@ -194,7 +195,7 @@ export function PetPicker({ profile, botTitle, host }: { profile: string; botTit
             ))}
           </div>
           {gallery && !query && gallery.pets.length > shown.length ? <p className="meta">{t('Search to see all {count} pets.', { count: gallery.pets.length })}</p> : null}
-          <PetHatch profile={profile} botTitle={botTitle} onKept={() => setReads(n => n + 1)} />
+          <PetHatch profile={profile} botTitle={botTitle} host={host} onKept={() => setReads(n => n + 1)} />
         </div>
       ) : null}
     </div>
@@ -346,11 +347,12 @@ function petBubbleTitle(look: PetBubble): string {
   }
 }
 
-export function PetsSetting({ bot }: { bot: { name: string; title: string } | null }) {
+export function PetsSetting({ bot, host }: { bot: { name: string; title: string } | null; host?: string }) {
   const shown = useStore($petsShown)
   const pictures = useStore($petsAsPictures)
   const size = useStore($petSize)
   const roams = useStore($petsRoam)
+  const saysReplies = useStore($petReplies)
   const bubble = useStore($petBubble)
   const profile = bot?.name ?? 'default'
   const title = bot?.title ?? 'Hermes'
@@ -405,8 +407,14 @@ export function PetsSetting({ bot }: { bot: { name: string; title: string } | nu
           {t('Let the pet wander the window while its agent rests')}
         </label>
       ) : null}
-      <p className="pet-for">{t("{agent}’s pet", { agent: title })}</p>
-      <PetPicker profile={profile} botTitle={title} />
+      {shown ? (
+        <label className="toggle" data-setting="appearance.petsReplies">
+          <input type="checkbox" role="switch" checked={saysReplies} onChange={e => letPetsSayReplies(e.target.checked)} />
+          {t('Show replies in the bubble of a pet out on the desktop')}
+        </label>
+      ) : null}
+      <p className="pet-for">{t("{bot}’s pet", { bot: title })}</p>
+      <PetPicker profile={profile} botTitle={title} host={host} />
     </section>
   )
 }

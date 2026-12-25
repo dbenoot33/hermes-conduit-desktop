@@ -49,8 +49,8 @@ export function NotificationSoundSetting() {
         </Select>
         <p className="meta">
           {sound === 'system'
-            ? t('Conduit’s notifications play your system’s notification sound.')
-            : t('Conduit plays it itself with each notification, so you can tell them from other apps’ by ear, even while Do Not Disturb or Focus is on.')}
+            ? t('CollaborativeIA’s notifications play your system’s notification sound.')
+            : t('CollaborativeIA plays it itself with each notification, so you can tell them from other apps’ by ear, even while Do Not Disturb or Focus is on.')}
         </p>
       </dd>
     </>

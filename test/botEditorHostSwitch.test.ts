@@ -288,6 +288,56 @@ describe('Edit Bot and New Bot across a shown-dashboard switch', () => {
     }
   })
 
+  it('makes New Bot on another combined dashboard there in place, through its kept connection, with no switch', async () => {
+    const kept: Array<{ kind: 'rpc' | 'http'; label: string; host: string; body?: unknown }> = []
+    const conduit = (window as unknown as { conduit: Record<string, unknown> }).conduit
+    conduit.keptRpc = async (url: string, method: string, params?: Record<string, unknown>) => {
+      kept.push({ kind: 'rpc', label: method, host: url, body: params })
+      if (method === 'profiles.create') return { ok: true, result: { name: params?.name } }
+      if (method === 'profiles.list')
+        return { ok: true, result: { bot_mode_protocol: true, profiles: params?.include_sessions ? [{ name: 'scout' }, { name: 'raiden' }] : [{ name: 'raiden' }] } }
+      if (method === 'setup.runtime_check') return { ok: true, result: { ready: true } }
+      return { ok: true, result: { applied: { ui_meta: true } } }
+    }
+    conduit.keptHttp = async (url: string, path: string, method?: string, body?: unknown) => {
+      kept.push({ kind: 'http', label: `${method ?? 'GET'} ${path}`, host: url, body })
+      if (path.startsWith('/api/plugins/conduit_push/capabilities')) return { ok: true, result: { version: '0.200.0', capabilities: ['bot-plugin'] } }
+      if (path.startsWith('/api/plugins/conduit_push/profiles/plugin')) return { ok: true, result: { on: method === 'POST', can_turn_on: true } }
+      return { ok: false, code: 404, error: 'no route' }
+    }
+    const made: unknown[][] = []
+    const page = await mountPage('../src/renderer/src/components/NewBot.tsx', {
+      bots: [],
+      protocol: false,
+      onClose: () => undefined,
+      onCreated: (...args: unknown[]) => made.push(args),
+      dashboards: [
+        { url: HOST_A, name: 'Home', badge: null, taken: [] },
+        { url: HOST_B, name: 'Lab', badge: null, taken: ['raiden'] }
+      ]
+    })
+    try {
+      const sheet = await page.draw(HOST_A)
+      await typeInto(sheet.querySelector('input[aria-label="Name"]')!, 'scout')
+      await click(Array.from(sheet.querySelectorAll('button[role="radio"]')).find(b => b.textContent?.includes('Lab'))!)
+      expect(sheet.textContent).toContain('Create makes the bot on Lab')
+      await click(sheet.querySelector('button.primary')!)
+      // Nothing went to the dashboard on screen, and the shown dashboard never changed.
+      expect(calls.filter(c => c.label.startsWith('profiles.'))).toHaveLength(0)
+      expect(shown).toBe(HOST_A)
+      expect(kept.every(c => c.host === HOST_B)).toBe(true)
+      const create = kept.find(c => c.label === 'profiles.create')!.body as Record<string, unknown>
+      expect(create.name).toBe('scout')
+      expect(kept.some(c => c.label === 'POST /api/plugins/conduit_push/profiles/plugin')).toBe(true)
+      expect(made).toHaveLength(1)
+      expect((made[0]![0] as { name: string }).name).toBe('scout')
+      expect(made[0]![1]).toBe(true)
+      expect(made[0]![3]).toBe(HOST_B)
+    } finally {
+      await page.unmount()
+    }
+  })
+
   it('cancels BotHolds Remove confirmation on switch without touching the newly-shown dashboard', async () => {
     const dialogs = await mountDialogs()
     const page = await mountPage('../src/renderer/src/components/BotHolds.tsx', { bot: 'worker', botName: 'Worker' })

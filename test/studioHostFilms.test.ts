@@ -68,12 +68,16 @@ class FakeHost implements HermesLink {
   async rpc<T>(): Promise<T> {
     return {} as T
   }
-  async studioFile(path: string): Promise<Response> {
+  ranges: (string | undefined)[] = []
+  async studioFile(path: string, _signal?: AbortSignal, _timeoutMs?: number, range?: string): Promise<Response> {
     this.fileCalls++
+    this.ranges.push(range)
     const f = new URL(path, 'http://x').searchParams.get('f') ?? ''
     const body = this.files.get(f)
     if (body === undefined) throw Object.assign(new Error('No such Studio file'), { code: 404 })
     await new Promise(r => setTimeout(r, 20))
+    const m = range ? /^bytes=(\d+)-(\d+)$/.exec(range) : null
+    if (m) return new Response(body.slice(Number(m[1]), Number(m[2]) + 1), { status: 206, headers: { 'content-range': `bytes ${m[1]}-${m[2]}/${body.length}` } })
     return new Response(body)
   }
   async upload(path: string, bytes: Uint8Array): Promise<unknown> {
@@ -218,6 +222,35 @@ describe('a film whose home is the Hermes host', () => {
     link.films = []
     await films.refresh()
     expect(existsSync(a!)).toBe(false)
+  })
+
+  it('streams a video or a sound from the host as the player asks for it, never copying it down (Eric 2026-12-16)', async () => {
+    const { films, link, cache } = hostFilms()
+    link.files.set('shelf/take.mp4', '0123456789')
+    link.files.set('shelf/e1-v1.png', 'png!')
+    await films.refresh()
+    const stop = new AbortController()
+    const part = await films.stream(FILM, 'shelf/take.mp4', 'bytes=2-5', stop.signal)
+    expect(part && 'response' in part).toBe(true)
+    const response = (part as { response: Response }).response
+    expect(response.status).toBe(206)
+    expect(await response.text()).toBe('2345')
+    expect(link.ranges).toEqual(['bytes=2-5'])
+    // the whole of it when the player asks for no range; nothing kept here
+    const whole = (await films.stream(FILM, 'shelf/take.mp4', '', stop.signal)) as { response: Response }
+    expect(await whole.response.text()).toBe('0123456789')
+    expect(link.ranges).toEqual(['bytes=2-5', undefined])
+    // every sound the viewer streams streams here too
+    link.files.set('shelf/voice.opus', 'opus')
+    expect(await films.stream(FILM, 'shelf/voice.opus', 'bytes=0-1', stop.signal)).toHaveProperty('response')
+    // a picture still comes down once and is kept; a film or a path the engine doesn't serve has no stream
+    expect(await films.stream(FILM, 'shelf/e1-v1.png', '', stop.signal)).toBeNull()
+    expect(await films.stream(FILM, 'state.json', '', stop.signal)).toBeNull()
+    expect(await films.stream('f6e5d4c3b2', 'shelf/take.mp4', '', stop.signal)).toBeNull()
+    // a copy already kept here plays from here
+    const kept = await films.file(FILM, 'shelf/take.mp4')
+    expect(kept!.startsWith(cache)).toBe(true)
+    expect(await films.stream(FILM, 'shelf/take.mp4', 'bytes=0-1', stop.signal)).toEqual({ file: kept })
   })
 
   it('reaches only Studio’s own film files on a dashboard', () => {

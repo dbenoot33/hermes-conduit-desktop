@@ -15,7 +15,7 @@
  * asked to use it with nothing open said it had no browser tools until a
  * page went with a message (Hermes defers them, so they aren't in its list).
  */
-import { marksNamed, type BrowserClosed, type BrowserViewing } from '../../../shared/sharedBrowser'
+import { BROWSER_CLOSED_PATH, closedBody, marksNamed, type BrowserClosed, type BrowserViewing } from '../../../shared/sharedBrowser'
 import { gateway, GatewayError, shownHostHttp } from '../gateway'
 import { STATUS_PATH, askAgainMs, onPluginStatusRead, pluginStatus } from './plugin'
 
@@ -326,8 +326,43 @@ export function setTurnSurfaceHost(next: string): void {
  * than filed on the Hermes shown now (desktop issue 1589).
  */
 export async function reportTurnSurface(sessionId: string, text: string, input: Input, heard: boolean, madeOn?: string): Promise<TurnSend | null> {
-  if (madeOn && host && madeOn !== host) return null
   const post = madeOn ? shownHostHttp(madeOn) : gateway.http
+  return withTurnSurface(sessionId, text, input, heard, madeOn, async body => {
+    await post('POST', TURN_SURFACE_PATH, body, 5_000)
+  })
+}
+
+/**
+ * The same for a message Hermes sends itself, whose words aren't there yet (voiceArrival.ts): what the report says,
+ * without the words' hash, to hand over with it. `key` names the send in the words' place.
+ */
+export async function turnSurfaceToHandOver(sessionId: string, key: string, input: Input, heard: boolean, madeOn?: string): Promise<{ surface: Record<string, unknown> | null; send: TurnSend | null }> {
+  let surface: Record<string, unknown> | null = null
+  const send = await withTurnSurface(sessionId, key, input, heard, madeOn, async body => {
+    const { session_id: _chat, text_sha256: _words, ...said } = body
+    surface = said
+  })
+  return { surface, send }
+}
+
+/** Whether the dashboard a send was made on has this, by its plugin's own list. */
+export async function pluginServes(capability: string, madeOn?: string): Promise<boolean> {
+  if (!stillShown(madeOn)) return false
+  return (await pluginCapabilities(madeOn || host)).includes(capability) && stillShown(madeOn)
+}
+
+/** Whether the dashboard a send was made on is still the one shown. */
+export const stillShown = (madeOn?: string): boolean => !madeOn || !host || madeOn === host
+
+async function withTurnSurface(
+  sessionId: string,
+  text: string,
+  input: Input,
+  heard: boolean,
+  madeOn: string | undefined,
+  take: (body: Record<string, unknown>) => Promise<void>
+): Promise<TurnSend | null> {
+  if (!stillShown(madeOn)) return null
   // Read now, as the send starts: the chat may show another by the time the plugin's capabilities are in.
   const browser = turnBrowserOf(sessionId)
   const send = browser ? sends.start(sessionId, text) : null
@@ -338,8 +373,7 @@ export async function reportTurnSurface(sessionId: string, text: string, input: 
     const surface = surfaceFor(window.conduit.platform, capabilities)
     if (!surface) return
     const viewing = await viewingFor(browser, capabilities)
-    const body = reportBody(sessionId, await sha256Hex(text), surface, input, heard, viewing, !!browser)
-    await post('POST', TURN_SURFACE_PATH, body, 5_000)
+    await take(reportBody(sessionId, await sha256Hex(text), surface, input, heard, viewing, !!browser))
     // The user's marks went with this message: once Hermes has it they come down and Mark ends, so the page
     // is the bot's to act on. A report that went without them keeps them for the next message.
     if (browser && send) sends.reported(send, marksReported(browser.key, viewing, capabilities))
@@ -348,13 +382,7 @@ export async function reportTurnSurface(sessionId: string, text: string, input: 
   return send
 }
 
-export const BROWSER_CLOSED_PATH = '/api/plugins/conduit_push/browser/closed'
 export const BROWSER_CLOSED_CAPABILITY = 'browser-closed'
-
-/** The plugin's body for what a bot's close did (`BrowserClosed`). */
-export function closedBody(closed: BrowserClosed): Record<string, unknown> {
-  return { session_id: closed.sessionId, url: closed.asked, closed: closed.closed, open: closed.open, open_total: closed.openTotal, matched: closed.matched }
-}
 
 /**
  * Tells the plugin what a bot's close of a tab did. Hermes sends the close as an event and answers the bot

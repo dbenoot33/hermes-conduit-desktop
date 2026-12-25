@@ -12,7 +12,7 @@ export function FacePet({ profile, host, height, activity }: { profile: string; 
   const shown = useStore($petsShown)
   const info = usePet(profile, host, shown)
   // The face itself is the pet (pets as pictures): no second one in its corner.
-  const inFace = usePetPicture(host)
+  const inFace = usePetPicture()
   if (!info || inFace) return null
   const state = petStateFor(activity)
   return <PetSprite className="face-pet" info={info} state={state} height={height} still={state === 'idle'} />

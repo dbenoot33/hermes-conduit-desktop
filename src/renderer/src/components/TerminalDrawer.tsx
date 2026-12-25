@@ -1,12 +1,14 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { t } from '@shared/i18n'
-import { gateway } from '../gateway'
+import type { LiveSocketEvent } from '@shared/ipc'
+import { gateway, shownHostHttp } from '../gateway'
 import {
   CLOSE_GONE,
   Drawn,
+  TERMINALS_RETRY_MS,
   TERMINALS_SOCKET,
   closePath,
   createPath,
@@ -15,6 +17,7 @@ import {
   parseFrame,
   parseList,
   parseRow,
+  renamePath,
   reconnectDelayMs,
   reconnects,
   resizeFrame,
@@ -24,6 +27,10 @@ import {
 import type { TimelineStep } from '../state/benchTimeline'
 import { BotCommands } from './BenchTimeline'
 import { PaneAway } from './KeptPane'
+import { joined, layout, leaves, prunePane, readOrder, replacePane, saveOrder, terminalScope, type Pane, type Axis, type Box } from '../state/terminalPanes'
+import { endTerminal, isTerminalEnding, subscribeTerminalEnds, takeTerminalEndRefusal, terminalEndKey } from '../state/terminalEnds'
+import { TerminalTabs } from './TerminalTabs'
+import { TerminalDivider } from './TerminalDivider'
 import { TabStrip } from './TabStrip'
 import { Icon } from './icons'
 
@@ -34,9 +41,6 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 type Listed = { available: boolean; reason: string | null; terminals: TerminalRow[] } | { error: string; retry: boolean } | 'loading'
 
-/** How soon a failed list read is tried again while the drawer is up (issue 681). */
-export const TERMINALS_RETRY_MS = 10_000
-
 /**
  * The workbench's terminals (issue 450), in a drawer under its views: shells
  * on the Hermes host in the chat's folder, a tab each. They keep running when
@@ -46,6 +50,7 @@ export const TERMINALS_RETRY_MS = 10_000
  */
 export function TerminalDrawer({
   root,
+  hostKey,
   profile,
   onFold,
   folded,
@@ -56,6 +61,7 @@ export function TerminalDrawer({
   botTurn
 }: {
   root: string
+  hostKey?: string | null
   profile?: string
   /** Folds the drawer to its tab row (its terminals keep running). */
   onFold: () => void
@@ -71,23 +77,52 @@ export function TerminalDrawer({
   botTurn: number
 }) {
   const [listed, setListed] = useState<Listed>(shells ? 'loading' : { available: false, reason: null, terminals: [] })
+  // The Workbench transcript can cover the selected shell without replacing it in Code.
+  const [botSelected, setBotSelected] = useState(false)
   const [active, setActive] = useState<string | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
   // A list read that failed while the drawer had a list: the list stays, with this note and Try Again.
   const [readFailed, setReadFailed] = useState<string | null>(null)
 
+  const drawer = useRef<HTMLElement>(null)
+  const [clients] = useState(() => new Map<string, Terminal>())
+  // Rows whose socket is open now; paging a fullscreen program needs one.
+  const liveSockets = useRef(new Set<string>())
+  const scope = terminalScope(hostKey, profile, root)
+  const [order, setOrder] = useState(() => readOrder(scope))
+  const [splits, setGroups] = useState<Pane[]>([])
+  const [zoomed, setZoomed] = useState(false)
+  const [font, setFont] = useState(12.5)
+  const [changing, setChanging] = useState(false)
+  const writing = useRef(false)
+  const revision = useRef(0)
+  // The row this drawer is ending now: it stays on screen until the host answers.
+  const closing = useRef<string | null>(null)
+  // Keys whose End just succeeded, kept out until a list read started after the
+  // settle lands (value: the read sequence in flight when the End settled).
+  const endedKeys = useRef(new Map<string, number>())
+  const rowsRef = useRef<TerminalRow[]>([])
+  const [, gateChanged] = useReducer((n: number) => n + 1, 0)
+  const http = useMemo(() => hostKey ? shownHostHttp(hostKey) : gateway.http, [hostKey])
+  const endKey = useCallback((id: string) => terminalEndKey(hostKey, profile, id), [hostKey, profile])
+
   const read = useCallback(async () => {
+    if (writing.current) return
+    const request = ++revision.current
     try {
-      const list = parseList(await gateway.http('GET', listPath(root, profile)))
+      const list = parseList(await http('GET', listPath(root, profile)))
+      if (request !== revision.current) return
+      for (const [key, at] of endedKeys.current) if (at < request) endedKeys.current.delete(key)
       setListed(list)
       setReadFailed(null)
-      setActive(current => (current === BOT_TAB || (current && list.terminals.some(row => row.id === current)) ? current : (list.terminals.at(-1)?.id ?? null)))
+      setActive(current => current ?? list.terminals.at(-1)?.id ?? null)
     } catch (e) {
+      if (request !== revision.current) return
       // An older plugin has no terminals route: that stays until the plugin is updated.
       if ((e as { code?: unknown }).code === 404) {
         setReadFailed(null)
-        setListed({ error: t('Update the Conduit plugin on this host to open terminals here.'), retry: false })
+        setListed({ error: t('Update the CollaborativeIA plugin on this host to open terminals here.'), retry: false })
         return
       }
       // Anything else may pass (a dashboard restart, a dropped connection). The terminals the
@@ -96,14 +131,18 @@ export function TerminalDrawer({
       setListed(current => (current !== 'loading' && !('error' in current) ? current : { error: why, retry: true }))
       setReadFailed(why)
     }
-  }, [root, profile])
+  }, [root, profile, http])
   useEffect(() => {
     if (!shells) return
     setListed('loading')
     void read()
   }, [read, shells])
+  // A drawer mounted for another chat's folder starts on its shell, whatever the chat before it was showing.
+  const seenBotTurn = useRef(botTurn)
   useEffect(() => {
-    if (botTurn) setActive(BOT_TAB)
+    const changed = botTurn !== seenBotTurn.current
+    seenBotTurn.current = botTurn
+    if (changed && botTurn) setBotSelected(true)
   }, [botTurn])
   // A failed read is tried again while the drawer is up, so it comes back by itself.
   const retrying = readFailed !== null || (listed !== 'loading' && 'error' in listed && listed.retry)
@@ -112,31 +151,107 @@ export function TerminalDrawer({
     const timer = window.setInterval(() => void read(), TERMINALS_RETRY_MS)
     return () => window.clearInterval(timer)
   }, [retrying, folded, read])
+  // A confirmed End outlives this drawer: a shell the host is ending stays out
+  // of the list (no live reattach), a settled End is kept out until a fresh
+  // read lands and reads the list again, and a refusal is shown once here or on
+  // the next drawer that shows the shell.
+  useEffect(() => subscribeTerminalEnds(change => {
+    gateChanged()
+    if (!change) return
+    if (change.state === 'ended') {
+      endedKeys.current.set(change.key, revision.current)
+      void read()
+      return
+    }
+    if (change.state !== 'refused') return
+    for (const row of rowsRef.current) {
+      if (endKey(row.id) !== change.key) continue
+      const refusal = takeTerminalEndRefusal(change.key)
+      if (refusal) {
+        endedKeys.current.delete(change.key)
+        setFailed(refusal)
+      }
+    }
+  }), [endKey, read])
+  useEffect(() => {
+    for (const row of rowsRef.current) {
+      const key = endKey(row.id)
+      if (isTerminalEnding(key)) continue
+      const refusal = takeTerminalEndRefusal(key)
+      if (refusal) {
+        endedKeys.current.delete(key)
+        setFailed(refusal)
+      }
+    }
+  }, [listed, endKey])
 
-  const start = async () => {
+  const start = async (axis?: Axis) => {
+    if (writing.current || !available) return
+    writing.current = true
+    revision.current++
     setStarting(true)
     setFailed(null)
     try {
-      const answer = (await gateway.http('POST', createPath(profile), { root, cols: 100, rows: 24 })) as { terminal?: unknown }
+      const answer = (await http('POST', createPath(profile), { root, cols: 100, rows: 24 })) as { terminal?: unknown }
       const row = parseRow(answer?.terminal)
       if (!row) throw new Error(t("The terminal didn't start."))
       setListed(current => (current !== 'loading' && !('error' in current) ? { ...current, terminals: [...current.terminals, row] } : current))
+      // Beside the pane shown when the shell came back, not the one shown at the click.
+      const beside = shownRef.current
+      if (axis && beside) setGroups(groups => joined(groups, beside, axis, row.id))
+      setZoomed(false)
       setActive(row.id)
+      setBotSelected(false)
       if (folded) onFold()
     } catch (e) {
       setFailed(message(e))
     } finally {
+      writing.current = false
       setStarting(false)
     }
   }
-  const close = async (row: TerminalRow) => {
-    setListed(current => (current !== 'loading' && !('error' in current) ? { ...current, terminals: current.terminals.filter(r => r.id !== row.id) } : current))
-    setActive(current => (current === row.id ? null : current))
+  async function rename(row: TerminalRow, title: string) {
+    if (writing.current) return false
+    writing.current = true
+    revision.current++
+    setChanging(true)
+    setFailed(null)
     try {
-      await gateway.http('DELETE', closePath(row.id, profile))
-    } catch {
-      // Already gone (its shell ended, or the dashboard restarted).
+      const result = await http<{ terminal?: unknown }>('POST', renamePath(profile), { id: row.id, title })
+      const updated = parseRow(result.terminal)
+      if (!updated || updated.id !== row.id) throw new Error(t('Hermes didn’t rename it.'))
+      setListed(list => list !== 'loading' && !('error' in list) ? {
+        ...list, terminals: list.terminals.map(item => item.id === row.id ? { ...item, title: updated.title } : item)
+      } : list)
+      return true
+    } catch (error) {
+      setFailed(message(error))
+      return false
+    } finally {
+      writing.current = false
+      setChanging(false)
     }
+  }
+  const close = async (row: TerminalRow) => {
+    const key = endKey(row.id)
+    if (writing.current || isTerminalEnding(key)) return
+    writing.current = true
+    revision.current++
+    closing.current = row.id
+    setChanging(true)
+    setFailed(null)
+    let result: { ok: true } | { ok: false; error: string } = { ok: false, error: 'That terminal did not end.' }
+    try {
+      // The DELETE lives in the shared gate so its outcome outlives this drawer.
+      result = await endTerminal(key, () => http('DELETE', closePath(row.id, profile)))
+    } finally {
+      writing.current = false
+      closing.current = null
+      setChanging(false)
+    }
+    if (!result.ok) return
+    endedKeys.current.set(key, revision.current)
+    gone(row.id)
     void read()
   }
   const ended = (id: string, code: number | null) =>
@@ -146,15 +261,61 @@ export function TerminalDrawer({
   const gone = (id: string) =>
     setListed(current => (current !== 'loading' && !('error' in current) ? { ...current, terminals: current.terminals.filter(r => r.id !== id) } : current))
 
-  const terminals = listed !== 'loading' && !('error' in listed) ? listed.terminals : []
-  const shownId = (!code && active === BOT_TAB) || terminals.some(r => r.id === active) ? active : (terminals.at(-1)?.id ?? (code ? null : BOT_TAB))
+  const listedRows = listed !== 'loading' && !('error' in listed) ? listed.terminals : []
+  rowsRef.current = listedRows
+  const all = listedRows.filter(row => closing.current === row.id ||
+    (!isTerminalEnding(endKey(row.id)) && !endedKeys.current.has(endKey(row.id))))
+  // Collapse orphaned branches when a shell exits the list. Always resize
+  // against this same normalized tree so divider identities remain valid.
+  const groups = useMemo(() => {
+    if (listed === 'loading' || 'error' in listed) return splits
+    const ids = listed.terminals.map(row => row.id)
+    const live = splits.map(group => prunePane(group, ids)).filter((item): item is Pane => !!item && typeof item !== 'string')
+    return live.length === splits.length && live.every((item, i) => item === splits[i]) ? splits : live
+  }, [splits, listed])
+  useEffect(() => {
+    if (groups !== splits) setGroups(groups)
+  }, [groups, splits])
+  const terminals = code ? [...all].sort((a, b) =>
+    (order.includes(a.id) ? order.indexOf(a.id) : Infinity) - (order.includes(b.id) ? order.indexOf(b.id) : Infinity)) : all
+  const previous = active && splits.find(group => leaves(group).includes(active))
+  const sibling = previous && leaves(previous).find(id => all.some(row => row.id === id))
+  const shellId = terminals.some(r => r.id === active) ? active : (sibling || terminals.at(-1)?.id || null)
+  const shownId = !code && (botSelected || !shellId) ? BOT_TAB : shellId
+  useEffect(() => {
+    if (active && shellId !== active && listed !== 'loading' && !('error' in listed)) {
+      setActive(shellId)
+      setZoomed(false)
+    }
+  }, [active, shellId, listed])
   const available = listed !== 'loading' && !('error' in listed) && listed.available
   const onBot = shownId === BOT_TAB
+  const shownRef = useRef(shownId)
+  shownRef.current = shownId
+  const group = code && shownId ? groups.find(item => leaves(item).includes(shownId)) : undefined
+  const panes = group ? leaves(group) : shownId ? [shownId] : []
+  const geometry = layout((!zoomed && group) || shownId || '')
+  const pick = (id: string) => {
+    if (!panes.includes(id)) setZoomed(false)
+    setActive(id)
+    if (id !== shownId) setBotSelected(false)
+  }
+  const detach = (id: string) => {
+    setGroups(existing => existing.map(item => prunePane(item, leaves(item).filter(leaf => leaf !== id)))
+      .filter((item): item is Pane => !!item && typeof item !== 'string'))
+    setZoomed(false)
+  }
 
   return (
-    <section className={`bench-drawer${folded ? ' folded' : ''}`} aria-label={t('Terminals')}>
-      {code && !terminals.length ? null : <TabStrip<typeof BOT_TAB | TerminalRow>
-        tabs={code ? terminals : [BOT_TAB, ...terminals]}
+    <section ref={drawer} className={`bench-drawer${folded ? ' folded' : ''}`} aria-label={t('Terminals')}>
+      {code ? shownId && <TerminalTabs rows={terminals} active={shownId} panes={panes} zoomed={zoomed}
+        font={font} busy={changing || starting} available={available} drawer={drawer} clients={clients}
+        connected={id => liveSockets.current.has(id)}
+        pick={pick} order={next => { setOrder(next); saveOrder(scope, next) }}
+        rename={rename} close={row => void close(row)} start={axis => void start(axis)}
+        detach={() => detach(shownId)} zoom={() => setZoomed(value => !value)}
+        resize={value => setFont(Math.max(9, Math.min(32, value)))} /> : <TabStrip<typeof BOT_TAB | TerminalRow>
+        tabs={[BOT_TAB, ...terminals]}
         keyOf={row => (row === BOT_TAB ? BOT_TAB : row.id)}
         active={shownId}
         label={row =>
@@ -163,22 +324,33 @@ export function TerminalDrawer({
             : { title: row.title, icon: <Icon name="terminal" />, ended: row.exited, hint: row.exited ? t('Ended') : undefined }
         }
         onPick={row => {
-          setActive(row === BOT_TAB ? BOT_TAB : row.id)
+          setBotSelected(row === BOT_TAB)
+          if (row !== BOT_TAB) setActive(row.id)
           if (folded) onFold()
         }}
         onClose={row => {
           if (row !== BOT_TAB) void close(row)
         }}
-        onNewTab={available && (!code || !starting) ? () => void start() : undefined}
+        onNewTab={available && !starting ? () => void start() : undefined}
         newTabLabel={t('New Terminal')}
         ariaLabel={t('Terminals')}
         className="bench-drawer-tabs"
-        trailing={code ? null : (
+        trailing={
           <button className="git-icon" title={folded ? t('Show Terminals') : t('Hide Terminals')} aria-label={folded ? t('Show Terminals') : t('Hide Terminals')} onClick={onFold}>
             <Icon name={folded ? 'chevronUp' : 'chevronDown'} />
           </button>
-        )}
+        }
       />}
+      {failed && !onBot ? <div className="bench-note error-text" role="alert">{failed}</div> : null}
+      {/* Outside the body, so split panes (absolutely placed there) never cover it. */}
+      {!folded && readFailed && (!onBot || !terminals.length) && listed !== 'loading' && !('error' in listed) ? (
+        <div className="bench-note error-text">
+          {t('Couldn’t read the terminals: {reason}', { reason: readFailed })}
+          <button className="secondary small" onClick={() => void read()}>
+            {t('Try Again')}
+          </button>
+        </div>
+      ) : null}
       {/* Folded, the views stay mounted, so their shells keep their sockets and screens. */}
       <div className="bench-drawer-body" hidden={folded}>
         {code ? null : <BotCommands steps={steps} at={at} shown={onBot && !folded} />}
@@ -198,23 +370,24 @@ export function TerminalDrawer({
           <div className="bench-note">{listed.reason ?? t('Terminals aren’t available on this Hermes.')}</div>
         ) : !terminals.length ? (
           <div className="bench-empty small">
-            <p className="meta">{t('A terminal here is a shell on the Hermes host, in this chat’s folder. It keeps running while Conduit is closed.')}</p>
+            <p className="meta">{t('A terminal here is a shell on the Hermes host, in this chat’s folder. It keeps running while CollaborativeIA is closed.')}</p>
             <button className="primary" disabled={starting} onClick={() => void start()}>
               {t('New Terminal')}
             </button>
           </div>
         ) : null}
-        {failed && !onBot ? <div className="bench-note error-text">{failed}</div> : null}
-        {readFailed && (!onBot || !terminals.length) && listed !== 'loading' && !('error' in listed) ? (
-          <div className="bench-note error-text">
-            {t('Couldn’t read the terminals: {reason}', { reason: readFailed })}
-            <button className="secondary small" onClick={() => void read()}>
-              {t('Try Again')}
-            </button>
-          </div>
-        ) : null}
-        {terminals.map(row => (
-          <TerminalView code={code} key={row.id} row={row} profile={profile} shown={row.id === shownId && !folded} onEnded={exitCode => ended(row.id, exitCode)} onGone={() => gone(row.id)} />
+
+        {all.map(row => (
+          <TerminalView code={code} key={row.id} row={row} profile={profile} dashboard={hostKey ?? undefined} clients={clients}
+            shown={geometry.boxes.has(row.id) && !folded} focused={row.id === shownId}
+            box={code && geometry.boxes.size > 1 ? geometry.boxes.get(row.id) : undefined}
+            font={code ? font : 12.5} onFocus={() => pick(row.id)}
+            onEnded={exitCode => ended(row.id, exitCode)} onGone={() => gone(row.id)}
+            onLive={value => { if (value) liveSockets.current.add(row.id); else liveSockets.current.delete(row.id) }} />
+        ))}
+        {group && geometry.dividers.map((divider, index) => (
+          <TerminalDivider key={index} divider={divider} change={ratio =>
+            setGroups(groups.map(item => item === group ? replacePane(item, divider.node, { ...divider.node, ratio }) : item))} />
         ))}
       </div>
     </section>
@@ -234,33 +407,87 @@ function theme(): Record<string, string> {
   }
 }
 
-function TerminalView({
+/** Keep the line being read when xterm changes the viewport's size. Never pin live output or a fullscreen program. */
+function fitTerminal(term: Terminal, fit: FitAddon) {
+  const b = term.buffer.active
+  if (!(b.type === 'normal' && b.viewportY < b.baseY)) {
+    fit.fit()
+    return
+  }
+  const cursor = b.baseY + b.cursorY
+  const mark = term.registerMarker(b.viewportY - cursor)
+  // Widening can merge away the physical row. Remember the start of its logical line as a fallback.
+  let start = b.viewportY
+  while (start > 0 && b.getLine(start)?.isWrapped) start--
+  const logical = start < b.viewportY ? term.registerMarker(start - cursor) : undefined
+  try {
+    fit.fit()
+    const anchor = mark && !mark.isDisposed ? mark : logical
+    if (anchor && !anchor.isDisposed && term.buffer.active.type === 'normal') term.scrollToLine(anchor.line)
+  } finally {
+    mark?.dispose()
+    logical?.dispose()
+  }
+}
+
+export function TerminalView({
   code,
   row,
   profile,
+  dashboard,
   shown,
+  focused,
+  clients,
+  box,
+  font,
+  onFocus,
   onEnded,
-  onGone
+  onGone,
+  onDisconnected,
+  reopenKey,
+  onLive
 }: {
   code: boolean
   row: TerminalRow
   profile?: string
+  dashboard?: string
   shown: boolean
+  focused: boolean
+  clients: Map<string, Terminal>
+  box?: Box
+  font: number
+  onFocus: () => void
   onEnded: (code: number | null) => void
   onGone: () => void
+  /** A resumed shell waits for the person to reconnect rather than retrying. */
+  onDisconnected?: () => void
+  /** Bumped to open a stopped view's socket again from the last drawn byte (the connection returned). */
+  reopenKey?: number
+  /** The row's socket is open now (or stopped): paging a fullscreen program needs one. */
+  onLive: (live: boolean) => void
 }) {
+  const [connection, setConnection] = useState<'connecting' | 'live' | 'disconnected' | 'ended'>('connecting')
   const paneAway = useContext(PaneAway)
-  const away = code && paneAway
+  // A background tab keeps reading, but must not resize the host to xterm's
+  // default grid or to the layout it had before another viewer took over.
+  const grid = useRef<{ size: string | null } | null>(null)
+  useLayoutEffect(() => {
+    if (shown && !paneAway) grid.current = { size: null }
+    return () => { grid.current = null }
+  }, [shown, paneAway, row.id, profile, dashboard, clients])
   const host = useRef<HTMLDivElement>(null)
-  const view = useRef<{ term: Terminal; fit: FitAddon } | null>(null)
-  const callbacks = useRef({ onEnded, onGone })
-  callbacks.current = { onEnded, onGone }
+  const view = useRef<{ term: Terminal; fitVisible: () => void } | null>(null)
+  const callbacks = useRef({ onEnded, onGone, onDisconnected, onLive })
+  callbacks.current = { onEnded, onGone, onDisconnected, onLive }
+  /** Opens the socket again in this same terminal, keeping what it drew. */
+  const reopen = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     if (!host.current) return
     const term = new Terminal({
       allowTransparency: true,
       cursorBlink: true,
+      disableStdin: true,
       fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--mono').trim() || 'Menlo, Consolas, monospace',
       fontSize: 12.5,
       scrollback: 5000,
@@ -268,35 +495,107 @@ function TerminalView({
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
-    term.open(host.current)
-    view.current = { term, fit }
+    // FitAddon measures the full parent box. Give it just the space inside the pane's padding.
+    const surface = document.createElement('div')
+    surface.style.height = '100%'
+    host.current.append(surface)
+    term.open(surface)
+    clients.set(row.id, term)
     const drawn = new Drawn()
     let socket: string | null = null
+    let resizeReady = false
+    // Main can deliver the initial replay before the Electron invoke resolves.
+    // Buffer only during that small interval and only within bounded memory.
+    // The host retains a 256 KiB replay, under 512 KiB encoded.
+    let early: Map<string, { events: LiveSocketEvent[]; size: number; lost: boolean }> | null = null
+    // Socket ids the per-window cap turned away: only this view's own id means
+    // its replay was dropped; other views' sockets never fail this connection.
+    let dropped: Set<string> | null = null
     let exited = false
     let attempt = 0
     let retry = 0
     let disposed = false
+    /** A liveOpen is awaited now: one open at a time. */
+    let opening = false
+    // liveOpen returns a socket ID before the WebSocket is writable. Main drops
+    // earlier frames, so keep xterm read-only and never queue input for a retry.
+    let writable = false
+    const status = (next: typeof connection) => {
+      writable = next === 'live'
+      if (term.options) term.options.disableStdin = !writable
+      if (term.textarea) term.textarea.readOnly = !writable
+      setConnection(next)
+    }
     const send = (data: string) => {
-      if (socket) window.conduit.liveSend(socket, data)
+      if (!disposed && writable && socket) window.conduit.liveSend(socket, data)
     }
     const open = async () => {
-      const opened = await window.conduit.liveOpen(TERMINALS_SOCKET, socketQuery(row.id, drawn.end, profile))
+      if (opening || disposed || socket || exited) return
+      status('connecting')
+      await attach()
+      if (!disposed && !socket && !exited) status('disconnected')
+    }
+    const attach = async () => {
+      opening = true
+      early = new Map()
+      dropped = new Set()
+      const opened = await window.conduit.liveOpen(TERMINALS_SOCKET, socketQuery(row.id, drawn.end, profile), dashboard)
+        .catch(() => ({ ok: false } as const))
+      opening = false
       if (disposed) {
         if (opened.ok) window.conduit.liveClose(opened.id)
         return
       }
+      const pending = opened.ok ? early?.get(opened.id) : undefined
+      const ownDropped = opened.ok && dropped?.has(opened.id) === true
+      early = null
+      dropped = null
       if (!opened.ok) return later()
+      if (pending?.lost || ownDropped) {
+        window.conduit.liveClose(opened.id)
+        return later()
+      }
       socket = opened.id
+      resizeReady = false
+      for (const event of pending?.events ?? []) handle(event)
     }
     const later = () => {
+      if (callbacks.current.onDisconnected) return callbacks.current.onDisconnected()
       window.clearTimeout(retry)
       retry = window.setTimeout(() => !disposed && void open(), reconnectDelayMs(attempt++))
     }
-    const off = window.conduit.onLive(event => {
-      if (event.id !== socket) return
+    reopen.current = () => {
+      if (disposed || opening || socket || exited) return
+      window.clearTimeout(retry)
+      attempt = 0
+      void open()
+    }
+    const measured = () => {
+      if (!grid.current || exited || disposed) return
+      const size = resizeFrame(term.cols, term.rows)
+      if (size === grid.current.size) return
+      grid.current.size = size
+      if (socket && resizeReady) send(size)
+    }
+    const fitVisible = () => {
+      if (!grid.current || disposed) return
+      fitTerminal(term, fit)
+      // An unchanged grid and an unmeasurable pane both skip onResize.
+      // Only the former can reassert its size on return to this tab.
+      if (!grid.current.size) {
+        const dims = fit.proposeDimensions?.()
+        if (dims?.cols === term.cols && dims.rows === term.rows) measured()
+      }
+    }
+    view.current = { term, fitVisible }
+    const handle = (event: LiveSocketEvent) => {
+      if (disposed || event.id !== socket || (exited && event.type === 'open')) return
       if (event.type === 'open') {
         attempt = 0
-        send(resizeFrame(term.cols, term.rows))
+        status('live')
+        callbacks.current.onLive(true)
+        resizeReady = true
+        if (grid.current?.size && !exited) send(grid.current.size)
       } else if (event.type === 'message') {
         const frame = parseFrame(event.data)
         if (!frame) return
@@ -305,21 +604,48 @@ function TerminalView({
           if (fresh) term.write(fresh)
         } else if (frame.type === 'exit') {
           exited = true
+          status('ended')
+          callbacks.current.onLive(false)
           term.write(`\r\n\x1b[2m${t('[The shell ended with code {code}]', { code: frame.code ?? 0 })}\x1b[0m\r\n`)
           callbacks.current.onEnded(frame.code)
         }
       } else if (event.type === 'close') {
         socket = null
+        if (!exited) status('disconnected')
+        callbacks.current.onLive(false)
         if (event.code === CLOSE_GONE && !exited) return callbacks.current.onGone()
+        if (!exited && callbacks.current.onDisconnected) return callbacks.current.onDisconnected()
         if (reconnects(event.code, exited)) later()
       }
+    }
+    const off = window.conduit.onLive(event => {
+      if (early !== null && (event.type === 'open' || event.type === 'message' || event.type === 'close')) {
+        // Every pending view receives every socket's IPC events. One reader's
+        // large replay must not make another reader discard its own frames.
+        let frames = early.get(event.id)
+        if (!frames) {
+          if (early.size >= 12) {
+            dropped?.add(event.id)
+            return
+          }
+          frames = { events: [], size: 0, lost: false }
+          early.set(event.id, frames)
+        }
+        if (!frames.lost) {
+          frames.size += event.type === 'message' ? event.data.length : 0
+          if (frames.events.length < 512 && frames.size <= 1024 * 1024) frames.events.push(event)
+          else frames.lost = true
+        }
+        return
+      }
+      handle(event)
     })
-    const typed = term.onData(data => send(inputFrame(data)))
-    const resized = term.onResize(({ cols, rows }) => send(resizeFrame(cols, rows)))
+    const typed = term.onData(data => { if (!exited) send(inputFrame(data)) })
+    const resized = term.onResize(measured)
     const observer = new ResizeObserver(() => {
       if (host.current?.offsetParent) {
         try {
-          fit.fit()
+          fitVisible()
         } catch {
           // Not laid out yet.
         }
@@ -329,30 +655,66 @@ function TerminalView({
     void open()
     return () => {
       disposed = true
+      reopen.current = null
       window.clearTimeout(retry)
       off()
       typed.dispose()
       resized.dispose()
       observer.disconnect()
       if (socket) window.conduit.liveClose(socket)
+      callbacks.current.onLive(false)
+      clients.delete(row.id)
       term.dispose()
+      surface.remove()
       view.current = null
     }
-  }, [row.id, profile])
+  }, [row.id, profile, dashboard, clients])
+
+  // Only a change of reopenKey reopens: a fresh view mounts with whatever
+  // value the screen last used and opens once from its own effect.
+  const seenReopen = useRef(reopenKey)
+  useEffect(() => {
+    const changed = reopenKey !== seenReopen.current
+    seenReopen.current = reopenKey
+    if (changed && reopenKey) reopen.current?.()
+  }, [reopenKey])
 
   useEffect(() => {
-    if (!shown || away || !view.current) return
-    const { term, fit } = view.current
+    const current = view.current
+    if (!current || !current.term.options || current.term.options.fontSize === font) return
+    current.term.options.fontSize = font
+    if (shown && !paneAway) current.fitVisible()
+  }, [font, shown, paneAway])
+
+  useEffect(() => {
+    if (!shown || paneAway || !view.current) return
+    const { term, fitVisible } = view.current
     const frame = requestAnimationFrame(() => {
+      if (!grid.current || view.current?.term !== term) return
       try {
-        fit.fit()
+        fitVisible()
       } catch {
         // Not laid out yet.
       }
-      term.focus()
+      const drawer = host.current?.closest('.bench-drawer')
+      if (focused && !drawer?.querySelector('.terminal-bar input:focus, .terminal-inline :focus, .terminal-menu :focus, [role=tab]:focus')) term.focus()
     })
     return () => cancelAnimationFrame(frame)
-  }, [shown, code, away])
+  }, [shown, focused, code, paneAway, row.id, profile, dashboard, clients])
 
-  return <div className="bench-terminal" ref={host} hidden={!shown} />
+  return <div className={`bench-terminal${box ? ' terminal-pane' : ''}${focused ? ' focused' : ''}`}
+    style={box && { left: box.x + '%', top: box.y + '%', width: box.width + '%', height: box.height + '%' }}
+    ref={host} hidden={!shown} onFocus={onFocus} onPointerDown={onFocus}>
+    {!row.exited && (connection === 'connecting' || (connection === 'disconnected' && !onDisconnected)) && (
+      <div className="terminal-connection">
+        <span role="status">{connection === 'connecting' ? t('Connecting…') : t('Terminal disconnected.')}</span>
+        {connection === 'disconnected' && (
+          <button className="secondary small" onClick={() => {
+            reopen.current?.()
+            view.current?.term.focus()
+          }}>{t('Reconnect')}</button>
+        )}
+      </div>
+    )}
+  </div>
 }

@@ -15,7 +15,7 @@ export default defineConfig({
       { find: './strings.json', replacement: resolve(__dirname, 'test/stringsCatalog.ts') }
     ]
   },
-  define: { __APP_VERSION__: JSON.stringify(version) },
+  define: { __APP_VERSION__: JSON.stringify(version), __PLUGIN_VERSION__: JSON.stringify('') },
   test: {
     include: ['test/**/*.test.ts'],
     environment: 'node',

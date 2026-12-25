@@ -224,4 +224,53 @@ describe('useListMotion', () => {
     act(() => vi.advanceTimersByTime(LIST_MOVE_MS + 200))
     expect(box.style.position).toBe('')
   })
+
+  it('leaves a list inside a row to itself, which moves its own rows and no others', () => {
+    function Kids({ keys }: { keys: string[] }) {
+      const box = useRef<HTMLDivElement>(null)
+      useListMotion(box, { enter: true })
+      return createElement('div', { ref: box }, keys.map(key => createElement('div', { key, 'data-motion-key': key }, key)))
+    }
+    function Outer({ kids }: { kids: string[] }) {
+      const box = useRef<HTMLDivElement>(null)
+      useListMotion(box, { enter: true })
+      return createElement('div', { ref: box }, createElement('div', { 'data-motion-key': 'bot' }, createElement(Kids, { keys: kids })))
+    }
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    mounted.push({ root, host })
+    act(() => root.render(createElement(Outer, { kids: ['a', 'b'] })))
+    act(() => root.render(createElement(Outer, { kids: ['b', 'a', 'c'] })))
+    // Once each: the outer list plays none of them again.
+    expect(started.map(s => (s.target as HTMLElement).dataset.motionKey).sort()).toEqual(['a', 'b', 'c'])
+  })
+
+  it('learns where rows are as one changes height by itself, so a later draw plays nothing back', () => {
+    let resized = () => {}
+    const real = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class { constructor(cb: () => void) { resized = cb } observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
+    try {
+      let below = 0
+      Element.prototype.getBoundingClientRect = function (this: Element) {
+        const at = rect.call(this)
+        const top = at.top + ((this as HTMLElement).dataset?.motionKey === 'b' ? below : 0)
+        return { ...at, y: top, top, bottom: top + 10 } as DOMRect
+      }
+      function Cards({ n }: { n: number }) {
+        const box = useRef<HTMLDivElement>(null)
+        useListMotion(box, { resizes: true })
+        return createElement('div', { ref: box, title: String(n) }, ['a', 'b'].map(key => createElement('div', { key, 'data-motion-key': key }, key)))
+      }
+      const host = document.body.appendChild(document.createElement('div'))
+      const root = createRoot(host)
+      mounted.push({ root, host })
+      act(() => root.render(createElement(Cards, { n: 1 })))
+      below = 150
+      resized()
+      act(() => root.render(createElement(Cards, { n: 2 })))
+      expect(started).toEqual([])
+    } finally {
+      globalThis.ResizeObserver = real
+    }
+  })
 })

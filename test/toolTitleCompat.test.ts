@@ -10,6 +10,14 @@ const start = (payload: unknown) => {
 }
 
 describe('live tool titles', () => {
+  it('names the task list tool the same under the name newer Hermes gives it', () => {
+    for (const name of ['todo', 'todo_list']) {
+      expect([toolTitle(name, false), toolTitle(name, true)]).toEqual(['Updating the plan', 'Updated the plan'])
+      expect(start({ tool_id: 'a', name }).title).toBe('Updating the plan')
+    }
+    expect(toolTitle('todo_lists', true)).toBe('Todo lists')
+  })
+
   it('uses the gateway’s legacy tool_name when the current name is missing', () => {
     expect(start({ tool_call_id: 'a', tool_name: 'terminal' }).title).toBe('Running a command')
   })

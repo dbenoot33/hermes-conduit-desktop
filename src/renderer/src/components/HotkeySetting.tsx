@@ -9,12 +9,12 @@ const ROWS: Record<HotkeyName, { label: () => string; caption: () => string; set
   liveCall: {
     setting: 'keys.liveCall',
     label: () => t('Live Call'),
-    caption: () => t('Starts a live call with the agent open in Conduit, in a small window over other apps. The tray menu has it too.')
+    caption: () => t('Starts a live call with the agent open in CollaborativeIA, in a small window over other apps. The tray menu has it too.')
   },
   liveCallHere: {
     setting: 'keys.liveCallHere',
     label: () => t('Call in This Chat'),
-    caption: () => t('Starts a live call in the chat open in Conduit, as its Call button does, or in a small window when no chat is open.')
+    caption: () => t('Starts a live call in the chat open in CollaborativeIA, as its Call button does, or in a small window when no chat is open.')
   }
 }
 

@@ -5,9 +5,9 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../src/renderer/src/state/rings', () => ({ useCallPresence: () => undefined }))
 // The live call's props as it was last drawn: the ring it saves with (notifier#1205).
-let drawn: { ringId?: string | null; chatId?: string | null } | null = null
+let drawn: { ringId?: string | null; chatId?: string | null; brief?: unknown } | null = null
 vi.mock('../src/renderer/src/components/GptLiveCall', () => ({
-  GptLiveCall: (props: { ringId?: string | null; chatId?: string | null }) => {
+  GptLiveCall: (props: { ringId?: string | null; chatId?: string | null; brief?: unknown }) => {
     drawn = props
     return null
   }
@@ -21,7 +21,7 @@ import { emptyTranscript } from '../src/renderer/src/state/transcript'
 
 interface ChatCallState {
   calling: boolean
-  start: (ringId?: string) => void
+  start: (ringId?: string, fromRun?: boolean, brief?: unknown) => void
   toggle: () => void
   end: () => void
   resume: (callId: string, call: { turns: never[]; count: number }) => void
@@ -70,6 +70,24 @@ describe("a call from Hermes answered here saves with its ring (notifier#1205)",
     act(() => view.call().end())
     act(() => view.call().resume('desktop-1', { turns: [], count: 2 }))
     expect(drawn?.ringId ?? null).toBeNull()
+    view.unmount()
+  })
+})
+
+describe('a call from Hermes answered here says why it called (desktop issue 2040)', () => {
+  it('gives the ring’s brief to its call only', () => {
+    localStorage.setItem('conduit.voiceMode', 'gpt')
+    localStorage.setItem(consentKey('gpt'), 'true')
+    const brief = { kind: 'done', title: 'Nightly backup', reason: 'It finished', name: 'Furina' }
+    const view = mount()
+    act(() => view.call().start('ring-1', false, brief))
+    expect(drawn?.brief).toEqual(brief)
+    act(() => view.call().end())
+    act(() => view.call().start())
+    expect(drawn?.brief ?? null).toBeNull()
+    act(() => view.call().end())
+    act(() => view.call().toggle())
+    expect(drawn?.brief ?? null).toBeNull()
     view.unmount()
   })
 })

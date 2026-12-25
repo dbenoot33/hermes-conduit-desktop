@@ -2,11 +2,12 @@
  * The Studio window: the productions the person opened, and one production
  * with its Stage, its Cut and the person's changes beside them.
  */
-import { useEffect, useRef, useState } from 'react'
-import { STUDIO_FPS, onWork, shownState, type AgentView, type Anchor, type CutState, type StudioView } from '@shared/studio'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { STUDIO_FPS, isTechnicalRole, onWork, shownState, type AgentView, type Anchor, type CutState, type StudioView } from '@shared/studio'
 import { t } from '@shared/i18n'
 import { useOwnFiles } from './own'
 import { host } from './api'
+import { ApprovalNote, ApproveButton, cutApproval, useApproval } from './approvals'
 import { Plan } from './Plan'
 import { Cut, type CutFocus } from './Cut'
 import { Home } from './Home'
@@ -18,6 +19,7 @@ import { AgentFace, LooksContext, useLooks } from './looks'
 import { Stage, type StageFocus } from './Stage'
 import { Shelf, shelfJump, type ShelfDraft, type ShelfFocus } from './Shelf'
 import type { Here } from './Film'
+import { reviewCut, type ReviewJump } from './reviewCut'
 
 const LAST = 'conduit.studio.last'
 const DETAIL = 'conduit.studio.detail'
@@ -139,7 +141,7 @@ function AgentsSheet({ id, onClose }: { id?: string; onClose: () => void }) {
             ×
           </button>
         </header>
-        <p>{t('Add Conduit Studio to an agent once and it’s there for every production. Then ask the agent to join Conduit Studio: it joins the production you name, the one its folder belongs to, or the one open here.')}</p>
+        <p>{t('Add CollaborativeIA Studio to an agent once and it’s there for every production. Then ask the agent to join CollaborativeIA Studio: it joins the production you name, the one its folder belongs to, or the one open here.')}</p>
         <section className="way">
           <h4>Claude Code · Claude desktop · {t('other MCP apps')}</h4>
           <p className="dim">{t('Paste into the app’s MCP settings. Claude Code gets your changes the moment you send them.')}</p>
@@ -154,7 +156,7 @@ function AgentsSheet({ id, onClose }: { id?: string; onClose: () => void }) {
         </section>
         <section className="way">
           <h4>{t('Hermes agents')}</h4>
-          <p className="dim">{t('Agents on your dashboards already have Studio through the Conduit plugin. Ask one in its chat to join.')}</p>
+          <p className="dim">{t('Agents on your dashboards already have Studio through the CollaborativeIA plugin. Ask one in its chat to join.')}</p>
         </section>
       </div>
     </div>
@@ -249,6 +251,9 @@ function Production({ id, onHome }: { id: string; onHome: () => void }) {
   const [more, setMore] = useState(false)
   // the side panel folds away so the footage gets the width; the choice stays
   const [sideOpen, setSideOpen] = useState(() => localStorage.getItem(SIDE) !== '0')
+  // once shown, the panel stays mounted while folded, so the Room's chat is there, not loaded again, when it opens
+  const [sideSeen, setSideSeen] = useState(sideOpen)
+  if (sideOpen && !sideSeen) setSideSeen(true)
   // the width the person dragged the side panel to (a full chat needs room); none: the usual width
   const [sideW, setSideW] = useState<number | null>(() => Number(localStorage.getItem(SIDE_W)) || null)
   const widen = (w: number | null) => {
@@ -337,6 +342,26 @@ function Production({ id, onHome }: { id: string; onHome: () => void }) {
     // a note made on the shelf goes back to its version there, at its moment, its marks drawn
     const shelf = shelfJump(ch)
     if (shelf) return openShelf(shelf.id, shelf.t, shelf.note)
+    if (ch.cutKey && ch.cutFrames) {
+      const exact = reviewCut(v, ch, shownCut, shown)
+      if (!exact) return
+      const review: ReviewJump = {
+        key: ch.cutKey, frames: ch.cutFrames, track: ch.track ?? 'picture',
+        complete: () => {
+          if (exact.place === 'stage') setStageFocus(f => f?.review === review ? null : f)
+          else setCutFocus(f => f?.review === review ? null : f)
+        }
+      }
+      setTab(exact.place)
+      if (exact.place === 'stage') {
+        setCutFocus(null)
+        setStageFocus({ seq: Date.now(), review })
+      } else {
+        setStageFocus(null)
+        setCutFocus({ seq: Date.now(), cut: exact.cut, frames: review.frames, track: review.track, review })
+      }
+      return
+    }
     // the Working Cut's changes open on the Stage's film; a pass or the Approved Cut needs the Cut
     if (ch.cutFrames && ch.cut === 'working' && v.cuts.working?.file) {
       setTab('stage')
@@ -357,7 +382,8 @@ function Production({ id, onHome }: { id: string; onHome: () => void }) {
   }
   const empty = !v.plan.scenes.length && !v.stageScene
   // shelf versions nobody has decided on yet, the newest of each slot
-  const waiting = new Set(v.shelf.filter(e => !e.approved && !e.declined && !v.shelf.some(x => x.slot === e.slot && (x.approved || x.version > e.version))).map(e => e.slot)).size
+  // review requests waiting on the person; technical inputs (sources, overlays, sounds) aren't requests to review
+  const waiting = new Set(v.shelf.filter(e => !isTechnicalRole(e.role) && !e.approved && !e.declined && !v.shelf.some(x => x.slot === e.slot && (x.approved || x.version > e.version))).map(e => e.slot)).size
 
   const lookOf = (id: string) => looks[id]
   return (
@@ -369,11 +395,14 @@ function Production({ id, onHome }: { id: string; onHome: () => void }) {
         </button>
         <div className="title">
           <b title={v.title}>{v.title}</b>
-          <span className="sub">{summary(v)}</span>
+          <span className="sub">
+            {summary(v)}
+            {v.encoding ? ` · ${t('Video: {encoder}', { encoder: v.encoding.encoder })}` : ''}
+          </span>
         </div>
         <nav className="places" role="tablist" aria-label={t('Places in the production')}>
           {(['plan', 'shelf', 'stage', 'cut'] as const).map(k => (
-            <button key={k} role="tab" aria-selected={shown === k} className={shown === k ? 'on' : ''} onClick={() => setTab(k)}>
+            <button key={k} role="tab" aria-selected={shown === k} className={shown === k ? 'on' : ''} onClick={() => { setStageFocus(f => f?.review ? null : f); setCutFocus(f => f?.review ? null : f); setTab(k) }}>
               {k === 'plan' ? t('Plan@@studio') : k === 'stage' ? t('Stage@@studio') : k === 'cut' ? t('Cut@@studio') : t('Shelf@@studio')}
               {k === 'shelf' && waiting ? <span className="n" title={t('{n} waiting for you', { n: waiting })}>{waiting}</span> : null}
             </button>
@@ -425,6 +454,7 @@ function Production({ id, onHome }: { id: string; onHome: () => void }) {
           <Ic n="panel" s={16} />
         </button>
       </header>
+      <CutApprovalNote v={v} shown={shownCut} />
       {moving ? (
         <div className={moving.error ? 'problem' : 'film-home'} role="status">
           {moving.error ?? (moving.to === 'host' ? t('Moving the film to your Hermes host…') : t('Moving the film to this computer…'))}
@@ -437,6 +467,7 @@ function Production({ id, onHome }: { id: string; onHome: () => void }) {
       ) : null}
       {v.home ? <div className="film-home">{t('This film lives on your Hermes host, where its cuts are made. You direct it here as you do on your phone; to save passes, approve versions, or use exports, Sources, Codex and Claude Code, move it to this computer.')}</div> : null}
       {v.problem ? <div className="problem">{v.problem}</div> : null}
+      {v.encoding?.reason ? <div className="film-home">{t('Falling back to CPU encoding: {reason}', { reason: v.encoding.reason })}</div> : null}
       {askFailed ? <div className="problem">{askFailed}</div> : null}
       {v.commands
         .filter(c => c.allowed === null)
@@ -509,7 +540,7 @@ function Production({ id, onHome }: { id: string; onHome: () => void }) {
             }}
           />
         )}
-        {sideOpen ? <Side v={v} to={to} here={shown === 'stage' ? here : null} onTo={pickTo} onJump={jump} onAgents={() => setAgents(true)} onCompare={compareBatch} onShelf={openShelf} onWidth={widen} shownKey={shownCut?.key} /> : <span />}
+        {sideSeen ? <Side v={v} to={to} here={shown === 'stage' ? here : null} onTo={pickTo} onJump={jump} onAgents={() => setAgents(true)} onCompare={compareBatch} onShelf={openShelf} onWidth={widen} shownKey={shownCut?.key} away={!sideOpen} /> : <span />}
       </main>
       {agents ? <AgentsSheet id={v.id} onClose={() => setAgents(false)} /> : null}
       {activity ? <ActivitySheet log={v.log} onClose={() => setActivity(false)} /> : null}
@@ -541,32 +572,38 @@ export function clock(frames: number, fps: number): string {
   return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`
 }
 
+/** The cut Approve cut approves: the Working Cut as the window shows it (`shown`, which may be one a newer cut waits behind). */
+const cutOnScreen = (v: StudioView, shown: CutState | undefined) => (shown?.key ? shown : v.cuts.working)
+
 /** Approves the Working Cut as it plays; once every shot in it is approved, says so instead. */
-/** Approves the Working Cut as the window shows it (`shown`, which may be one a newer cut waits behind). */
 function ApproveCut({ v, shown }: { v: StudioView; shown: CutState | undefined }) {
-  const [error, setError] = useState('')
-  const cut = shown?.key ? shown : v.cuts.working
-  // a broken shot can't be approved, so it doesn't keep the button up
-  const items = (cut?.items ?? []).filter(it => !it.broken)
-  if (!items.length) return null
-  const approved = items.every(it => v.scenes[it.id]?.approved === it.hash)
-  if (approved)
-    return (
-      <span className="chip approved-chip" title={t('Every shot in the Working Cut is approved')}>
-        <Ic n="check" s={13} />
-        {t('Approved')}
-      </span>
-    )
+  const it = cutApproval(v, cutOnScreen(v, shown))
+  const a = useApproval(v, it)
+  const box = useRef<HTMLSpanElement>(null)
+  // the button had the keyboard's place: its word takes it over, or Tab would start from the top again
+  const had = useRef(false)
+  useLayoutEffect(() => {
+    if (a.approved && had.current) box.current?.querySelector<HTMLElement>('.approved-chip')?.focus()
+    had.current = !a.approved && !!box.current?.contains(document.activeElement)
+  })
+  if (!it) return null
   return (
-    <button
-      className="outline"
-      title={error || t('Approve every shot as the Working Cut plays it now')}
-      onClick={() => void host().act(v.id, { op: 'approve-cut', key: cut?.key }).then(r => setError(r.error ?? ''))}
-    >
-      <Ic n="check" s={14} style={{ display: 'inline-block', verticalAlign: '-2px', marginRight: 6 }} />
-      {t('Approve cut')}
-    </button>
+    <span className="approve-cut" ref={box} role="status">
+      {a.approved ? (
+        <span className="chip approved-chip" tabIndex={-1} title={t('Every shot in the Working Cut is approved')}>
+          <Ic n="check" s={13} />
+          {t('Approved')}
+        </span>
+      ) : (
+        <ApproveButton a={a} icon className="outline" label={t('Approve cut')} title={t('Approve every shot as the Working Cut plays it now')} />
+      )}
+    </span>
   )
+}
+
+/** Under the header: why the cut wasn't approved, or that a Hermes host still has it. */
+function CutApprovalNote({ v, shown }: { v: StudioView; shown: CutState | undefined }) {
+  return <ApprovalNote a={useApproval(v, cutApproval(v, cutOnScreen(v, shown)))} className="strip-note" />
 }
 
 export function SceneSetup({ v }: { v: StudioView }) {
@@ -586,7 +623,7 @@ export function SceneSetup({ v }: { v: StudioView }) {
   const save = () => saveable && void host().act(v.id, { op: 'configure', sceneUrl: url.trim() })
   return (
     <div className="setup">
-      <p>{t('A scene is a page your agent serves (a dev server such as Vite), or a video clip: footage or a generated shot. Ask your agent to join Conduit Studio and it sets up the scenes, or add clips yourself.')}</p>
+      <p>{t('A scene is a page your agent serves (a dev server such as Vite), or a video clip: footage or a generated shot. Ask your agent to join CollaborativeIA Studio and it sets up the scenes, or add clips yourself.')}</p>
       {!inCode ? <p className="dim">{t('Every shot here is a clip or made by a render command, so no scene page is needed.')}</p> : null}
       {inCode ? (
         <div className="row">

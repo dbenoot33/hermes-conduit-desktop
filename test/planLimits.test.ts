@@ -18,7 +18,7 @@ vi.mock('../src/renderer/src/gateway', () => ({
   GatewayError: class extends Error {}
 }))
 
-const { keptQuotas, planAlert, planLimitsFor, quotasKey, readPlanLimits, RING_FRESH_MS, PANEL_FRESH_MS, quotasParams, quotaResetDelay, MAX_QUOTA_TIMER_MS, useRefreshAtQuotaReset } = await import('../src/renderer/src/state/planLimits')
+const { usePlanLimits, keptQuotas, planAlert, planLimitsFor, quotasKey, readPlanLimits, RING_FRESH_MS, PANEL_FRESH_MS, quotasParams, quotaResetDelay, MAX_QUOTA_TIMER_MS, useRefreshAtQuotaReset } = await import('../src/renderer/src/state/planLimits')
 const { nextQuotaReset, parseQuotas } = await import('../src/renderer/src/state/usage')
 
 const soon = new Date(Date.now() + 3 * 3600_000).toISOString()
@@ -80,6 +80,17 @@ describe('plan limits', () => {
     await readPlanLimits(undefined, PANEL_FRESH_MS)
     expect(rpc).toHaveBeenCalledTimes(2)
     vi.useRealTimers()
+  })
+
+  it("the ring waits while the chat on screen is read back (phone 2026-12-17: model.options held a return's resume)", async () => {
+    type Props = { opening: boolean }
+    const hook = renderHook((p: Props) => usePlanLimits('coder', 'anthropic', false, RING_FRESH_MS, true, p.opening), { opening: true })
+    await act(async () => {})
+    expect(rpc).not.toHaveBeenCalled()
+    hook.rerender({ opening: false })
+    await act(async () => {})
+    expect(rpc).toHaveBeenCalledWith('model.options', { explicit_only: true, profile: 'coder' })
+    hook.unmount()
   })
 
   it('asks nothing with no dashboard to keep the answer for, as a window before it knows its host', async () => {

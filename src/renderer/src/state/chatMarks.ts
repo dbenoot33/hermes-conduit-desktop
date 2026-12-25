@@ -20,9 +20,15 @@ export interface ChatMarks {
   baseline: number
   /** "profile\tid" of chats marked unread by hand. */
   unread: string[]
+  /** Star key → when its star was last changed here, in ms (0 for stars kept before sync). */
+  starTimes?: Record<string, number>
+  /** Chats with a turn running → whether they draw a dot meanwhile (state/hiddenRows). Never stored. */
+  held?: Record<string, boolean>
 }
 
 export const markKey = (row: { id: string; profile?: string }) => `${row.profile ?? 'default'}\t${row.id}`
+/** A star belongs to the chat's lineage root, so a compacted chat keeps its star. */
+export const starKey = (row: { id: string; profile?: string; lineageRoot?: string }) => `${row.profile ?? 'default'}\t${row.lineageRoot || row.id}`
 
 const storageKey = (host: string) => `conduit.chatMarks.${host}`
 
@@ -35,7 +41,20 @@ export function loadMarks(host: string, now = Date.now()): ChatMarks {
     const raw = JSON.parse(localStorage.getItem(storageKey(host)) ?? 'null') as Partial<ChatMarks> | null
     if (raw && typeof raw.baseline === 'number') {
       const list = (value: unknown) => (Array.isArray(value) ? value.filter((s): s is string => typeof s === 'string') : [])
-      return { stars: list(raw.stars), seen: raw.seen && typeof raw.seen === 'object' ? raw.seen : {}, baseline: raw.baseline, unread: list(raw.unread) }
+      const stars = list(raw.stars)
+      const starTimes: Record<string, number> = {}
+      if (raw.starTimes && typeof raw.starTimes === 'object' && !Array.isArray(raw.starTimes))
+        for (const [key, at] of Object.entries(raw.starTimes))
+          if (typeof at === 'number' && Number.isFinite(at) && at >= 0) starTimes[key] = at
+      // Stars kept before sync changed at 0.
+      for (const key of stars) if (!(key in starTimes)) starTimes[key] = 0
+      return {
+        stars,
+        seen: raw.seen && typeof raw.seen === 'object' ? raw.seen : {},
+        baseline: raw.baseline,
+        unread: list(raw.unread),
+        ...(Object.keys(starTimes).length ? { starTimes } : {})
+      }
     }
   } catch {
     // A fresh start.
@@ -80,23 +99,157 @@ export function saveMarks(host: string, marks: ChatMarks): void {
   // Hand marks are keyed by chat too: a chat marked unread and then deleted otherwise
   // keeps its key in localStorage forever (issue 527).
   const unread = marks.unread.length > MARK_LIMIT ? marks.unread.slice(-MARK_LIMIT) : marks.unread
+  const times = marks.starTimes
+  const starTimes = times && Object.keys(times).length > MARK_LIMIT ? Object.fromEntries(Object.entries(times).sort((a, b) => b[1] - a[1]).slice(0, MARK_LIMIT)) : times
   try {
-    localStorage.setItem(storageKey(host), JSON.stringify({ ...marks, seen, unread }))
+    localStorage.setItem(storageKey(host), JSON.stringify({ ...marks, ...(starTimes ? { starTimes } : {}), seen, unread }))
   } catch {
     // Kept for this window only.
   }
 }
 
-export const isStarred = (marks: ChatMarks, row: ChatRow) => marks.stars.includes(markKey(row))
+const starKeysOf = (row: { id: string; profile?: string; lineageRoot?: string }) => {
+  const root = starKey(row)
+  const own = markKey(row)
+  return root === own ? [root] : [root, own]
+}
 
-export function toggleStar(marks: ChatMarks, row: ChatRow): ChatMarks {
-  const key = markKey(row)
-  return { ...marks, stars: marks.stars.includes(key) ? marks.stars.filter(s => s !== key) : [...marks.stars, key] }
+export const isStarred = (marks: ChatMarks, row: { id: string; profile?: string; lineageRoot?: string }) => starKeysOf(row).some(key => marks.stars.includes(key))
+
+export function toggleStar(marks: ChatMarks, row: { id: string; profile?: string; lineageRoot?: string }, now = Date.now()): ChatMarks {
+  const key = starKey(row)
+  const keys = starKeysOf(row)
+  const starred = keys.some(k => marks.stars.includes(k))
+  const stars = marks.stars.filter(k => !keys.includes(k))
+  if (!starred) stars.push(key)
+  const starTimes = { ...(marks.starTimes ?? {}) }
+  for (const k of keys) delete starTimes[k]
+  starTimes[key] = now
+  return { ...marks, stars, starTimes }
+}
+
+/** A host's star for a chat, as chat sync carries it. */
+export interface StarSyncRecord {
+  starred: boolean
+  updatedAt: number
+}
+
+/** The merged stars with the host's, and the local stars to upload where this computer's is newer. */
+export function mergeStars(
+  marks: ChatMarks,
+  profile: string,
+  host: Readonly<Record<string, StarSyncRecord>>
+): { marks: ChatMarks; uploads: Record<string, StarSyncRecord> } {
+  const wanted = (profile || 'default').toLowerCase()
+  let canonical = profile || 'default'
+  for (const key of [...marks.stars, ...Object.keys(marks.starTimes ?? {})]) {
+    const tab = key.indexOf('\t')
+    if (tab > 0 && (key.slice(0, tab) || 'default').toLowerCase() === wanted) {
+      canonical = key.slice(0, tab) || 'default'
+      break
+    }
+  }
+  const local = new Map<string, { key: string; starred: boolean; at: number }>()
+  const consider = (key: string) => {
+    const tab = key.indexOf('\t')
+    if (tab <= 0) return
+    if ((key.slice(0, tab) || 'default').toLowerCase() !== wanted) return
+    const id = key.slice(tab + 1)
+    if (!id) return
+    const at = marks.starTimes?.[key] ?? 0
+    const starred = marks.stars.includes(key)
+    const prev = local.get(id)
+    if (!prev || (starred && !prev.starred) || (starred === prev.starred && at > prev.at)) local.set(id, { key, starred, at })
+  }
+  for (const key of marks.stars) consider(key)
+  for (const key of Object.keys(marks.starTimes ?? {})) consider(key)
+  const uploads: Record<string, StarSyncRecord> = {}
+  const nextStars = [...marks.stars]
+  const nextTimes = { ...(marks.starTimes ?? {}) }
+  let changed = false
+  // A star kept before sync changed at 0.
+  for (const mine of local.values()) {
+    if (nextTimes[mine.key] === undefined) {
+      nextTimes[mine.key] = 0
+      changed = true
+    }
+  }
+  const addStar = (key: string) => {
+    if (nextStars.includes(key)) return
+    nextStars.push(key)
+    changed = true
+  }
+  const removeStar = (key: string) => {
+    const at = nextStars.indexOf(key)
+    if (at < 0) return
+    nextStars.splice(at, 1)
+    changed = true
+  }
+  const setTime = (key: string, at: number) => {
+    if (nextTimes[key] === at) return
+    nextTimes[key] = at
+    changed = true
+  }
+  const ids = new Set([...local.keys(), ...Object.keys(host)])
+  for (const id of ids) {
+    const mine = local.get(id)
+    const theirs = host[id]
+    if (mine && (!theirs || mine.at > theirs.updatedAt)) {
+      uploads[id] = { starred: mine.starred, updatedAt: mine.at }
+      continue
+    }
+    if (!theirs) continue
+    // The host's copy stands on an equal time; only this computer's newer
+    // mark is uploaded.
+    const key = mine?.key ?? `${canonical}\t${id}`
+    if (theirs.starred) addStar(key)
+    else removeStar(key)
+    setTime(key, theirs.updatedAt)
+  }
+  if (!changed) return { marks, uploads }
+  return { marks: { ...marks, stars: nextStars, starTimes: nextTimes }, uploads }
+}
+
+/** Old stars kept under a chat's own id move to its lineage root's key, their time kept (0 when legacy). */
+export function migrateStarKeys(
+  marks: ChatMarks,
+  rows: readonly { id: string; profile?: string; lineageRoot?: string }[]
+): ChatMarks {
+  const moved = new Map<string, string>()
+  for (const row of rows) {
+    const from = markKey(row)
+    const to = starKey(row)
+    if (from !== to && !moved.has(from)) moved.set(from, to)
+  }
+  if (!moved.size) return marks
+  let changed = false
+  const stars: string[] = []
+  for (const key of marks.stars) {
+    const to = moved.get(key) ?? key
+    if (to !== key) changed = true
+    if (!stars.includes(to)) stars.push(to)
+  }
+  let starTimes: Record<string, number> | undefined
+  if (marks.starTimes) {
+    starTimes = {}
+    for (const [key, at] of Object.entries(marks.starTimes)) {
+      const to = moved.get(key) ?? key
+      if (to !== key) changed = true
+      if (starTimes[to] === undefined || at > starTimes[to]!) starTimes[to] = at
+    }
+  }
+  if (!changed) return marks
+  // A migrated legacy star changed at 0 when it had no time kept.
+  const times = starTimes ?? {}
+  for (const key of stars) if (times[key] === undefined) times[key] = 0
+  return { ...marks, stars, starTimes: times }
 }
 
 export function isUnread(marks: ChatMarks, row: ChatRow): boolean {
   const key = markKey(row)
   if (marks.unread.includes(key)) return true
+  const held = marks.held?.[key]
+  if (held !== undefined) return held
   const at = row.activeAt ?? 0
   // Hermes' own flag, unless this computer has seen the chat since its last activity.
   if (row.unread && (marks.seen[key] ?? -1) < at) return true

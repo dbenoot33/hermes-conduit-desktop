@@ -76,7 +76,7 @@ export function SharedBrowserSetting({ bots, host }: { bots: readonly { name: st
       <dd>
         <Select value={links} onChange={pickLinks} aria-label={t('Open links in')}>
           <option value="computer">{t('Default browser')}</option>
-          <option value="conduit">{t('Conduit’s browser')}</option>
+          <option value="conduit">{t('CollaborativeIA’s browser')}</option>
         </Select>
         <p className="meta">{t('Where a link in a chat opens when you click it. A right-click on a link offers both.')}</p>
       </dd>

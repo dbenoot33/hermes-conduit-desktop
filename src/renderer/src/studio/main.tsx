@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { LANGUAGES, setLanguage } from '@shared/i18n'
 import '../styles/theme.css'
 import './studio.css'
+import '../styles/press.css'
 import { StudioApp } from './Studio'
 
 void window.studio.language().then(language => {

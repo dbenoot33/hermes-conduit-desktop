@@ -12,6 +12,13 @@ const items = [
 ] as unknown as TranscriptItem[]
 
 describe('Branch', () => {
+  it('never branches from a progress note or copies one into model history', () => {
+    const note = { kind: 'assistant' as const, key: 'note', text: 'Checking', streaming: false, commentaryOf: 'row-2' }
+    const rows = [note, ...items]
+    expect(branchPlan(rows, 'note')).toBeNull()
+    expect(branchPlan(rows, 'a1')).toEqual(branchPlan(items, 'a1'))
+  })
+
   it('carries your messages and the replies through the reply, and stops at its row', () => {
     expect(branchPlan(items, 'a1')).toEqual({
       messages: [

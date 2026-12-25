@@ -11,7 +11,7 @@ import tideTable from './plugins/tide-table.js?raw'
 import { demoPetRpc, demoPets } from './pets'
 import type { GatewayEventMessage } from '../../shared/ipc'
 import { BOTS_META_KEY } from '../../shared/botsMeta'
-import { BOTS, CHATS, JOBS, LINKS, PULSE_CARDS, TASKS, type DemoChat, type DemoRow, now } from './data'
+import { BOTS, CHATS, JOBS, LINKS, PULSE_CARDS, TASKS, WORKSTREAMS, type DemoChat, type DemoRow, now } from './data'
 import { CALL_LINES, scriptFor, type TurnStep } from './scripts'
 
 /**
@@ -152,6 +152,22 @@ export class DemoHermes {
       // A blocked task's question is its newest `blocked` event's reason, as Hermes records it.
       const events = task.status === 'blocked' && str(task.block_reason) ? [{ id: 1, kind: 'blocked', created_at: secs(now()) - 3600, payload: { reason: task.block_reason, kind: task.block_kind } }] : []
       return { task: { ...task, comment_count: task.comments?.length ?? 0 }, comments: task.comments ?? [], events, runs: [], attachments: [] }
+    }
+    // The bot's workstreams (the plugin's Work panel routes).
+    if (route === '/api/plugins/conduit_push/workstreams') {
+      const profile = q.get('conduit_profile') ?? q.get('profile') ?? 'default'
+      const work: Record<string, unknown>[] = (WORKSTREAMS[profile] ?? []).map(item => ({ ...item, updated_at: secs(now()) - 120 }))
+      const statusOf = (w: Record<string, unknown>) => String(w.status ?? '')
+      const sessionOf = (w: Record<string, unknown>) => String(w.session_id ?? '')
+      return {
+        policy: 'on',
+        work,
+        counts: { working: work.filter(w => statusOf(w) === 'running' || statusOf(w) === 'starting').length, needs_you: 0, ready: 0, background: 0 },
+        resolved_count: 0,
+        workstream_sessions: work.map(sessionOf).filter(Boolean),
+        workstream_sessions_rev: 'demo-1',
+        coordination: { items: [] }
+      }
     }
     // A Hermes new enough for the job editor's change monitors and continuity.
     if (route === '/api/health') return { ok: true, version: '0.23.6' }

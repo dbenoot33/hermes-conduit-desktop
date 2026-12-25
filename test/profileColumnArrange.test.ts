@@ -70,7 +70,19 @@ describe('arranging the profile column', () => {
     expect(onMove).toHaveBeenCalledWith('ayaka', 'bennett', ['ayaka', 'bennett', 'chongyun'])
     rightClick(face('BENNETT'))
     act(() => menuItem('Edit profile')!.click())
-    expect(onEditProfile).toHaveBeenCalledWith(expect.objectContaining({ name: 'bennett' }))
+    expect(onEditProfile).toHaveBeenCalledWith(expect.objectContaining({ name: 'bennett' }), undefined)
+    done()
+  })
+
+  it("offers Edit profile on another combined dashboard's face too, naming its host", async () => {
+    const far = { key: 'https://far\u001ffurina', host: 'https://far', bot: bot('furina'), own: false }
+    const { menuItem, rightClick, onEditProfile, done } = await drawColumn({
+      tiles: [tile('ayaka', 'claude-opus'), far],
+      onMove: undefined,
+    })
+    rightClick(document.querySelectorAll<HTMLElement>('.profile-column-face')[1]!)
+    act(() => menuItem('Edit profile')!.click())
+    expect(onEditProfile).toHaveBeenCalledWith(expect.objectContaining({ name: 'furina' }), 'https://far')
     done()
   })
 

@@ -114,7 +114,7 @@ describe('computer asks', () => {
 
   it('another computer’s ask reads as Allow or Don’t Allow', () => {
     const prompt = parsePrompt({ id: 'ask-1', title: 'Allow Nahida to control Asuka?', action_label: 'Allow', pc: { computer: 'c1', name: 'Asuka', bot: 'Nahida' } })!
-    expect(prompt.pc).toEqual({ computer: 'c1', name: 'Asuka', bot: 'Nahida' })
+    expect(prompt.pc).toEqual({ computer: 'c1', name: 'Asuka', bot: 'Nahida', run: false })
     expect(askerLine(prompt)).toBe('Control from Hermes')
     expect(declineLabel(prompt)).toBe('Don’t Allow')
   })

@@ -227,7 +227,10 @@ export function isNativeClip(name: string): boolean {
 /** `media.attach_bytes` doesn't exist (a Hermes before 1.0.4) or won't take the file as a clip: it goes as a file. */
 export function isNativeClipRefusal(error: unknown): boolean {
   const code = (error as { code?: unknown } | null)?.code
-  if (code === -32601 || code === 4016 || code === 4018 || code === 4001) return true
+  if (code === -32601 || code === 4016 || code === 4018) return true
+  // The session authority's contract check; its other 4001s (resume
+  // required, a stale revision) would refuse a file too.
+  if (code === 4001) return (error as { reason?: unknown }).reason === 'invalid_params'
   const message = (error instanceof Error ? error.message : String(error ?? '')).toLowerCase()
   return message.includes('-32601') || message.includes('method not found') || message.includes('unknown method') || message.includes('no such method')
 }
@@ -237,6 +240,8 @@ export type Rpc = <T>(method: string, params: Record<string, unknown>) => Promis
 export interface UploadOutcome {
   /** `@file:` lines for the prompt. */
   references: string[]
+  /** Where each of those files is on Hermes' machine, '' when it didn't say. */
+  paths: string[]
   /** Pictures and clips the session authority staged, which the prompt names in `attachments`. */
   images: { path: string; mime: string }[]
   /** Pictures and clips the dashboard holds for the next message, to take back if the send fails. */
@@ -257,12 +262,14 @@ export async function uploadAttachments(
   /** False for a voice message, whose words the prompt already carries: its audio goes as a file, as Hermes keeps a voice note on speech to text. */
   nativeClips = true
 ): Promise<UploadOutcome> {
-  const outcome: UploadOutcome = { references: [], images: [], heldImagePaths: [] }
+  const outcome: UploadOutcome = { references: [], paths: [], images: [], heldImagePaths: [] }
   const base = (): Record<string, unknown> => (profile ? { session_id: sessionId, profile } : { session_id: sessionId })
   const asFile = async (a: StagedAttachment) => {
-    const result = await rpc<unknown>('file.attach', { ...base(), data_url: `data:${a.mime || 'application/octet-stream'};base64,${a.base64}`, name: a.name, path: '' })
+    const result = await rpc<{ path?: unknown } | null>('file.attach', { ...base(), data_url: `data:${a.mime || 'application/octet-stream'};base64,${a.base64}`, name: a.name, path: '' })
     const ref = fileReference(result)
-    if (ref) outcome.references.push(ref)
+    if (!ref) return
+    outcome.references.push(ref)
+    outcome.paths.push(typeof result?.path === 'string' ? result.path : '')
   }
   try {
     for (const a of attachments) {
@@ -273,8 +280,9 @@ export async function uploadAttachments(
           if (path) {
             if (authority) outcome.images.push({ path, mime: result.mime || a.mime })
             else outcome.heldImagePaths.push(path)
+            continue
           }
-          continue
+          // Staged without a path to name: it goes as a file, never dropped.
         } catch (error) {
           if (!isNativeClipRefusal(error)) throw error
         }

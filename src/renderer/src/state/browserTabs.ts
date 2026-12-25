@@ -15,6 +15,6 @@ export function addressFor(input: string, hostKey: string | null, hostPages: boo
   const address = readAddress(input)
   if (!address) return { note: t('Enter a port, such as 5173, for a server on the host, or a web address.') }
   if (address.kind === 'web') return { url: address.url }
-  if (!hostPages || !hostKey) return { note: t('Update the Conduit plugin on this host to see its pages.') }
+  if (!hostPages || !hostKey) return { note: t('Update the CollaborativeIA plugin on this host to see its pages.') }
   return { url: hostPageUrl(hostKey, address.port, address.path) }
 }

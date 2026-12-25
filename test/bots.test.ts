@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { avatarUrl, botColor, botsFromProfiles, keptColor, lastLineOf } from '../src/renderer/src/state/bots'
+import { avatarUrl, botColor, botsFromProfiles, currentBotProfile, keptColor, lastLineOf } from '../src/renderer/src/state/bots'
 import { assignFaces, faceColor, starterFace } from '../src/renderer/src/state/starterFaces'
 
 const profile = (over: Record<string, unknown>) => ({ name: 'p', ...over })
@@ -110,6 +110,44 @@ describe('botsFromProfiles', () => {
   it('answers nothing for an odd body', () => {
     expect(botsFromProfiles(null)).toEqual([])
     expect(botsFromProfiles({ profiles: 'x' })).toEqual([])
+  })
+})
+
+describe('currentBotProfile', () => {
+  it('resolves a renamed bot by its display title or previous profile key, never the title as key', () => {
+    const bots = botsFromProfiles({
+      profiles: [
+        profile({ name: 'planner', display_name: 'Riri', previous_names: ['old-planner'] }),
+        profile({ name: 'furina', display_name: 'Furina' })
+      ]
+    })
+    expect(currentBotProfile('planner', bots)).toBe('planner')
+    expect(currentBotProfile('PLANNER', bots)).toBe('planner')
+    // A Bot Chat opened with its display title sends the profile key.
+    expect(currentBotProfile('Riri', bots)).toBe('planner')
+    // A chat opened before a Hermes profile rename sends the new key.
+    expect(currentBotProfile('old-planner', bots)).toBe('planner')
+    expect(currentBotProfile('furina', bots)).toBe('furina')
+    // An unknown profile stays visible to the host.
+    expect(currentBotProfile('unknown', bots)).toBe('unknown')
+    expect(currentBotProfile(undefined, bots)).toBeUndefined()
+  })
+
+  it('prefers a current name and previous_names over another bot’s title', () => {
+    const bots = botsFromProfiles({
+      profiles: [
+        { name: 'old', display_name: 'Old' },
+        { name: 'b', display_name: 'Old' },
+        { name: 'a', previous_names: ['old'] }
+      ]
+    })
+    expect(currentBotProfile('old', bots)).toBe('old')
+    const renamed = botsFromProfiles({ profiles: [{ name: 'b', display_name: 'Old' }, { name: 'a', previous_names: ['old'] }] })
+    // A previous name wins over another bot’s display title.
+    expect(currentBotProfile('old', renamed)).toBe('a')
+    const titleOnly = botsFromProfiles({ profiles: [{ name: 'b', display_name: 'Riri' }, { name: 'a', display_name: 'Riri' }] })
+    // A shared title resolves deterministically to the first roster bot.
+    expect(currentBotProfile('Riri', titleOnly)).toBe('b')
   })
 })
 

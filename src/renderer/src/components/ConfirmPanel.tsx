@@ -28,8 +28,10 @@ export function ConfirmPanel({
   const [instead, setInstead] = useState<string | null>(null)
   const field = useRef<HTMLTextAreaElement>(null)
   const ask = isAsk(prompt)
-  // Another computer's ask (Control from Hermes): Allow or Don’t Allow, nothing to rework.
+  // Another computer's ask (Control from Hermes): Allow or Don’t Allow, nothing to rework. Run on this
+  // computer's adds Allow Once, as that computer's own window does.
   const computer = isComputerAsk(prompt)
+  const run = prompt.pc?.run === true
 
   useEffect(() => {
     setInstead(null)
@@ -94,9 +96,14 @@ export function ConfirmPanel({
             {declineLabel(prompt)}
           </button>
           <span className="spacer" />
+          {run ? (
+            <button className="secondary" onClick={() => onAnswer('once')}>
+              {t('Allow Once')}
+            </button>
+          ) : null}
           {canConfirm(prompt) ? (
             <button className="primary" onClick={() => onAnswer('confirmed')}>
-              {prompt.actionLabel}
+              {run ? t('Allow in This Chat') : prompt.actionLabel}
             </button>
           ) : null}
         </div>

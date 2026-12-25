@@ -182,17 +182,17 @@ describe('Settings > Appearance > Background', () => {
     await draw()
     click('Image')
     await act(async () => button('Choose Picture…')!.click())
-    expect(host.textContent).toContain('Conduit couldn’t use that picture.')
+    expect(host.textContent).toContain('CollaborativeIA couldn’t use that picture.')
     localStorage.setItem(BACKGROUND_KEY, JSON.stringify({ kind: 'picture', picture: { v: 4, name: 'a.png', width: 8, height: 8 } }))
     act(() => {
       window.dispatchEvent(new StorageEvent('storage', { key: BACKGROUND_KEY }))
     })
     await act(async () => button('Remove')!.click())
     expect(remove).toHaveBeenCalled()
-    expect(host.textContent).toContain('Conduit couldn’t remove the picture.')
+    expect(host.textContent).toContain('CollaborativeIA couldn’t remove the picture.')
     expect(host.textContent).toContain('a.png · 8 × 8')
     expect(readBackground().picture.v).toBe(4)
-    expect(host.textContent).not.toContain('Conduit couldn’t use that picture.')
+    expect(host.textContent).not.toContain('CollaborativeIA couldn’t use that picture.')
   })
 
   it('drops a picture whose copy is gone when Settings opens, and shows the glow', async () => {

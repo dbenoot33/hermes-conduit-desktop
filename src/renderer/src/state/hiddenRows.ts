@@ -8,13 +8,15 @@
  * (`/sessions/last-visible`, plugin 0.214.0+); a chat whose newest shown row is
  * no newer than when it was seen here counts as read up to its activity.
  */
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { isUnread, markKey, type ChatMarks } from './chatMarks'
 import type { ChatRow } from './chats'
 
 export const LAST_VISIBLE_PATH = '/api/plugins/conduit_push/sessions/last-visible'
 /** The most chats one ask carries (the plugin's cap). */
 const MAX_IDS = 200
+/** How often a chat the host says is running is asked about again. */
+const RUNNING_POLL_MS = 15_000
 
 export const lastVisiblePath = (profile?: string | null) =>
   profile && profile !== 'default' ? `${LAST_VISIBLE_PATH}?profile=${encodeURIComponent(profile)}` : LAST_VISIBLE_PATH
@@ -38,6 +40,48 @@ export function parseLastVisible(body: unknown): Record<string, number | null> |
   return found
 }
 
+/** The chats the reply says have a turn running, or null from a plugin that doesn't say. */
+export function parseRunning(body: unknown): Set<string> | null {
+  const running = (body as { running?: unknown } | null)?.running
+  return Array.isArray(running) ? new Set(running.filter((id): id is string => typeof id === 'string')) : null
+}
+
+/** What the host last said about a chat: its newest shown row (seconds, null for none), and whether a turn runs. */
+export interface RowRead {
+  shownAt: number | null
+  running: boolean
+}
+
+/**
+ * When the row was last seen: here, or on another device (Hermes' watermark, issue 3492). The time this computer
+ * was set up stands in for a look only where Hermes has no read of its own to go by, as in isUnread.
+ */
+const lastSeen = (marks: ChatMarks, row: ChatRow): number =>
+  Math.max(marks.seen[markKey(row)] ?? (row.unread && row.readAt ? 0 : marks.baseline), row.readAt ?? 0)
+
+/**
+ * The marks to draw from while turns run: a running chat's progress notes move its activity and Hermes' flag, so
+ * its dot goes only by the newest row the host shows outside that turn (hermes-conduit#5359). `working` and
+ * `waiting` are the live registry's chat ids. For drawing only: reads are worked out from the marks themselves.
+ */
+export function holdRunningTurns(
+  marks: ChatMarks,
+  rows: readonly ChatRow[] | null | undefined,
+  reads: ReadonlyMap<string, RowRead>,
+  working: ReadonlySet<string>,
+  waiting: ReadonlySet<string>
+): ChatMarks {
+  let held: Record<string, boolean> | null = null
+  for (const row of rows ?? []) {
+    const key = markKey(row)
+    const read = reads.get(key)
+    if (!read || row.readAt === 0 || waiting.has(row.id) || !(read.running || working.has(row.id))) continue
+    held = held ?? {}
+    held[key] = read.shownAt !== null && read.shownAt * 1000 > lastSeen(marks, row)
+  }
+  return held ? { ...marks, held } : marks
+}
+
 /**
  * `marks` with each row read up to its activity whose newest shown row (`visible`,
  * by chat id, in seconds) landed no later than when it was last seen here; the same
@@ -50,8 +94,7 @@ export function readHiddenOnly(marks: ChatMarks, rows: ChatRow[], visible: Recor
     const key = markKey(row)
     if (marks.unread.includes(key)) continue
     const at = visible[row.id]
-    // A read on another device (Hermes' watermark, issue 3492) counts as a look too.
-    const seenAt = Math.max(marks.seen[key] ?? marks.baseline, row.readAt ?? 0)
+    const seenAt = lastSeen(marks, row)
     if (at !== null && at * 1000 > seenAt) continue
     if ((row.activeAt ?? 0) <= seenAt) continue
     seen = seen ?? { ...marks.seen }
@@ -64,8 +107,10 @@ type Http = (method: 'POST', path: string, body?: unknown) => Promise<unknown>
 
 /**
  * Asks the plugin about each row unread by activity alone, once per activity, and
- * reads the ones that only got hidden rows. A host without the route is asked
- * again only after it reconnects.
+ * reads the ones that only got hidden rows. A chat it says is running isn't read,
+ * and is asked about again until it isn't. Returns what it said per chat, from a
+ * plugin that says which are running. A host without the route is asked again
+ * only after it reconnects.
  */
 export function useHiddenRowReads(
   http: Http,
@@ -74,20 +119,38 @@ export function useHiddenRowReads(
   marks: ChatMarks,
   updateMarks: (change: (current: ChatMarks) => ChatMarks) => void,
   host: string
-) {
+): ReadonlyMap<string, RowRead> {
   const asked = useRef(new Map<string, number>())
   const unserved = useRef(false)
+  const [reads, setReads] = useState<ReadonlyMap<string, RowRead>>(() => new Map())
+  const readsNow = useRef(reads)
+  readsNow.current = reads
+  const [poll, setPoll] = useState(0)
+  const polled = useRef(0)
   // The host now, so an answer that lands after a switch to another dashboard is dropped.
   const hostNow = useRef(host)
   hostNow.current = host
   useEffect(() => {
     asked.current.clear()
     unserved.current = false
+    setReads(current => (current.size ? new Map() : current))
   }, [host, connected])
+
+  // An interval keyed on whether one runs, not a timeout per answer: busy chats' answers would keep putting it off.
+  const anyRunning = !!rows?.some(row => reads.get(markKey(row))?.running)
+  useEffect(() => {
+    if (!anyRunning) return
+    const timer = window.setInterval(() => setPoll(count => count + 1), RUNNING_POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [anyRunning])
 
   useEffect(() => {
     if (!connected || unserved.current || !rows?.length) return
-    const due = hiddenRowCandidates(marks, rows).filter(row => asked.current.get(markKey(row)) !== (row.activeAt ?? 0))
+    const again = polled.current !== poll
+    polled.current = poll
+    const candidates = new Set(hiddenRowCandidates(marks, rows).filter(row => asked.current.get(markKey(row)) !== (row.activeAt ?? 0)))
+    if (again) for (const row of rows) if (readsNow.current.get(markKey(row))?.running) candidates.add(row)
+    const due = [...candidates]
     if (!due.length) return
     const byProfile = new Map<string, ChatRow[]>()
     for (const row of due) {
@@ -100,11 +163,25 @@ export function useHiddenRowReads(
       for (let start = 0; start < chats.length; start += MAX_IDS) {
         const batch = chats.slice(start, start + MAX_IDS)
         for (const row of batch) asked.current.set(markKey(row), row.activeAt ?? 0)
-        http('POST', lastVisiblePath(profile), { ids: batch.map(row => row.id) })
+        http('POST', lastVisiblePath(profile), { ids: batch.map(row => row.id), hold_running: true })
           .then(body => {
             if (askedHost !== hostNow.current) return
             const visible = parseLastVisible(body)
-            if (visible) updateMarks(current => readHiddenOnly(current, batch, visible))
+            if (!visible) return
+            const running = parseRunning(body)
+            if (running) {
+              setReads(current => {
+                const next = new Map(current)
+                for (const row of batch) {
+                  if (row.id in visible) next.set(markKey(row), { shownAt: visible[row.id], running: running.has(row.id) })
+                  // The host couldn't tell about this one: nothing to hold it by.
+                  else next.delete(markKey(row))
+                }
+                return next
+              })
+            }
+            const settled = running ? batch.filter(row => !running.has(row.id)) : batch
+            if (settled.length) updateMarks(current => readHiddenOnly(current, settled, visible))
           })
           .catch((error: unknown) => {
             // An answer from a dashboard left behind says nothing about this one.
@@ -113,9 +190,16 @@ export function useHiddenRowReads(
             // Any other failure (a timeout, the host away) tries again on the next change.
             if ((error as { code?: unknown })?.code === 404) unserved.current = true
             else for (const row of batch) asked.current.delete(markKey(row))
-            // Either way the dots stay by activity.
+            // Either way the dots stay by activity, a chat held as running included.
+            setReads(current => {
+              if (!batch.some(row => current.has(markKey(row)))) return current
+              const next = new Map(current)
+              for (const row of batch) next.delete(markKey(row))
+              return next
+            })
           })
       }
     }
-  }, [http, connected, rows, marks, updateMarks, host])
+  }, [http, connected, rows, marks, updateMarks, host, poll])
+  return reads
 }

@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 import { isDistinct, runKey } from './stepSummaries'
+import { isStep, type WorkedTurn, type WorkItem } from './runs'
 
 /**
  * The step runs and tool cards the reader opened or closed, per chat, kept while Conduit runs:
@@ -43,9 +44,13 @@ export function thoughtFoldKeys(thought: { key: string; text: string; streaming?
   const rowKey = thought.key
   const words = thought.streaming ? '' : thought.text.trim()
   if (!words) return [rowKey]
+  return [rowKey, `thought:${hashWords(words)}`]
+}
+
+function hashWords(words: string): string {
   let hash = 5381
   for (let i = 0; i < words.length; i++) hash = ((hash << 5) + hash + words.charCodeAt(i)) | 0
-  return [rowKey, `thought:${words.length}:${hash >>> 0}`]
+  return `${words.length}:${hash >>> 0}`
 }
 
 export function foldChoice(chat: string | undefined, keys: string | string[]): boolean | undefined {
@@ -88,9 +93,26 @@ export function noteFoldToggle(chat: string | undefined, keys: string | string[]
   rememberFold(chat, keys, open)
 }
 
-/** A run's key: its first tool call's id (runKey, as its summary is kept), else its first row's key. */
-export function runFoldKeys(rowId: string, steps: Parameters<typeof runKey>[0]): string[] {
-  const id = runKey(steps)
+/**
+ * A run's keys: its first tool call's id (runKey, as its summary is kept), else its first row's key. A worked
+ * section also has one from its turn's prompt, its place among the turn's sections and its first settled words,
+ * the same live and in history, since a section of notes alone has no call to be found by.
+ */
+export function runFoldKeys(rowId: string, items: readonly WorkItem[], worked?: WorkedTurn): string[] {
+  const id = runKey(items.filter(isStep))
   // A run that began with thoughts moves its pick to the call's key as a call joins (StepRun).
-  return id ? [`steps:call:${id}`] : [`steps:${rowId}`]
+  const keys = id ? [`steps:call:${id}`] : []
+  const section = worked ? sectionKey(items, worked) : null
+  if (section) keys.push(`steps:section:${section}`)
+  return keys.length ? keys : [`steps:${rowId}`]
+}
+
+function sectionKey(items: readonly WorkItem[], worked: WorkedTurn): string | null {
+  for (const item of items) {
+    if (item.kind === 'tool' || item.streaming) continue
+    const text = item.text.trim()
+    if (!text) continue
+    return hashWords([worked.prompt, worked.promptOrdinal, worked.section, `${item.kind === 'thinking' ? 'thought' : 'note'}:${text}`].join('\u0000'))
+  }
+  return null
 }

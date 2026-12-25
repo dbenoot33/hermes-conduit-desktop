@@ -9,17 +9,16 @@
  */
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from 'electron'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statfsSync } from 'node:fs'
-import { copyFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { t } from '../../shared/i18n'
-import { NEED_FILE, cutCopyName, filmChatTitle, type ProductionCard, type ProductionEntry, type StudioView } from '../../shared/studio'
-import { resolvedLanguage } from '../settings'
+import { NEED_FILE, cutCopyName, filmChatTitle, type EncoderPreference, type ProductionCard, type ProductionEntry, type StudioView, type VideoEncoding } from '../../shared/studio'
+import { chooseStudioEncoder, resolvedLanguage, studioEncoderChoice } from '../settings'
 import { keepWindowPlace, openingPlace } from '../windowPlaces'
 import { pcControlState } from '../pcControl'
 import { ChatTurns, HermesRelay, reachWith, type HermesLink } from './hermes'
 import { FILMS_CAPABILITY, FilmMirror, type MirrorFilm } from './mirror'
-import { toolVersion, type Tools } from './media'
+import { resolveVideoEncoding, toolVersion, type Tools } from './media'
 import { DATA_DIR, POSTER, Production, forgetGlance, glanceOf, type CommandTrust } from './production'
 import { fileTrust } from './trust'
 import { CodexHost, savedThread, type CodexProduction } from './codex'
@@ -30,6 +29,8 @@ import { bringHere, sendToHost, type MoveSizes } from './move'
 import { sizeWords } from './hermes'
 import { Films } from './films'
 import { actOn, NOT_HERE, type Act, type ActHooks } from './acts'
+import { requestCutExport } from './exportSelection'
+import { saveCutCopy } from './saveCutCopy'
 import { LooksCache, type HostLooks } from './looks'
 import { bridgeEntry, findNode } from './bridgeLaunch'
 import { localReach } from './reach'
@@ -83,6 +84,8 @@ export const homeEndpointFile = () => join(homedir(), '.conduit', 'studio-endpoi
 // ---- FFmpeg: Conduit doesn't ship it; it finds the one on this computer
 
 let tools: Tools | null = null
+// bumped by every Settings encoder choice: a probe that started earlier must not overwrite the newer choice
+let encoderGeneration = 0
 let toolsProblem: string | null = 'Looking for FFmpeg…'
 
 function candidates(name: string): string[] {
@@ -108,6 +111,11 @@ export async function findTools(): Promise<void> {
     const ffprobe = ffmpeg.replace(/ffmpeg(\.exe)?$/i, m => m.replace(/ffmpeg/i, 'ffprobe'))
     if ((await toolVersion(ffmpeg)) && (await toolVersion(ffprobe))) {
       tools = { ffmpeg, ffprobe }
+      // NVENC only after a tiny actual encode proves it works; otherwise x264 with the reason Studio shows
+      const gen = encoderGeneration
+      const video = await resolveVideoEncoding(tools, studioEncoderChoice())
+      // a Settings choice made while the probe ran is newer: it keeps the encoder it resolved
+      if (gen === encoderGeneration) tools.video = video
       toolsProblem = null
       for (const p of productions.values()) p.start()
       return
@@ -120,6 +128,26 @@ export async function findTools(): Promise<void> {
       : process.platform === 'darwin'
         ? 'Studio needs FFmpeg to render. Install it (brew install ffmpeg), then reopen Studio.'
         : 'Studio needs FFmpeg to render. Install it with your package manager, then reopen Studio.'
+}
+
+/** The encoder Studio encodes with now, and the fallback reason when it isn't the one asked for. */
+export function studioEncoding(): VideoEncoding {
+  const preference = studioEncoderChoice()
+  return tools?.video ? { ...tools.video, preference } : { preference, encoder: 'libx264', reason: null }
+}
+
+/** Saves Settings' Auto / GPU / CPU choice and resolves the encoder again at once when FFmpeg is already found. */
+export async function setStudioEncoder(preference: unknown): Promise<VideoEncoding> {
+  const valid: EncoderPreference = preference === 'gpu' || preference === 'cpu' ? preference : 'auto'
+  chooseStudioEncoder(valid)
+  const gen = ++encoderGeneration
+  if (tools) {
+    const video = await resolveVideoEncoding(tools, valid)
+    if (gen === encoderGeneration) tools.video = video
+  }
+  // an open Studio window shows the encoder in use and the fallback banner: tell it the choice changed
+  for (const p of productions.values()) p.emit('change')
+  return studioEncoding()
 }
 
 // ---- productions
@@ -471,18 +499,18 @@ async function act(id: string, a: Act): Promise<unknown> {
     case 'reveal':
       return shell.openPath(p.folder)
     case 'export-cut': {
-      // the Cut made again at full quality, saved where the person picks; the view shows how far it is
       const kind = a.cut === 'approved' ? 'approved' : 'working'
-      const refused = p.exportRefusal(kind)
-      if (refused) throw new Error(refused)
-      if (!studioWindow) return null
-      const r = await dialog.showSaveDialog(studioWindow, {
-        defaultPath: join(videosDir(), cutCopyName(p.title, kind === 'approved' ? t('Approved Cut') : t('Working Cut'), new Date())),
-        filters: [{ name: t('Video'), extensions: ['mp4'] }]
+      const exportJob = await requestCutExport(p, kind, a.key, async () => {
+        if (!studioWindow) return undefined
+        const r = await dialog.showSaveDialog(studioWindow, {
+          defaultPath: join(videosDir(), cutCopyName(p.title, kind === 'approved' ? t('Approved Cut') : t('Working Cut'), new Date())),
+          filters: [{ name: t('Video'), extensions: ['mp4'] }]
+        })
+        return r.canceled ? undefined : r.filePath
       })
-      if (r.canceled || !r.filePath) return null
-      void p.exportCut(kind, r.filePath).catch(e => p.log(`Export failed: ${(e as Error).message}`))
-      return { started: r.filePath }
+      if (!exportJob) return null
+      void exportJob.completion.catch(e => p.log(`Export failed: ${(e as Error).message}`))
+      return { started: exportJob.path }
     }
     case 'save-cut': {
       // a copy of the Cut the person is watching, as Studio plays it, wherever they pick
@@ -494,7 +522,7 @@ async function act(id: string, a: Act): Promise<unknown> {
         filters: [{ name: t('Video'), extensions: ['mp4'] }]
       })
       if (r.canceled || !r.filePath) return null
-      await copyFile(from, r.filePath)
+      await saveCutCopy(from, r.filePath)
       return { saved: r.filePath }
     }
     case 'add-clips': {
@@ -557,7 +585,7 @@ async function hostAct(hosted: HostFilms, id: string, a: Act): Promise<unknown> 
         filters: [{ name: t('Video'), extensions: ['mp4'] }]
       })
       if (r.canceled || !r.filePath) return null
-      await copyFile(from, r.filePath)
+      await saveCutCopy(from, r.filePath)
       return { saved: r.filePath }
     }
     case 'add-own': {
@@ -622,7 +650,7 @@ async function sendFilm(p: Production): Promise<unknown> {
   const bots = p.agentList().filter(a => a.kind === 'hermes' && !!a.host).map(a => a.host!)
   const host = hosts.find(h => bots.includes(h)) ?? hosts[0]
   const link = host ? hermesHosts.link(host) : null
-  if (!host || !link) throw new Error(t('No Hermes host connected in Conduit runs Studio’s engine. Update the Conduit plugin there, then try again.'))
+  if (!host || !link) throw new Error(t('No Hermes host connected in CollaborativeIA runs Studio’s engine. Update the CollaborativeIA plugin there, then try again.'))
   const r = await sendToHost({ link, film: { id: p.id, title: p.title, folder: p.folder }, confirm: s => confirmMove(p.title, 'host', s) })
   if (r === 'cancelled') return null
   // the film's home is the host now: this computer stops opening it, and its copy for the phone gives way to the host's
@@ -648,7 +676,7 @@ async function moveHere(hosted: HostFilms, id: string, title: string, host: stri
 
 async function bringFilm(hosted: HostFilms, id: string, title: string, host: string): Promise<unknown> {
   const link = hermesHosts.link(host)
-  if (!link?.isOpen()) throw new Error(t('Your Hermes host isn’t connected in Conduit right now.'))
+  if (!link?.isOpen()) throw new Error(t('Your Hermes host isn’t connected in CollaborativeIA right now.'))
   const folder = await bringHere({
     link,
     film: id,
@@ -752,6 +780,7 @@ export function startStudio(): Promise<void> {
     })
     const hosted = hostFilms
     s.hostFile = (id, rel) => hosted.file(id, rel)
+    s.hostStream = (id, rel, range, signal) => hosted.stream(id, rel, range, signal)
     hosted.start()
     filmChats = new FilmChats({ link: host => hermesHosts.link(host) })
     codex = new CodexHost({

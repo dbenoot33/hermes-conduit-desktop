@@ -5,11 +5,16 @@
  * messages hold the words, so a chat that only talked about something is
  * found too. Hermes marks the matched words `>>>like this<<<`. No row says
  * which message matched, so a match opens its chat. A Hermes without the
- * route (404, 405, 410) isn't asked again on that host.
+ * route (404, 405, 410) isn't asked again on that host. Another combined
+ * dashboard's chats are searched too, through its kept connection, as the
+ * phone's In messages searches them (#3280): each match names its host and
+ * opens there in place, as its row does.
  */
 import { useEffect, useState } from 'react'
 import { searchQuery } from './chatFinder'
+import { isGuestPrivate, privateChatIds } from './guests'
 import { isLegacyKanbanWorker, type ChatRow } from './chats'
+import type { WorkMatch } from './workSide'
 
 export const MIN_QUERY = 2
 /** Matches shown; Hermes is asked for three times as many, since old Kanban workers pass its source filter and are dropped after. */
@@ -33,6 +38,15 @@ export interface ContentHit {
   archived: boolean
   /** The profile it was found in. */
   profile: string
+  /** Another combined dashboard's, read through its kept connection; none for this one's. */
+  host?: string
+}
+
+/** One profile In messages asks: this dashboard's (`far` false) or another combined one's. */
+export interface SearchTarget {
+  host: string
+  profile: string
+  far?: boolean
 }
 
 export interface ContentRow {
@@ -42,13 +56,20 @@ export interface ContentRow {
   /** The list holds this chat (shown or filtered out), so its row's right-click menu applies; the phone's row.session. */
   known: boolean
   snippet: SnippetRun[]
+  /** The bot's workstream it was found in: it shows and opens as one. */
+  work?: WorkMatch
 }
+
+/** Hermes session_rules/session_ids.py. Only complete IDs bypass the word tokenizer off-page. */
+export const isSessionId = (text: string) => /^(?:\d{8}_\d{6}_[a-f0-9]{6,32}|cron_[\w.-]+_\d{8}_\d{6}|bg_(?:\d{6}_)?[a-f0-9]{6}|(?:room|run)_[a-f0-9]{32}|api_\d{9,}_[a-f0-9]{8}|api-[a-f0-9]{16}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.test(text)
+
+export const matchesSessionId = (row: ChatRow, id: string) => row.id === id || row.lineageRoot === id
 
 /** The words Hermes can search, or null while there's too little to ask about. */
 export function searchableQuery(raw: string): string | null {
   const trimmed = raw.trim()
   if ([...trimmed].length < MIN_QUERY) return null
-  return searchQuery(trimmed) || null
+  return isSessionId(trimmed) ? trimmed : searchQuery(trimmed) || null
 }
 
 export function contentSearchPath(query: string, profile: string): string {
@@ -143,9 +164,10 @@ const seconds = (v: unknown) => {
 }
 
 /** The response's chats in Hermes' order, each once, the first twenty; null when it isn't a search answer. */
-export function hitsFrom(response: unknown, query: string, profile: string): ContentHit[] | null {
+export function hitsFrom(response: unknown, query: string, profile: string, host?: string): ContentHit[] | null {
   const rows = ((response ?? {}) as Raw).results
   if (!Array.isArray(rows)) return null
+  const exact = isSessionId(query)
   const seen = new Set<string>()
   return rows
     .flatMap((raw): ContentHit[] => {
@@ -154,6 +176,7 @@ export function hitsFrom(response: unknown, query: string, profile: string): Con
       if (!id || seen.has(id) || isLegacyKanbanWorker(str(row.source), str(row.preview))) return []
       seen.add(id)
       const root = str(row.lineage_root).trim()
+      if (exact && id !== query && root !== query) return []
       return [
         {
           sessionId: id,
@@ -162,82 +185,127 @@ export function hitsFrom(response: unknown, query: string, profile: string): Con
           snippet: parseSnippet(str(row.snippet), query),
           lastActive: seconds(row.last_active) ?? seconds(row.session_started) ?? seconds(row.started_at),
           archived: row.archived === true,
-          profile
+          profile,
+          ...(host ? { host } : {})
         }
       ]
     })
     .slice(0, RESULT_LIMIT)
 }
 
-const scoped = (profile: string | undefined, id: string) => `${(profile || 'default').toLowerCase()}\u001f${id}`
+const scoped = (profile: string | undefined, id: string, host?: string) => `${host ?? ''}\u001f${(profile || 'default').toLowerCase()}\u001f${id}`
+const rowScoped = (row: ChatRow) => {
+  const host = (row as ChatRow & { host?: unknown }).host
+  return scoped(row.profile, row.id, typeof host === 'string' ? host : undefined)
+}
 
 /**
  * The matches the list doesn't already show: a hit for a chat among
  * `listed` (the title and preview matches on screen) is left out, as is an
  * archived one. `known` is every chat Conduit has listed, for the title and
  * the row it opens; `allowed`, while a filter is on, keeps only its chats.
+ * Another dashboard's hit is matched against its own host's rows only, and
+ * one the list doesn't hold opens as that host's row; `allowed` (this
+ * dashboard's filters) leaves it alone. `workOf` says which hits are a bot's
+ * workstreams: they come as those, and a filter, which is about chats, drops them.
  */
-export function contentRows(hits: ContentHit[], listed: ChatRow[], known: ChatRow[], allowed?: ChatRow[]): ContentRow[] {
-  const listedIds = new Set(listed.map(r => scoped(r.profile, r.id)))
-  const knownById = new Map(known.map(r => [scoped(r.profile, r.id), r]))
-  const allowedIds = allowed ? new Set(allowed.map(r => scoped(r.profile, r.id))) : null
+export function contentRows(hits: ContentHit[], listed: ChatRow[], known: ChatRow[], allowed?: ChatRow[], workOf?: (hit: ContentHit) => WorkMatch | null): ContentRow[] {
+  const listedIds = new Set(listed.map(rowScoped))
+  const knownById = new Map(known.map(r => [rowScoped(r), r]))
+  const allowedIds = allowed ? new Set(allowed.map(rowScoped)) : null
   const shown = new Set<string>()
+  // One Hermes saved at two combined addresses answers both searches: its chat is listed once, this host's first, then
+  // the first far host's, as the list lists it (keptHosts otherHostsChats).
+  const bare = (hit: ContentHit) => [hit.sessionId, ...(hit.lineageRoot ? [hit.lineageRoot] : [])]
+  const ordered = [...hits.filter(hit => !hit.host), ...hits.filter(hit => hit.host)]
+  const answered = new Set<string>()
+  const firstAnswers = new Set<ContentHit>()
+  for (const hit of ordered) {
+    if (bare(hit).some(id => answered.has(id))) continue
+    firstAnswers.add(hit)
+    for (const id of bare(hit)) answered.add(id)
+  }
   return hits.flatMap((hit): ContentRow[] => {
-    const ids = [hit.sessionId, ...(hit.lineageRoot ? [hit.lineageRoot] : [])].map(id => scoped(hit.profile, id))
+    const ids = [hit.sessionId, ...(hit.lineageRoot ? [hit.lineageRoot] : [])].map(id => scoped(hit.profile, id, hit.host))
     if (ids.some(id => listedIds.has(id)) || hit.archived) return []
-    if (allowedIds && !ids.some(id => allowedIds.has(id))) return []
+    if (!firstAnswers.has(hit)) return []
+    const work = workOf?.(hit)
+    if (allowedIds && (work || (!hit.host && !ids.some(id => allowedIds.has(id))))) return []
     const knownRow = ids.map(id => knownById.get(id)).find(Boolean)
     const row: ChatRow = knownRow ?? {
       id: hit.sessionId,
       title: hit.title,
       profile: hit.profile === 'default' ? undefined : hit.profile,
       pinned: false,
-      activeAt: hit.lastActive ? hit.lastActive * 1000 : undefined
+      activeAt: hit.lastActive ? hit.lastActive * 1000 : undefined,
+      ...(hit.host ? { host: hit.host } : {})
     }
-    const key = scoped(row.profile, row.id)
+    const key = work?.key ?? rowScoped(row)
     if (shown.has(key)) return []
     shown.add(key)
-    return [{ key, row, known: !!knownRow, snippet: hit.snippet }]
+    return [{ key, row, known: !!knownRow, snippet: hit.snippet, ...(work ? { work } : {}) }]
   })
 }
 
 /** Hosts whose Hermes has no search route: not asked again while Conduit runs. */
 const unsupportedHosts = new Set<string>()
 
+const targetKey = (target: SearchTarget) => `${target.far ? '1' : '0'}\u001f${target.host}\u001f${target.profile}`
+const targetFrom = (key: string): SearchTarget => {
+  const [far, host, profile] = key.split('\u001f')
+  return { far: far === '1', host, profile }
+}
+
 /**
  * Follows the search field: debounced, the profiles searched one request
- * each (the one shown first), only the latest query's answer kept. Other
- * failures keep the list's own matches and say nothing.
+ * each (the one shown first), this dashboard's and any other combined
+ * dashboard's in `targets`, only the latest query's answer kept. A host
+ * without the route isn't asked again; other failures keep the list's own
+ * matches and say nothing.
  */
-export function useContentSearch(raw: string, profiles: string[], host: string, http: (path: string) => Promise<unknown>) {
-  const [state, setState] = useState<{ hits: ContentHit[]; searching: boolean }>({ hits: [], searching: false })
+export function useContentSearch(raw: string, targets: SearchTarget[], http: (target: SearchTarget, path: string) => Promise<unknown>) {
   const query = searchableQuery(raw)
-  const profileKey = profiles.join('\n')
+  const key = targets.map(targetKey).join('\n')
+  const [state, setState] = useState<{ query: string | null; key: string; hits: ContentHit[]; searching: boolean }>({ query, key, hits: [], searching: false })
   useEffect(() => {
-    if (!query || !profileKey || unsupportedHosts.has(host)) {
-      setState({ hits: [], searching: false })
+    const asked = key ? key.split('\n').map(targetFrom).filter(target => !unsupportedHosts.has(target.host)) : []
+    if (!query || !asked.length) {
+      setState({ query, key, hits: [], searching: false })
       return
     }
     let live = true
-    setState({ hits: [], searching: true })
+    setState({ query, key, hits: [], searching: true })
     const timer = setTimeout(async () => {
       const results = await Promise.all(
-        profileKey.split('\n').map(profile =>
-          http(contentSearchPath(query, profile)).then(
-            response => hitsFrom(response, query, profile) ?? [],
+        asked.map(target =>
+          http(target, contentSearchPath(query, target.profile)).then(
+            response => hitsFrom(response, query, target.profile, target.far ? target.host : undefined) ?? [],
             (e: { code?: number }) => {
-              if (isUnsupported(e?.code)) unsupportedHosts.add(host)
+              if (isUnsupported(e?.code)) unsupportedHosts.add(target.host)
               return [] as ContentHit[]
             }
           )
         )
       )
-      if (live) setState({ hits: results.flat(), searching: false })
+      // An off-page ID hit may be Private. Kept dashboards have no live exclusion
+      // set in ChatList, so check their message matches too, once per answering host.
+      if (live) {
+        const exact = isSessionId(query)
+        const hosts = new Map(asked.filter((target, index) => results[index].length && (exact || target.far)).map(target => [target.host, target]))
+        await Promise.all([...hosts.values()].map(async target => {
+          const hidden = await privateChatIds(path => http(target, path))
+          asked.forEach((source, index) => {
+            if (source.host === target.host) results[index] = results[index].filter(hit => hidden && !isGuestPrivate([hit.sessionId, hit.lineageRoot], hidden))
+          })
+        }))
+      }
+      if (live) setState({ query, key, hits: results.flat(), searching: false })
     }, 300)
     return () => {
       live = false
       clearTimeout(timer)
     }
-  }, [query, profileKey, host, http])
-  return state
+  }, [query, key, http])
+  // Never paint a previous host's or the preceding text query's results before the effect clears them.
+  return state.query === query && state.key === key ? state : { hits: [], searching: !!query }
 }

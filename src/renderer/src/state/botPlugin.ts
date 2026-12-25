@@ -71,7 +71,7 @@ export async function turnOnPluginForNewBot(http: Http, name: string, startsFres
   const step = newBotStep(status, startsFresh)
   if (step === 'nothing') return null
   if (step === 'askForUpdate') {
-    return t("Conduit's features need the Conduit plugin turned on for this agent. Update the plugin, then turn it on in Edit Agent.")
+    return t("CollaborativeIA's features need the CollaborativeIA plugin turned on for this agent. Update the plugin, then turn it on in Edit Agent.")
   }
   const state = await http('GET', botPluginPath(name), undefined, 30_000)
     .then(botPluginState)
@@ -90,5 +90,5 @@ export async function turnOnPluginForNewBot(http: Http, name: string, startsFres
     )
   }
   const failure = await turnOnBotPlugin(http, name)
-  return failure ? t("The Conduit plugin wasn't turned on for this agent: {error} Edit the agent to try again.", { error: failure }) : null
+  return failure ? t("The CollaborativeIA plugin wasn't turned on for this agent: {error} Edit the agent to try again.", { error: failure }) : null
 }

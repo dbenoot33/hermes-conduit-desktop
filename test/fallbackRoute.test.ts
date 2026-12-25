@@ -32,6 +32,22 @@ describe('fallback route (hermes-conduit 4432)', () => {
     expect(calls).toEqual(['session.info', 'session.usage'])
   })
 
+  it("names a non-default chat's profile on both reads, and none for a default chat", async () => {
+    const seen: { method: string; params: unknown }[] = []
+    const rpc = async <T,>(method: string, params?: unknown): Promise<T> => {
+      seen.push({ method, params })
+      return (method === 'session.usage' ? { usage: { model: 'glm-5' } } : {}) as T
+    }
+    await readFallbackRoute(rpc, 's1', 'furina')
+    expect(seen).toEqual([
+      { method: 'session.info', params: { session_id: 's1', profile: 'furina' } },
+      { method: 'session.usage', params: { session_id: 's1', profile: 'furina' } }
+    ])
+    seen.length = 0
+    await readFallbackRoute(rpc, 's1')
+    expect(seen.map(call => call.params)).toEqual([{ session_id: 's1' }, { session_id: 's1' }])
+  })
+
   it("completes a provider-only info from the usage's model, never pairing it with the main model", async () => {
     const { rpc, calls } = rpcAnswering({ 'session.info': { provider: 'zai' }, 'session.usage': { usage: { model: 'glm-5' } } })
     expect(await readFallbackRoute(rpc, 's1')).toEqual({ model: 'glm-5', provider: 'zai' })

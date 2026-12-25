@@ -5,7 +5,7 @@
  * swaps in under the person: it waits behind "Show it", which keeps their place by shot.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { STUDIO_FPS, cutFileUrl, itemAt, liveAgent, type ChangeKind, type CutState, type StudioView } from '@shared/studio'
+import { STUDIO_FPS, clipFrame, cutFileUrl, itemAt, liveAgent, type ChangeKind, type CutState, type StudioView } from '@shared/studio'
 import { t } from '@shared/i18n'
 import { host } from './api'
 import { Compose } from './Compose'
@@ -15,6 +15,7 @@ import { Ic } from './icons'
 import { Timecode, timecode } from './Timecode'
 import { Timeline, type Range } from './Timeline'
 import type { StageFocus } from './Stage'
+import { useReviewSeek } from './reviewCut'
 
 /** Where the person is in the film while it's held: Your changes shows what's on this frame first. */
 export interface Here {
@@ -68,26 +69,29 @@ export function Film({ v, to, focus, onHere, onShown, toggle }: { v: StudioView;
   const src = cutFileUrl(v, c)
   useEffect(() => {
     const el = video.current
-    if (!el || !src || el.dataset.src === src) return
-    const keep = goTo.current ?? Math.round(el.currentTime * fps)
+    if (!el || !src) return
+    const keep = goTo.current ?? clipFrame(el.currentTime, fps)
     const playOn = !el.paused
     goTo.current = null
-    el.dataset.src = src
-    el.src = src
-    el.addEventListener(
-      'loadedmetadata',
-      () => {
-        if (el.videoWidth && el.videoHeight) setSize({ w: el.videoWidth, h: el.videoHeight })
-        el.currentTime = Math.min(keep, Math.max(0, total - 1)) / fps + 0.001
-        setFrame(Math.min(keep, Math.max(0, total - 1)))
-        if (playOn) void el.play().catch(() => {})
-      },
-      { once: true }
-    )
+    // StrictMode replays setup after cleanup. Reattach the listener without reloading the video.
+    if (el.dataset.src !== src) {
+      el.dataset.src = src
+      el.src = src
+    }
+    const loaded = () => {
+      if (el.dataset.src !== src || (el.currentSrc && el.currentSrc !== src)) return
+      el.removeEventListener('loadedmetadata', loaded)
+      if (el.videoWidth && el.videoHeight) setSize({ w: el.videoWidth, h: el.videoHeight })
+      el.currentTime = Math.min(keep, Math.max(0, total - 1)) / fps + 0.001
+      setFrame(Math.min(keep, Math.max(0, total - 1)))
+      if (playOn) void el.play().catch(() => {})
+    }
+    el.addEventListener('loadedmetadata', loaded)
+    return () => el.removeEventListener('loadedmetadata', loaded)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src])
 
-  const fr = () => Math.round((video.current?.currentTime ?? 0) * fps + 1e-3)
+  const fr = () => clipFrame(video.current?.currentTime ?? 0, fps, total / fps)
   const seekTo = (f: number) => {
     const n = Math.max(0, Math.min(total - 1, f))
     if (video.current) video.current.currentTime = n / fps + 0.001
@@ -111,9 +115,16 @@ export function Film({ v, to, focus, onHere, onShown, toggle }: { v: StudioView;
   }, [hereKey])
   useEffect(() => () => onHere(null), [onHere])
 
+  useReviewSeek(video, focus?.review, c?.key, src, total, fps, (a, b, track) => {
+    setFrame(a)
+    setJoin(null)
+    setRng(b > a ? { a, b, track } : null)
+    setComposing(false)
+  })
+
   // a jump from Your changes, the Board or the Cut: the frame (and range) on the film shown now
   useEffect(() => {
-    if (!focus || !c?.starts) return
+    if (!focus || focus.review || !c?.starts) return
     pause()
     let at: [number, number] | null = null
     if (focus.change) at = placeOf(focus.change, c)

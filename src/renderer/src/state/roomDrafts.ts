@@ -232,7 +232,7 @@ export function draftAgents(bots: readonly { name: string; title: string }[]): R
 
 export type DraftCreation = { kind: 'made'; draft: RoomDraft } | { kind: 'sending' }
 
-const unexpected = () => new Error(t('The Conduit notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
+const unexpected = () => new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
 
 /**
  * The plugin's drafts routes. They take no profile but a new draft's, whose

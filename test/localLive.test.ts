@@ -3,7 +3,9 @@ import {
   SpokenSplitter,
   agentConfigure,
   agentFrame,
+  FRONT_MODEL_KEYS,
   frontModel,
+  frontModelChanges,
   lateResultText,
   toolResult,
   agentSetupText,
@@ -11,7 +13,6 @@ import {
   heldFrom,
   localStatus,
   modelAddress,
-  plainDecision,
   readinessCheck,
   serverFlags,
   sessionUpdate,
@@ -23,6 +24,7 @@ import {
   turnDone,
   turnFrame
 } from '../src/renderer/src/state/localLive'
+import { plainDecision } from '../src/renderer/src/state/liveRequests'
 
 const say = (parts: string[]) => {
   const s = new SpokenSplitter()
@@ -186,9 +188,38 @@ describe('Local Live agent mode', () => {
       baseUrl: 'http://h/v1',
       model: 'm',
       hasKey: false,
+      reasoningEffort: null,
       reason: null
     })
     expect(frontModel({})).toBeNull()
+  })
+
+  it('reads how much the fast model thinks, and tells a plugin that has the setting from an older one', () => {
+    const effort = (row: Record<string, unknown>) => frontModel({ front_model: { configured: true, available: true, ...row } })?.reasoningEffort
+    expect(effort({})).toBeNull()
+    expect(effort({ reasoning_effort: null })).toBe('')
+    expect(effort({ reasoning_effort: 'none' })).toBe('none')
+    expect(effort({ reasoning_effort: 'Off' })).toBe('none')
+    expect(effort({ reasoning_effort: 'very hard' })).toBe('very hard')
+  })
+
+  it('saves only the fast model settings that changed', () => {
+    const front = frontModel({
+      front_model: { configured: true, available: true, base_url: 'http://h/v1', model: 'm', has_key: true, reasoning_effort: 'Off' }
+    })
+    const kept = { url: 'http://h/v1', model: 'm', key: '', reasoningEffort: 'none' }
+    expect(frontModelChanges(front, kept)).toEqual({})
+    expect(frontModelChanges(front, { ...kept, reasoningEffort: 'low' })).toEqual({ [FRONT_MODEL_KEYS.reasoningEffort]: 'low' })
+    // Model default is saved as "", which the plugin reads as unset.
+    expect(frontModelChanges(front, { ...kept, reasoningEffort: '' })).toEqual({ [FRONT_MODEL_KEYS.reasoningEffort]: '' })
+    expect(frontModelChanges(front, { url: ' http://b/v1 ', model: 'n ', key: ' sk ', reasoningEffort: 'none' })).toEqual({
+      [FRONT_MODEL_KEYS.baseUrl]: 'http://b/v1',
+      [FRONT_MODEL_KEYS.model]: 'n',
+      [FRONT_MODEL_KEYS.apiKey]: 'sk'
+    })
+    // An older plugin has no such setting: nothing is written for it.
+    const older = frontModel({ front_model: { configured: true, available: true, base_url: 'http://h/v1', model: 'm' } })
+    expect(frontModelChanges(older, { ...kept, reasoningEffort: '' })).toEqual({})
   })
 
   it('configures the plugin and answers its tool calls', () => {

@@ -10,6 +10,8 @@ import { gateway } from '../gateway'
 import type { BusyMode } from './busyMode'
 import { withSpokenCards } from './desktopCards'
 import { withPagesSaid } from './htmlInReplies'
+import { withReplyCardsSaid } from './replyCardBlocks'
+import { applyCorrections, vocabularyReady } from './dictationVocabulary'
 
 /** The file name a voice message gets, as the phone names it, so the chat shows it as one. */
 export const VOICE_FILE_PREFIX = 'voice-message-'
@@ -45,6 +47,17 @@ export interface VoiceWords {
   /** Seconds. */
   seconds: number
   words: Promise<string>
+  /** Set by the composer, which leaves who writes the words to the send: Hermes as the message arrives, or an upload of its own. */
+  arrival?: VoiceArrivalWords
+}
+
+export interface VoiceArrivalWords {
+  /** What Hermes heard while it recorded, '' when it wasn't listening. */
+  live: Promise<string>
+  /** Has the recording transcribed, for `words`: a dashboard that doesn't write voice messages out itself. */
+  hear: () => void
+  /** What Hermes wrote as the message arrived, for `words`. */
+  wrote: (words: string) => void
 }
 
 /** What a send takes besides its words and files. */
@@ -53,6 +66,8 @@ export interface SendExtras {
   voiceWords?: VoiceWords
   /** This one send's busy mode, over the chat's setting: a typed `/queue <message>` or `/steer <message>` (slash.ts). */
   busyMode?: BusyMode
+  /** A room reply's thread: it goes in the discussion of the message it quotes, not a new one. */
+  replyThreadId?: string
 }
 
 /** A sent voice message's length and words, or null for any other message. */
@@ -77,8 +92,10 @@ export async function blobToBase64(blob: Blob): Promise<string> {
 }
 
 /** What Hermes heard: "" for silence, which isn't an error. */
-export async function transcribe(base64: string, mime: string, profile?: string, signal?: AbortSignal): Promise<string> {
+export async function transcribe(base64: string, mime: string, profile?: string, signal?: AbortSignal, onFinal?: (raw: string) => void): Promise<string> {
   const dataUrl = `data:${mime};base64,${base64}`
+  // A change made on the phone since reaches the fix-ups, read while Hermes listens.
+  const ready = vocabularyReady()
   const answer = await gateway.http<{ transcript?: unknown; text?: unknown; error?: unknown }>(
     'POST',
     withProfile('/api/audio/transcribe', profile),
@@ -88,12 +105,35 @@ export async function transcribe(base64: string, mime: string, profile?: string,
   )
   if (typeof answer?.error === 'string' && answer.error) throw new Error(answer.error)
   const words = typeof answer?.transcript === 'string' ? answer.transcript : typeof answer?.text === 'string' ? answer.text : ''
-  return words.trim()
+  // The person's corrections, whatever the words are for (issue 4858).
+  await ready
+  onFinal?.(words.trim())
+  return applyCorrections(words.trim())
 }
 
-/** A reply as Hermes' speech says it: the words, without Markdown's marks, code, tags or links' addresses; a page said to be one. */
+/**
+ * What Hermes heard in a recording: its live words when it streamed and they came (corrected as an upload's are),
+ * else the whole recording uploaded, as the phone's Hermes dictation falls back.
+ */
+export async function heardWords(live: Promise<string | null> | undefined, upload: () => Promise<string>, onFinal?: (raw: string) => void): Promise<string> {
+  return (await streamedWords(live, onFinal)) || upload()
+}
+
+/** What Hermes heard while it recorded, with your corrections; '' when it wasn't listening or heard nothing. */
+export async function streamedWords(live: Promise<string | null> | undefined, onFinal?: (raw: string) => void): Promise<string> {
+  const words = (live ? await live.catch(() => null) : null)?.trim()
+  if (!words) return ''
+  await vocabularyReady()
+  onFinal?.(words)
+  return applyCorrections(words)
+}
+
+/** What speech says for a card a reply wrote: that it's there, and what it's called. */
+const writtenCardSaid = (title: string | null) => (title ? `${t('(There’s a card here.)')} ${title}.` : t('(There’s a card here.)'))
+
+/** A reply as Hermes' speech says it: the words, without Markdown's marks, code, tags or links' addresses; a page or a card said to be one. */
 export function spokenText(markdown: string): string {
-  return withPagesSaid(withSpokenCards(markdown), t('(There’s a page here.)'))
+  return withPagesSaid(withSpokenCards(withReplyCardsSaid(markdown, writtenCardSaid)), t('(There’s a page here.)'))
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')

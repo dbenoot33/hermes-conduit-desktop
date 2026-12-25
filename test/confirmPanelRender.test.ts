@@ -32,5 +32,14 @@ describe('ConfirmPanel', () => {
     expect(html).not.toContain('>Edit<')
     expect(html).toContain('Don’t Allow')
     expect(html).toContain('>Allow<')
+    expect(html).not.toContain('Allow Once')
+  })
+
+  it('offers Allow Once beside Allow in This Chat on Run on this computer’s ask', async () => {
+    const html = await draw({ id: 'run-1', title: 'Allow Nahida to work on Asuka?', action_label: 'Allow', session_id: 's1', pc: { computer: 'c1', name: 'Asuka', bot: 'Nahida', kind: 'run' } })
+    expect(html).toContain('Don’t Allow')
+    expect(html).toContain('>Allow Once<')
+    expect(html).toContain('>Allow in This Chat<')
+    expect(html).toContain('Run on this computer')
   })
 })

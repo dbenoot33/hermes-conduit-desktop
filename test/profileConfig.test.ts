@@ -11,6 +11,7 @@ import {
   pluginRouteBody,
   schemaKeys,
   shownFields,
+  configChanges,
   updateConfig,
   valueAt,
   withChoices,
@@ -56,15 +57,15 @@ describe('updateConfig', () => {
       calls.push(`${method} ${path}`)
       await new Promise(r => setTimeout(r, 5))
       if (method === 'GET') return structuredClone(stored)
-      stored = (body as { config: Record<string, unknown> }).config
+      stored = { ...stored, ...(body as { config: Record<string, unknown> }).config }
       return {}
     }
     await Promise.all([
       updateConfig(http, 'default', c => withValue(c, 'x', 1)),
       updateConfig(http, 'default', c => withValue(c, 'y', 2)),
-      updateConfig(http, 'furina', c => c)
+      updateConfig(http, 'furina', c => withValue(c, 'z', 3))
     ])
-    expect(stored).toEqual({ a: 0, x: 1, y: 2 })
+    expect(stored).toEqual({ a: 0, x: 1, y: 2, z: 3 })
     expect(calls).toEqual([
       'GET /api/config',
       'PUT /api/config',
@@ -75,11 +76,33 @@ describe('updateConfig', () => {
     ])
   })
 
+  it("sends only what it changed, so a save elsewhere since the read isn't put back (hermes-conduit#5282)", async () => {
+    const puts: unknown[] = []
+    const http: Http = async (method, _path, body) => (method === 'GET' ? { model: 'opus', display: { show_reasoning: true, skin: 'mono' }, tags: ['a'] } : puts.push(body))
+    const saved = await updateConfig(http, 'furina', c => withValue(c, 'display.skin', 'slate'))
+    expect(puts).toEqual([{ config: { display: { skin: 'slate' } }, profile: 'furina' }])
+    expect(saved).toEqual({ model: 'opus', display: { show_reasoning: true, skin: 'slate' }, tags: ['a'] })
+    await updateConfig(http, 'furina', c => withValue(c, 'model', 'opus'))
+    expect(puts).toHaveLength(1)
+  })
+
+  it('finds a change by value: new keys, lists whole, 1 apart from true, and never a key left out', () => {
+    const old = { list: ['a', { b: 1, c: 2 }], on: 1, gone: 'x', nested: { keep: 1, gone: 2 }, was: 'text' }
+    expect(configChanges(old, { list: ['a', { c: 2, b: 1 }], on: 1, nested: { keep: 1 }, was: 'text' })).toEqual({})
+    expect(configChanges(old, { ...old, list: ['a'], on: true, was: { now: 'object' }, fresh: {}, none: null })).toEqual({
+      list: ['a'],
+      on: true,
+      was: { now: 'object' },
+      fresh: {},
+      none: null
+    })
+  })
+
   it('keeps the queue going after a save fails', async () => {
     const failing: Http = async () => {
       throw new Error('down')
     }
-    await expect(updateConfig(failing, 'default', c => c)).rejects.toThrow('down')
+    await expect(updateConfig(failing, 'default', c => withValue(c, 'x', 1))).rejects.toThrow('down')
     const ok: Http = async method => (method === 'GET' ? { a: 1 } : {})
     await expect(updateConfig(ok, 'default', c => c)).resolves.toEqual({ a: 1 })
   })

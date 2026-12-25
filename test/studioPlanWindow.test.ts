@@ -7,12 +7,14 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { settle as flush } from './hookHarness'
 import type { StudioView } from '../src/shared/studio'
 
 let root: Root
 let el: HTMLElement
 let acts: { op: string; [k: string]: unknown }[]
-let answer: (a: { op: string }) => { ok?: unknown; error?: string }
+type Reply = { ok?: unknown; error?: string }
+let answer: (a: { op: string }) => Reply | Promise<Reply>
 const PLAN = '../src/renderer/src/studio/Plan'
 const { Plan } = (await import(/* @vite-ignore */ PLAN)) as {
   Plan: (p: { v: StudioView; to?: string; focus?: { seq: number; beat: string } | null; onFocused?: () => void; onScene: (s: string) => void }) => null
@@ -56,9 +58,27 @@ const view = (o: Partial<StudioView> = {}): StudioView =>
     ...o
   }) as unknown as StudioView
 
-const flush = () => act(async () => await new Promise(r => setTimeout(r, 0)))
 const button = (text: string) => [...el.querySelectorAll('button')].find(b => b.textContent === text)!
 const draw = (v: StudioView) => act(() => root.render(createElement(Plan, { v, to: 'hermes-nahida', onScene: () => {} })))
+
+function pendingSave() {
+  let finish!: (reply: Reply) => void
+  const response = new Promise<Reply>(resolve => { finish = resolve })
+  answer = () => response
+  act(() => button('Save').click())
+  return async (reply: Reply) => {
+    finish(reply)
+    await flush()
+  }
+}
+
+function typeDraft(text: string) {
+  const box = el.querySelector('textarea')!
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, text)
+    box.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
 
 describe('the Plan tab', () => {
   it('opens on Start here with where the film stands above the page', () => {
@@ -81,6 +101,77 @@ describe('the Plan tab', () => {
     expect(acts.at(-1)).toMatchObject({ op: 'page-save', name: 'Start here', base: '# Beyond the Afterglow\n\nCuts land on the beat.' })
     expect(el.querySelector('.pg-error')?.textContent).toContain('Your words are still here')
     expect(el.querySelector('textarea')).not.toBeNull()
+  })
+
+  it('keeps writing after Save and bases the next save on the accepted text', async () => {
+    draw(view())
+    act(() => button('Edit').click())
+    typeDraft('Sent')
+    const finish = pendingSave()
+    typeDraft('Sent and still writing')
+    await finish({ ok: true })
+    expect(el.querySelector('textarea')?.value).toBe('Sent and still writing')
+    answer = () => ({ ok: true })
+    act(() => button('Save').click())
+    await flush()
+    expect(acts.at(-1)).toEqual({ op: 'page-save', name: 'Start here', text: 'Sent and still writing', base: 'Sent' })
+    expect(el.querySelector('textarea')).toBeNull()
+  })
+
+  it('sends a pending edit once and allows a retry after refusal', async () => {
+    draw(view())
+    act(() => button('Edit').click())
+    const finish = pendingSave()
+    act(() => button('Save').click())
+    act(() => el.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true })))
+    expect(acts).toHaveLength(1)
+    await finish({ error: 'Busy' })
+    expect(el.querySelector('.pg-error')?.textContent).toContain('Busy')
+    answer = () => ({ ok: true })
+    act(() => button('Save').click())
+    await flush()
+    expect(acts).toHaveLength(2)
+    expect(el.querySelector('textarea')).toBeNull()
+  })
+
+  it.each(['success', 'refusal'])('ignores an old %s after Cancel and a new edit', async result => {
+    draw(view())
+    act(() => button('Edit').click())
+    const finish = pendingSave()
+    act(() => button('Cancel').click())
+    act(() => button('Edit').click())
+    typeDraft('Replacement')
+    await finish(result === 'success' ? { ok: true } : { error: 'Old failure' })
+    expect(el.querySelector('textarea')?.value).toBe('Replacement')
+    expect(el.querySelector('.pg-error')).toBeNull()
+  })
+
+  it('leaves a different page alone after a pending save completes', async () => {
+    draw(view())
+    act(() => button('Edit').click())
+    const finish = pendingSave()
+    act(() => button('Scriptnot written').click())
+    act(() => button('Start writing').click())
+    typeDraft('Script draft')
+    await finish({ ok: true })
+    expect(el.querySelector('textarea')?.value).toBe('Script draft')
+  })
+
+  it('keeps a newly written page editable after a transport failure and protects its first save', async () => {
+    draw(view())
+    act(() => button('Scriptnot written').click())
+    act(() => button('Start writing').click())
+    typeDraft('New words')
+    answer = async () => { throw new Error('Disconnected') }
+    act(() => button('Save').click())
+    await flush()
+    expect(el.querySelector('.pg-error')?.textContent).toContain('Disconnected')
+    expect(el.querySelector('textarea')?.value).toBe('New words')
+    answer = () => ({ ok: true })
+    act(() => button('Save').click())
+    await flush()
+    expect(acts.at(-1)).toEqual({ op: 'page-save', name: 'Script', text: 'New words', base: '' })
+    expect(el.querySelector('textarea')).toBeNull()
   })
 
   it('shows an earlier version and brings it back', async () => {

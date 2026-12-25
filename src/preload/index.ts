@@ -1,16 +1,19 @@
+import { pendingInbox } from './listenPending'
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { BrowserAsk, BrowserClosed, BrowserGoAhead, BrowserNote, BrowserState } from '../shared/sharedBrowser'
+import type { BrowserAsk, BrowserAwayTask, BrowserClosed, BrowserGoAhead, BrowserNote, BrowserState } from '../shared/sharedBrowser'
 import {
   IPC,
   type AppIconChoice,
   type ConduitApi,
   type ConnectionStatus,
+  type DockedCallStart,
   type GatewayEventMessage,
   type KeptHost,
   type LiveSocketEvent,
   type MenuAction,
   type CallNoticeAction,
   type OpenChatRequest,
+  type PageNoticeEvent,
   type PairEvent,
   type PhoneSignInEvent,
   type PendingRequest,
@@ -18,6 +21,8 @@ import {
   type RpcOutcome
 } from '../shared/ipc'
 import type { PetOut, PetOutAction } from '../shared/petWindows'
+import type { GuestRevokedNotice } from '../shared/guestTypes'
+import type { DraftChange } from '../shared/composerDrafts'
 import { BACKUP_UNREADABLE, cleanBackup, markNonEmptyStorage, restoreStorage } from '../shared/storageBackup'
 
 // Before the page's scripts read it: local storage that came up empty gets the copy back (shared/storageBackup.ts).
@@ -62,6 +67,19 @@ function listen<T>(channel: string, listener: (value: T) => void): () => void {
   }
 }
 
+// The pending channels keep their state across subscriptions: a link taken for a host whose Shell unmounted
+// meanwhile is held for that host's next Shell and never handed to the stale one (listenPending.ts).
+const pendingInvites = pendingInbox<string>(() => ipcRenderer.invoke(IPC.guestTakeInvite))
+const pendingRevoked = pendingInbox<GuestRevokedNotice>(() => ipcRenderer.invoke(IPC.guestTakeRevoked))
+const pendingLinks = pendingInbox<string>(() => ipcRenderer.invoke(IPC.takeLinkUrl))
+// A held link whose host is gone (removed, or saved at another address) can never mount again: drop it when the
+// host list changes, instead of keeping it until the window closes.
+listen<ConnectionStatus>(IPC.statusChanged, status => {
+  if (!status.hosts) return
+  const urls = new Set(status.hosts.map(h => h.url))
+  pendingLinks.prune(scope => urls.has(scope))
+})
+
 class RpcError extends Error {
   constructor(
     message: string,
@@ -82,6 +100,7 @@ const api: ConduitApi = {
   saveStorage: backup => ipcRenderer.send(IPC.saveStorage, backup),
   composerDrafts: () => ipcRenderer.sendSync(IPC.composerDrafts) as ReturnType<NonNullable<ConduitApi['composerDrafts']>>,
   changeComposerDrafts: changes => ipcRenderer.sendSync(IPC.changeComposerDrafts, changes) as ReturnType<NonNullable<ConduitApi['changeComposerDrafts']>>,
+  onComposerDraftsChanged: listener => listen<DraftChange[]>(IPC.composerDraftsChanged, listener),
   claimRestartAsk: host => ipcRenderer.sendSync(IPC.restartAsk, host) as boolean,
   releaseRestartAsk: host => ipcRenderer.send(IPC.releaseRestartAsk, host),
   appIcon: ipcRenderer.sendSync(IPC.appIcon) as ConduitApi['appIcon'],
@@ -93,18 +112,24 @@ const api: ConduitApi = {
   setAskHostAtLaunch: on => ipcRenderer.invoke(IPC.setAskHost, on),
   studioOn: () => ipcRenderer.invoke(IPC.studioOn),
   setStudioOn: on => ipcRenderer.invoke(IPC.setStudioOn, on),
+  studioEncoder: () => ipcRenderer.invoke(IPC.studioEncoder),
+  setStudioEncoder: preference => ipcRenderer.invoke(IPC.setStudioEncoder, preference),
   workbenchOn: () => ipcRenderer.invoke(IPC.workbenchOn),
   setWorkbenchOn: on => ipcRenderer.invoke(IPC.setWorkbenchOn, on),
   onWorkbenchChanged: listener => listen<boolean>(IPC.workbenchChanged, listener),
   hideDock: () => ipcRenderer.invoke(IPC.hideDock),
   setHideDock: on => ipcRenderer.invoke(IPC.setHideDock, on),
+  menuBarIcon: () => ipcRenderer.invoke(IPC.menuBarIcon),
+  setMenuBarIcon: on => ipcRenderer.invoke(IPC.setMenuBarIcon, on),
   graphics: () => ipcRenderer.invoke(IPC.graphics),
   setGraphics: on => ipcRenderer.invoke(IPC.setGraphics, on),
   restartApp: () => ipcRenderer.send(IPC.restartApp),
   wake: {
+    guestListen: (id, action) => ipcRenderer.send(IPC.guestListen, id, action),
+    onGuestHeard: listener => listen(IPC.guestHeard, listener),
     models: () => ipcRenderer.invoke(IPC.wakeModels),
-    download: lang => ipcRenderer.invoke(IPC.wakeDownload, lang),
-    cancelDownload: () => ipcRenderer.send(IPC.wakeCancel),
+    download: (lang, callId) => ipcRenderer.invoke(IPC.wakeDownload, lang, callId),
+    cancelDownload: callId => ipcRenderer.send(IPC.wakeCancel, callId),
     remove: () => ipcRenderer.invoke(IPC.wakeRemove),
     modelCopy: () => ipcRenderer.invoke(IPC.wakeModelCopy),
     onModels: listener => listen(IPC.wakeModelsChanged, listener),
@@ -144,13 +169,15 @@ const api: ConduitApi = {
     ask: request => ipcRenderer.invoke(IPC.pcControlAsk, request),
     closeAsk: session => ipcRenderer.send(IPC.pcControlCloseAsk, session),
     run: request => ipcRenderer.invoke(IPC.pcControlRun, request),
+    talk: request => ipcRenderer.invoke(IPC.pcControlTalk, request),
     stoppedElsewhere: () => ipcRenderer.send(IPC.pcControlStoppedElsewhere),
     stop: () => ipcRenderer.send(IPC.pcControlStop),
     onState: listener => listen(IPC.pcControlChanged, listener),
     onStopped: listener => listen<void>(IPC.pcControlStopped, () => listener())
   },
   unlock: () => ipcRenderer.invoke(IPC.unlock),
-  probe: (url, headers) => ipcRenderer.invoke(IPC.probe, url, headers),
+  probe: (url, headers, certificate, editing) => ipcRenderer.invoke(IPC.probe, url, headers, certificate, editing),
+  readClientCertificate: (files, passphrase) => ipcRenderer.invoke(IPC.readClientCertificate, files, passphrase),
   checkCertificate: url => ipcRenderer.invoke(IPC.checkCertificate, url),
   saveCertificate: url => ipcRenderer.invoke(IPC.saveCertificate, url),
   saveHostFile: (path, profile) => ipcRenderer.invoke(IPC.saveHostFile, path, profile),
@@ -170,11 +197,16 @@ const api: ConduitApi = {
   linksOpenIn: () => ipcRenderer.invoke(IPC.linksOpenIn),
   setLinksOpenIn: where => ipcRenderer.invoke(IPC.setLinksOpenIn, where),
   saveBytes: (name, bytes) => ipcRenderer.invoke(IPC.saveBytes, name, bytes),
+  cardPicture: (html, width) => ipcRenderer.invoke(IPC.cardPicture, html, width),
   copyImage: bytes => ipcRenderer.invoke(IPC.copyImage, bytes),
   saveKanbanAttachment: (id, board, filename) => ipcRenderer.invoke(IPC.saveKanbanAttachment, id, board, filename),
   saveChatExport: (id, profile, title) => ipcRenderer.invoke(IPC.saveChatExport, id, profile, title),
   signIn: request => ipcRenderer.invoke(IPC.signIn, request),
   cancelSignIn: () => ipcRenderer.invoke(IPC.cancelSignIn),
+  cloudStatus: read => ipcRenderer.invoke(IPC.cloudStatus, read),
+  cloudSignIn: () => ipcRenderer.invoke(IPC.cloudSignIn),
+  cloudCancelSignIn: () => ipcRenderer.invoke(IPC.cloudCancelSignIn),
+  cloudSignOut: () => ipcRenderer.invoke(IPC.cloudSignOut),
   editHost: (from, request) => ipcRenderer.invoke(IPC.editHost, from, request),
   signOut: () => ipcRenderer.invoke(IPC.signOut),
   switchHost: (url: string) => ipcRenderer.invoke(IPC.switchHost, url),
@@ -185,7 +217,7 @@ const api: ConduitApi = {
   onKeptChatsChanged: listener => listen<string>(IPC.keptChatsChanged, listener),
   setCombined: (url, on) => ipcRenderer.invoke(IPC.setCombined, url, on),
   renameHost: (url, name) => ipcRenderer.invoke(IPC.renameHost, url, name),
-  keptHttp: (url, path, method, body) => ipcRenderer.invoke(IPC.keptHttp, url, path, method, body),
+  keptHttp: (url, path, method, body, timeoutMs) => ipcRenderer.invoke(IPC.keptHttp, url, path, method, body, timeoutMs),
   keptRpc: (url, method, params) => ipcRenderer.invoke(IPC.keptRpc, url, method, params),
   reconnect: () => ipcRenderer.invoke(IPC.reconnect),
   async rpc<T>(method: string, params?: Record<string, unknown>) {
@@ -199,10 +231,28 @@ const api: ConduitApi = {
     return outcome.result
   },
   rpcOutcome: (method, params, host) => ipcRenderer.invoke(IPC.rpc, method, params, host),
-  httpOutcome: (method, path, body, timeoutMs, host, ticket) => ipcRenderer.invoke(IPC.http, method, path, body, timeoutMs, host, ticket),
+  httpOutcome: async (method, path, body, timeoutMs, host, ticket) => {
+    if (typeof body !== 'function') return ipcRenderer.invoke(IPC.http, method, path, body, timeoutMs, host, ticket)
+    // Keep the renderer callback in this frame, never serialize it or freeze
+    // a memory-bearing body while main waits for a credential or retry.
+    const id = crypto.randomUUID()
+    const stop = listen<{ ticket: string; attempt: string }>(IPC.voiceHttpBody, request => {
+      if (request.ticket !== id) return
+      try {
+        ipcRenderer.send(IPC.voiceHttpBody, request.attempt, body())
+      } catch {
+        ipcRenderer.send(IPC.voiceHttpBody, request.attempt, null)
+      }
+    })
+    try {
+      return await ipcRenderer.invoke(IPC.http, method, path, undefined, timeoutMs, host, ticket, id)
+    } finally {
+      stop()
+    }
+  },
   httpCancel: ticket => ipcRenderer.send(IPC.httpCancel, ticket),
   pluginRelease: () => ipcRenderer.invoke(IPC.pluginRelease),
-  liveOpen: (path, query) => ipcRenderer.invoke(IPC.liveOpen, path, query),
+  liveOpen: (path, query, host) => ipcRenderer.invoke(IPC.liveOpen, path, query, host),
   liveOpenMinted: path => ipcRenderer.invoke(IPC.liveOpenMinted, path),
   pageUrl: (html, storage) => ipcRenderer.invoke(IPC.pageUrl, html, storage),
   hostPageKey: () => ipcRenderer.invoke(IPC.hostPageKey),
@@ -212,6 +262,37 @@ const api: ConduitApi = {
   screenOpen: (path, ticket) => ipcRenderer.invoke(IPC.screenOpen, path, ticket),
   liveClose: (id, code) => ipcRenderer.send(IPC.liveClose, id, code),
   onLive: listener => listen<LiveSocketEvent>(IPC.liveEvent, listener),
+  guest: {
+    available: () => ipcRenderer.invoke(IPC.guestAvailable),
+    owners: () => ipcRenderer.invoke(IPC.guestOwners),
+    readInvite: text => ipcRenderer.invoke(IPC.guestReadInvite, text),
+    join: text => ipcRenderer.invoke(IPC.guestJoin, text),
+    resetUnreadable: () => ipcRenderer.invoke(IPC.guestResetUnreadable),
+    turns: owner => ipcRenderer.invoke(IPC.guestTurns, owner),
+    classicGrant: (owner, bot) => ipcRenderer.invoke(IPC.guestClassicGrant, owner, bot),
+    classicSend: (owner, chat, bot, text, marker) => ipcRenderer.invoke(IPC.guestClassicSend, owner, chat, bot, text, marker),
+    bots: owner => ipcRenderer.invoke(IPC.guestBots, owner),
+    chats: (owner, bot) => ipcRenderer.invoke(IPC.guestChats, owner, bot),
+    page: (owner, chat, before) => ipcRenderer.invoke(IPC.guestPage, owner, chat, before),
+    send: (owner, chat, bot, text, retryOf, uploads, voice, sendId) =>
+      ipcRenderer.invoke(IPC.guestSend, owner, chat, bot, text, retryOf ?? null, uploads ?? [], voice ?? null, sendId ?? null),
+    cancelSend: (owner, sendId) => ipcRenderer.invoke(IPC.guestCancelSend, owner, sendId),
+    stage: (owner, name, mime, base64) => ipcRenderer.invoke(IPC.guestStage, owner, name, mime, base64),
+    unstage: (owner, upload) => ipcRenderer.invoke(IPC.guestUnstage, owner, upload),
+    file: (owner, file) => ipcRenderer.invoke(IPC.guestFile, owner, file),
+    avatar: (owner, bot) => ipcRenderer.invoke(IPC.guestAvatar, owner, bot),
+    saveFile: (owner, file) => ipcRenderer.invoke(IPC.guestSaveFile, owner, file),
+    setNotify: (owner, on) => ipcRenderer.invoke(IPC.guestSetNotify, owner, on),
+    stop: (owner, turn) => ipcRenderer.invoke(IPC.guestStop, owner, turn),
+    answer: (owner, turn, prompt, choice) => ipcRenderer.invoke(IPC.guestAnswer, owner, turn, prompt, choice),
+    sync: (owner, turn, after) => ipcRenderer.invoke(IPC.guestSync, owner, turn, after),
+    leave: owner => ipcRenderer.invoke(IPC.guestLeave, owner),
+    onTurn: listener => listen(IPC.guestTurn, listener),
+    onRevoked: listener => pendingRevoked(wake => listen(IPC.guestRevoked, wake), listener),
+    onOwners: listener => listen<void>(IPC.guestOwnersChanged, () => listener()),
+    onInvite: listener => pendingInvites(wake => listen(IPC.guestInvite, wake), listener),
+    onSendProgress: listener => listen(IPC.guestSendProgress, listener),
+  },
   pairStart: () => ipcRenderer.invoke(IPC.pairStart),
   pairConfirm: () => ipcRenderer.invoke(IPC.pairConfirm),
   pairCancel: () => ipcRenderer.invoke(IPC.pairCancel),
@@ -239,6 +320,7 @@ const api: ConduitApi = {
   pageWatched: () => ipcRenderer.invoke(IPC.pageWatched),
   computerInUse: () => ipcRenderer.invoke(IPC.computerInUse),
   dockedToPane: message => ipcRenderer.sendToHost(IPC.dockedToPane, message),
+  onDockedCallStart: listener => listen<DockedCallStart>(IPC.dockedCallStart, listener),
   onDockedShown: listener => listen<boolean>(IPC.dockedShown, listener),
   closeChatWindows: ids => ipcRenderer.send(IPC.closeChatWindows, ids),
   chatWindows: () => ipcRenderer.invoke(IPC.chatWindows),
@@ -268,6 +350,9 @@ const api: ConduitApi = {
     onReveal: listener => listen<string>(IPC.browserReveal, listener),
     onClosed: listener => listen<BrowserClosed>(IPC.browserClosed, listener),
     noteChat: chat => ipcRenderer.send(IPC.browserChat, chat),
+    away: () => ipcRenderer.invoke(IPC.browserAway),
+    onAway: listener => listen<BrowserAwayTask[]>(IPC.browserAway, listener),
+    showAway: key => ipcRenderer.send(IPC.browserShowAway, key),
     viewing: key => ipcRenderer.invoke(IPC.browserViewing, key),
     voice: ask => ipcRenderer.invoke(IPC.browserVoice, ask),
     clear: key => ipcRenderer.invoke(IPC.browserClear, key),
@@ -296,7 +381,9 @@ const api: ConduitApi = {
   onPetWindowState: listener => listen<PetOut>(IPC.petWindowState, listener),
   sizePetWindow: size => ipcRenderer.send(IPC.petWindowSize, size),
   dragPetWindow: (phase, point) => ipcRenderer.send(IPC.petWindowDrag, phase, point),
-  actOnPetWindow: what => ipcRenderer.send(IPC.petWindowAct, what),
+  actOnPetWindow: (what, host, line) => ipcRenderer.send(IPC.petWindowAct, what, host, line),
+  holdPetWindow: still => ipcRenderer.send(IPC.petWindowHold, still),
+  onPetWindowWalk: listener => listen<-1 | 0 | 1>(IPC.petWindowWalk, listener),
   hotkey: which => ipcRenderer.invoke(IPC.hotkey, which),
   setHotkey: (which, accelerator) => ipcRenderer.invoke(IPC.setHotkey, which, accelerator),
   setHotkeyRecording: on => ipcRenderer.send(IPC.hotkeyRecording, on),
@@ -313,12 +400,16 @@ const api: ConduitApi = {
   studioBeside: (host, profile) => ipcRenderer.invoke(IPC.studioBeside, host, profile),
   studioBesideNote: (id, note) => ipcRenderer.invoke(IPC.studioBesideNote, id, note),
   onStudioBesideChanged: listener => listen<string>(IPC.studioBesideChanged, listener),
-  takeLinkUrl: () => ipcRenderer.invoke(IPC.takeLinkUrl),
-  onLinkUrl: listener => listen<string>(IPC.linkUrl, listener),
+  onLinkUrl: (host, listener) => pendingLinks(wake => listen(IPC.linkUrl, wake), listener, host),
   callNotice: {
     show: notice => ipcRenderer.send(IPC.callNoticeShow, notice),
     close: id => ipcRenderer.send(IPC.callNoticeClose, id),
     onAction: listener => listen<CallNoticeAction>(IPC.callNoticeAction, listener)
+  },
+  notice: {
+    show: notice => ipcRenderer.send(IPC.noticeShow, notice),
+    close: id => ipcRenderer.send(IPC.noticeClose, id),
+    onEvent: listener => listen<PageNoticeEvent>(IPC.noticeEvent, listener)
   },
   window: {
     minimize: () => ipcRenderer.send(IPC.windowMinimize),

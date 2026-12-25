@@ -47,7 +47,7 @@ function pagePath(storedId: string, profile: string | undefined, offset: number)
 
 /** Whether the rows draw something of the user's or a reply's, not only tool steps. */
 function hasWords(rows: HistoryRow[]): boolean {
-  return fromHistory(rows).some(item => item.kind === 'user' || item.kind === 'assistant')
+  return fromHistory(rows).some(item => item.kind === 'user' || (item.kind === 'assistant' && !item.commentaryOf))
 }
 
 /**
@@ -129,7 +129,7 @@ export async function olderRows(
 /** What a chat opened on its newest stored page draws above them: the note saying why, when Hermes refused the whole resume, then the rows. */
 export function newestPageItems(rows: HistoryRow[], tooLong = false): TranscriptItem[] {
   const note: TranscriptItem[] = tooLong
-    ? [{ kind: 'notice', key: 'long-chat', text: t('This chat is too long to open whole, so Conduit shows its newest messages.'), tone: 'info' }]
+    ? [{ kind: 'notice', key: 'long-chat', text: t('This chat is too long to open whole, so CollaborativeIA shows its newest messages.'), tone: 'info' }]
     : []
   return [...note, ...fromHistory(rows)]
 }

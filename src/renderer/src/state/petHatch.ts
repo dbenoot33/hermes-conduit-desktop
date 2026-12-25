@@ -6,10 +6,14 @@
  * One hatching at a time, kept here rather than in the picker, so closing Settings mid-way and opening it again
  * finds it where it was; it can take many minutes. Hermes streams the looks (`pet.generate.progress`) and the
  * rows it draws (`pet.hatch.progress`).
+ *
+ * It stays pinned to the dashboard it was started on (`host`): after a switch to another Hermes, main refuses its
+ * calls instead of sending the first Hermes' tokens and slugs to the one shown now (issue 1312's fence).
  */
 import { atom } from 'nanostores'
 import { t } from '../../../shared/i18n'
-import { gateway } from '../gateway'
+import { HOST_NOT_SHOWN } from '../../../shared/ipc'
+import { pinnedRpc } from '../gateway'
 import { isMissingMethod } from './missingMethod'
 import { rereadPets, type PetInfo } from './pets'
 
@@ -26,6 +30,8 @@ export interface PetHatch {
   profile: string
   /** That bot's name as people see it, for a hatch shown from another bot's picker. */
   botTitle: string
+  /** The dashboard it was started on: its calls stay pinned to it, refused once another is shown. */
+  host: string
   prompt: string
   reference: string | null
   token: string | null
@@ -45,6 +51,7 @@ const IDLE: PetHatch = {
   step: 'idle',
   profile: '',
   botTitle: '',
+  host: '',
   prompt: '',
   reference: null,
   token: null,
@@ -103,9 +110,9 @@ export function hatchStageText(frame: { event?: unknown; state?: unknown; done?:
 }
 
 /** Whether this Hermes has an image model that can draw a pet. Unknown (an older Hermes, a failed read) says yes; the draft says otherwise. */
-export async function canHatch(profile: string): Promise<boolean> {
+export async function canHatch(profile: string, host?: string): Promise<boolean> {
   try {
-    const answer = await gateway.rpc<{ available?: boolean } | null>('pet.generate.status', { profile })
+    const answer = await pinnedRpc(host)<{ available?: boolean } | null>('pet.generate.status', { profile })
     return answer?.available !== false
   } catch (error) {
     return !isMissingMethod(error)
@@ -122,10 +129,34 @@ function listen(type: string, take: (payload: Record<string, unknown>) => void):
   })
 }
 
-const failure = (error: unknown) => (error instanceof Error ? error.message : String(error))
+/** A call refused because another Hermes is shown (main's fence): its reason code says so, never its wording. */
+const refusedOnHost = (error: unknown) => (error as { reason?: unknown } | null)?.reason === HOST_NOT_SHOWN
 
-/** Four first looks for the bot's new pet, from words, a picture or both. A hatched pet not yet kept goes first. */
-export async function draftPet(profile: string, prompt: string, reference: string | null, botTitle = profile): Promise<void> {
+/** A refusal is stored as its reason code, not its message, so rewording it can't turn it into a hatch failure. */
+const failure = (error: unknown) =>
+  refusedOnHost(error) ? HOST_NOT_SHOWN : error instanceof Error ? error.message : String(error)
+
+/** Whether a stored hatch error is a host refusal: the away note already names that, not a hatch failure. */
+export function isHostRefusal(error: string | null | undefined): boolean {
+  return error === HOST_NOT_SHOWN
+}
+
+/** Drops a stored hatch error: a refusal is stale once the hatch's own Hermes is shown again. */
+export function clearHatchError(): void {
+  if ($petHatch.get().error !== null) patch({ error: null })
+}
+
+/**
+ * Four first looks for the bot's new pet, from words, a picture or both. A hatched pet not yet kept goes first.
+ * `host`: the dashboard it's started from; every later call of this hatch stays pinned to it.
+ */
+export async function draftPet(
+  profile: string,
+  prompt: string,
+  reference: string | null,
+  botTitle = profile,
+  host?: string
+): Promise<void> {
   const words = prompt.trim()
   if (!words && !reference) return
   await letGo()
@@ -135,6 +166,7 @@ export async function draftPet(profile: string, prompt: string, reference: strin
     step: 'drafting',
     profile,
     botTitle,
+    host: host ?? '',
     prompt: words,
     reference
   })
@@ -149,7 +181,7 @@ export async function draftPet(profile: string, prompt: string, reference: strin
     })
   })
   try {
-    const answer = await gateway.rpc<{
+    const answer = await pinnedRpc(host)<{
       ok?: boolean
       token?: string
       drafts?: PetDraft[]
@@ -201,8 +233,9 @@ export async function hatchPet(): Promise<void> {
     const stage = hatchStageText(frame)
     if (stage) patch({ stage })
   })
+  const rpc = pinnedRpc(now.host)
   try {
-    const answer = await gateway.rpc<{
+    const answer = await rpc<{
       ok?: boolean
       slug?: string
       displayName?: string
@@ -218,7 +251,7 @@ export async function hatchPet(): Promise<void> {
     })
     if (mine !== round) {
       // Stopped while Hermes went on: what it made is let go.
-      if (answer?.slug) void gateway.rpc('pet.remove', { profile: now.profile, slug: answer.slug }).catch(() => {})
+      if (answer?.slug) void rpc('pet.remove', { profile: now.profile, slug: answer.slug }).catch(() => {})
       return
     }
     if (!answer?.ok || !answer.slug) throw new Error(t('Hermes didn’t hatch it.'))
@@ -246,7 +279,7 @@ export async function keepHatched(): Promise<void> {
   if (now.step !== 'hatched' || !now.pet) return
   patch({ step: 'keeping', error: null })
   try {
-    await gateway.rpc('pet.select', {
+    await pinnedRpc(now.host)('pet.select', {
       profile: now.profile,
       slug: now.pet.slug
     })
@@ -261,11 +294,12 @@ export async function keepHatched(): Promise<void> {
 export async function letGo(): Promise<void> {
   const now = $petHatch.get()
   round++
+  const rpc = pinnedRpc(now.host)
   const stops = now.step === 'drafting' ? now.token : now.step === 'hatching' ? now.cancel : null
-  if (stops) void gateway.rpc('pet.cancel', { profile: now.profile, token: stops }).catch(() => {})
+  if (stops) void rpc('pet.cancel', { profile: now.profile, token: stops }).catch(() => {})
   if ((now.step === 'hatched' || now.step === 'keeping') && now.pet) {
     try {
-      await gateway.rpc('pet.remove', { profile: now.profile, slug: now.pet.slug })
+      await rpc('pet.remove', { profile: now.profile, slug: now.pet.slug })
     } catch (error) {
       // Still installed: it stays here, saying so, to be let go again or kept.
       patch({ step: 'hatched', error: failure(error) })

@@ -82,7 +82,7 @@ export function WakePhraseSettings({ host, profile }: { host: string; profile: s
       </label>
       <p className="meta settings-caption">
         {t(
-          'Say the phrase while Conduit is open to start voice on this profile, in whichever voice mode it uses. Listening runs on this computer with an offline speech model, and stops during calls and while Conduit is hidden.'
+          'Say the phrase while CollaborativeIA is open to start voice on this profile, in whichever voice mode it uses. Listening runs on this computer with an offline speech model, and stops during calls and while CollaborativeIA is hidden.'
         )}
       </p>
       {enabled ? (
@@ -148,7 +148,7 @@ export function WakePhraseSettings({ host, profile }: { host: string; profile: s
               onBlur={() => save(phrasesOf(text))}
             />
             <p className="meta">
-              {t('Use at least two words, such as "{phrase}". Add a second spelling if Conduit mishears a name.', { phrase: suggestion })}{' '}
+              {t('Use at least two words, such as "{phrase}". Add a second spelling if CollaborativeIA mishears a name.', { phrase: suggestion })}{' '}
               {t('One phrase per line.')}
             </p>
             {lines.some(line => !isUsableWakePhrase(line)) ? <p className="meta warns">{t('Phrases with a single word are ignored.')}</p> : null}

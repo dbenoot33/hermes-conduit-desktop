@@ -27,7 +27,7 @@ export function CombineDashboardsSetting({ hosts }: { hosts: HostSummary[] }) {
         ))}
         <p className="meta">
           {t(
-            'Combined dashboards connect when Conduit opens, up to twelve at a time, and stay connected while you use another one, so switching between them is quick. One that needs you to sign in waits until you open it. Switch on two or more.'
+            'Combined dashboards connect when CollaborativeIA opens, up to twelve at a time, and stay connected while you use another one, so switching between them is quick. One that needs you to sign in waits until you open it. Switch on two or more.'
           )}
         </p>
       </dd>

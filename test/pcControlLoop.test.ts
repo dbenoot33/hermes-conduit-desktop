@@ -136,3 +136,34 @@ describe('Control from Hermes, an action running as the dashboard changes', () =
     hook.unmount()
   })
 })
+
+describe('Control from Hermes for another combined dashboard’s bots (#3280 audit)', () => {
+  it('polls and answers through the far host’s http, never the dashboard showing', async () => {
+    const farCalls: string[] = []
+    let farServed = false
+    const far = {
+      http: async (method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown) => {
+        farCalls.push(`${method} ${path.split('?')[0]}`)
+        if (path.includes('/capabilities')) return { capabilities: ['pc-control'] }
+        if (method === 'GET' && path.includes('/pc/next')) {
+          if (farServed) return new Promise(() => {})
+          farServed = true
+          return { requests: [{ id: 'f1', session: 's1', chat: 'c1', action: 'type', args: { text: 'hi' }, needs_ok: false }] }
+        }
+        if (method === 'POST' && path.includes('/pc/result')) farCalls.push(JSON.stringify(body))
+        return {}
+      }
+    }
+    // The dashboard showing would serve r1 through gateway.http: it must not be asked.
+    served = true
+    const hook = renderHook(() => usePcControl(true, 'far', 'far', bots, state('far'), far), {})
+    for (let i = 0; i < 6; i++) await settle()
+    expect(runs).toBe(1)
+    finishRun({ ok: true })
+    for (let i = 0; i < 3; i++) await settle()
+    expect(farCalls.some(c => c.startsWith('GET /api/plugins/conduit_push/pc/next'))).toBe(true)
+    expect(farCalls).toContain(JSON.stringify({ computer: 'pc1', id: 'f1', result: { ok: true } }))
+    expect(results).toEqual([])
+    hook.unmount()
+  })
+})

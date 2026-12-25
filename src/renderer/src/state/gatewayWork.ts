@@ -186,7 +186,7 @@ export function restartNowSteps(host: RestartNowHost, pauseMs = 2_000): RestartN
         const status = code(e)
         if (status === 501)
           return t(
-            'Conduit can only force a restart for a gateway that systemd runs. Run hermes gateway stop, then hermes gateway start, on the host.'
+            'CollaborativeIA can only force a restart for a gateway that systemd runs. Run hermes gateway stop, then hermes gateway start, on the host.'
           )
         if (typeof status === 'number' && status >= 400 && status < 600) return message(e)
       }

@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { gateway } from '../gateway'
 import {
+  keepShown,
   newestReplySpeed,
   parseReplySpeeds,
+  replyProviderShown,
   replySpeedInComposer,
   replySpeedShown,
   replySpeedsPath,
@@ -20,6 +22,11 @@ export function useReplySpeedInComposer(): boolean {
   return useSyncExternalStore(subscribeReplySpeedShown, replySpeedInComposer)
 }
 
+/** Settings > Chat > Show provider, following a change made in this window or another. */
+export function useReplyProviderShown(): boolean {
+  return useSyncExternalStore(subscribeReplySpeedShown, replyProviderShown)
+}
+
 /** The composer's reply speed chip: the newest finished reply's speed, `stale` (dimmed) until the next one is measured. */
 export interface ComposerReplySpeed {
   rate: number
@@ -27,7 +34,7 @@ export interface ComposerReplySpeed {
 }
 
 export interface ShownReplySpeeds {
-  /** Each reply's, while Show reply speed is on. */
+  /** Each reply's, while Show reply speed or Show provider is on: only what a switch on shows. */
   rows?: ReplySpeeds
   /** The composer chip's, while Show reply speed in the composer is on. */
   composer?: ComposerReplySpeed
@@ -56,7 +63,8 @@ export function useReplySpeeds(
 ): ShownReplySpeeds {
   const shown = useReplySpeedShown()
   const inComposer = useReplySpeedInComposer()
-  const reading = shown || inComposer
+  const providerShown = useReplyProviderShown()
+  const reading = shown || inComposer || providerShown
   const scope = `${profile ?? ''}\n${sessionId ?? ''}`
   const [read, setRead] = useState<Read>({ scope, fresh: false })
   const scopeRef = useRef(scope)
@@ -113,9 +121,15 @@ export function useReplySpeeds(
         ? { rate: kept.current.rate, stale: true }
         : undefined
 
-  return { rows: shown ? speeds : undefined, composer }
+  const rows = useMemo(
+    () => (speeds && (shown || providerShown) ? keepShown(speeds, shown, providerShown) : undefined),
+    [speeds, shown, providerShown]
+  )
+  return { rows, composer }
 }
 
 function dropUnsaved(read: Read): Read {
-  return read.speeds?.unsaved != null ? { ...read, speeds: { ...read.speeds, unsaved: undefined } } : read
+  return read.speeds?.unsaved != null || read.speeds?.unsavedProviders != null
+    ? { ...read, speeds: { ...read.speeds, unsaved: undefined, unsavedProviders: undefined } }
+    : read
 }

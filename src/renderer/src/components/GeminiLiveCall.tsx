@@ -29,6 +29,7 @@ import {
   joinSpoken,
   type ScreenCard
 } from '../state/liveCall'
+import { ASK_THREAD_CLAIM_NOTE, LiveWorkClaim } from '../state/liveWorkClaim'
 import {
   DEFAULT_MODEL,
   INPUT_RATE,
@@ -64,6 +65,7 @@ import {
   DEFAULT_MODEL as QWEN_MODEL,
   DEFAULT_VOICE as QWEN_VOICE,
   QwenAdapter,
+  callVoice,
   QwenIdleClose,
   QwenLiveError,
   TOKEN_PATH as QWEN_TOKEN_PATH,
@@ -80,12 +82,15 @@ import { ANSWER_APPROVAL, ANSWER_QUESTION, answerApproval, answerQuestion, reque
 import { Icon } from './icons'
 import { MicLevelBars } from './MicLevelBars'
 import { openingTurn } from '../state/liveGreeting'
+import { briefBlock, briefOpeningTurn, type CallBrief } from '../state/callBrief'
 import { AskFirst, SEND_REQUEST, SET_ASK_FIRST, liveAsksFirst, switchedNote } from '../state/askFirst'
 import { AskFirstButton } from './AskFirstButton'
 import { CallCards } from './CallCards'
 import { FIND_CHAT, READ_CHAT, chatFinder } from '../state/chatFinder'
 import { pictureNoteText, type PictureNote, imageFrame } from '../state/callPicture'
 import { CANCEL_JOB, INTERRUPT_JOB, LIST_JOBS, START_JOB, VoiceJobs, type VoiceJob } from '../state/voiceJobs'
+import { useChatReports, type ChatReport } from '../state/chatReports'
+import { workstreamToolResponse, type WorkstreamSendResult } from '../state/workstreamCall'
 import { RECONNECT_ATTEMPTS, isRefusalClose, isResumptionLost, reconnectDelayMs, rejoinPrompt } from '@shared/liveReconnect'
 import { LiveHandoff } from '@shared/liveHandoff'
 import { askedQuestionsForCall } from '../state/askedForCalls'
@@ -93,6 +98,7 @@ import { NO_PHONE_READS, loadPhoneReads, phoneTool, type PhoneReads } from '../s
 import { NO_CALL_BROWSER, callBrowserBlock, callTool, loadCallBrowser, withCallBrowser, type CallBrowser } from '../state/callBrowser'
 import { ECHO_TAIL_MS, SpeakerGate, echoDelay, micLatency, talksOver } from '../state/speakerGate'
 import { CallGap, gapNote, playDropCue } from '../state/callGap'
+import { applyCorrections } from '../state/dictationVocabulary'
 
 interface Props {
   profile?: string
@@ -114,6 +120,8 @@ interface Props {
   turnsDone: number
   /** The chat's newest reply. */
   lastReply: string | null
+  /** The chat's newest visible words, including display progress notes, for an explicit read-last. */
+  readableReply?: string | null
   /** Why the request's turn failed, when it gave no reply: the model tells it (hermes-conduit issue 4376). */
   lastFailure?: string | null
   onEnd: () => void
@@ -135,6 +143,17 @@ interface Props {
   resume?: CallResume
   /** The ring of a call from Hermes this call answers, sent with its save. */
   ringId?: string | null
+  /** Why Hermes called, for a call answered from its ring: the call opens by saying so (issue 2040). */
+  brief?: CallBrief | null
+  /** The call's own id, shared by its voice save and its jobs' adoption. */
+  callId?: string
+  /** The chat this call is kept with for its jobs' adoption; none for a scheduled run's own chat. */
+  keepChatId?: string | null
+  /** Coordinator reports arriving in the Bot Chat while the call runs. */
+  reports?: ChatReport[]
+  onReportSpoken?: (id: string) => void
+  /** Sends an explicit request into the workstream this call is kept with; null when its chat isn't one. */
+  sendToCallWorkstream?: (request: string) => Promise<WorkstreamSendResult | null>
 }
 
 /** What the call says, by provider: each a literal key, so translations find it. */
@@ -186,6 +205,7 @@ export function GeminiLiveCall({
   running,
   turnsDone,
   lastReply,
+  readableReply = lastReply,
   lastFailure,
   onEnd,
   modeMenu,
@@ -196,7 +216,13 @@ export function GeminiLiveCall({
   provider = 'gemini',
   requests = [],
   resume,
-  ringId
+  ringId,
+  brief = null,
+  callId: callIdProp,
+  keepChatId,
+  reports = [],
+  onReportSpoken,
+  sendToCallWorkstream
 }: Props) {
   const qwen = provider === 'qwen'
   const copy = COPY[provider]
@@ -214,6 +240,8 @@ export function GeminiLiveCall({
   const finder = useRef(chatFinder(profile))
   const [jobList, setJobList] = useState<VoiceJob[]>([])
   const jobs = useRef<VoiceJobs | null>(null)
+  // The call's id, owned by ChatCall and shared with its save and its adopts.
+  const callId = useRef(callIdProp ?? resume?.callId ?? newCallId())
   // "Call me when it's done": the call's jobs and its request in the chat, as they run.
   const callbacks = useRef<CallBacks | null>(null)
   const chatRequest = useRef<CallWork | null>(null)
@@ -235,13 +263,17 @@ export function GeminiLiveCall({
       }
     )
     jobs.current = kept
-    // Jobs an earlier call in this chat left come back; this call's are kept with it.
-    kept.keepWith(chatId)
     return () => {
       kept.dispose()
       void asked.hangUp()
     }
   }, [])
+  // Jobs an earlier call in this chat left come back; this call's are kept with it and its call. A call in a new
+  // chat learns its chat id after the first send, so bind then as well.
+  useEffect(() => {
+    const keepChat = keepChatId === undefined ? chatId : keepChatId
+    jobs.current?.keepWith(keepChat, keepChat ? callId.current : null)
+  }, [chatId, keepChatId])
 
   const socket = useRef<string | null>(null)
   // The steps Diagnostics shows for the last Qwen Live call: kinds and levels, never words.
@@ -295,8 +327,18 @@ export function GeminiLiveCall({
   // This turn's words, kept as the call's turns when it completes.
   const heard = useRef('')
   const spoken = useRef('')
+  // The user's request the model talks about but never hands over (hermes-conduit issue 5324).
+  const claim = useRef(new LiveWorkClaim())
+  // How much of this turn's words it has read: a reply the user cut into is read then, not at its turn's end.
+  const judged = useRef(0)
+  const judge = () => {
+    claim.current.said(spoken.current.slice(judged.current))
+    judged.current = spoken.current.length
+  }
   // Messages for calls that are no longer open, sent once the conversation is quiet.
   const updates = useRef<string[]>([])
+  // Coordinator reports from the Bot Chat, relayed once the conversation is quiet.
+  const reportSent = useChatReports(reports, onReportSpoken, prompt => { updates.current.push(prompt); return true }, !ended.current, updates.current)
   // Requests for Hermes, one at a time in the chat, each with the ask_thread call it answers.
   const queue = useRef<{ request: string; call: string }[]>([])
   const active = useRef<{ from: number; at: number; started: boolean; call: string } | null>(null)
@@ -304,8 +346,8 @@ export function GeminiLiveCall({
   // A held request's send_request is answered under its own name.
   const callNames = useRef(new Map<string, string>())
   // The latest props, for the socket's handlers.
-  const live = useRef({ running, turnsDone, lastReply, onSay, chatId, sideChatId, requestChatId, requests })
-  live.current = { running, turnsDone, lastReply, onSay, chatId, sideChatId, requestChatId, requests }
+  const live = useRef({ running, turnsDone, lastReply: readableReply, onSay, chatId, sideChatId, requestChatId, requests, sendToCallWorkstream })
+  live.current = { running, turnsDone, lastReply: readableReply, onSay, chatId, sideChatId, requestChatId, requests, sendToCallWorkstream }
   // A side chat's first request makes its session: its watch, if the call asked for one, starts then.
   // The chat the requests run in, as it was last drawn: a request sent before the side chat was decided took the
   // home chat's turn count, while the chat it went into is the one its reply is matched against (issue 1501).
@@ -318,10 +360,11 @@ export function GeminiLiveCall({
   const told = useRef(new Set<string>())
   // The call's finished turns, kept with the chat when it ends.
   const record = useRef<CallTurn[]>([])
-  const callId = useRef(resume?.callId ?? newCallId())
   const resumed = useRef(resume)
   const saved = useRef(false)
-  const keep = (role: CallTurn['role'], text: string) => text.trim() && record.current.push({ role, text: text.trim(), at: Date.now() / 1000 })
+  // What the user said is saved with their corrections made (issue 4858).
+  const keep = (role: CallTurn['role'], text: string) =>
+    text.trim() && record.current.push({ role, text: role === 'user' ? applyCorrections(text.trim()) : text.trim(), at: Date.now() / 1000 })
   const save = () => {
     if (saved.current) return
     saved.current = true
@@ -340,6 +383,7 @@ export function GeminiLiveCall({
       // Dropped again while Hermes transcribed: the words go once the call is back.
       if (!ready.current || !socket.current) return gap.current.carry(words)
       keep('user', words)
+      claim.current.heard(words)
       addLine('user', words)
       closeLines()
       send(textTurn(gapNote(words)))
@@ -461,6 +505,7 @@ export function GeminiLiveCall({
 
   // A request's outcome: on its call while it's open, otherwise as a message once the conversation is quiet.
   const deliver = (call: string, text: string) => {
+    claim.current.told()
     if (openCalls.current.delete(call)) send(toolResponse(call, callNames.current.get(call) ?? ASK_THREAD, { status: 'done', result: text }, 'WHEN_IDLE'))
     else updates.current.push(text)
   }
@@ -476,26 +521,38 @@ export function GeminiLiveCall({
     if (answered.current.has(event.id)) return
     answered.current.add(event.id)
     trace.current?.step(`Tool call: ${event.name}`)
+    claim.current.acted(event.name)
     const answer = (result: Record<string, string>) => {
       trace.current?.step(`Tool answered: ${result.status ?? 'ok'}`)
       send(toolResponse(event.id, event.name, result, 'WHEN_IDLE'))
+    }
+    // A workstream's chat: its session takes the request, never a chat turn or job queued behind its question.
+    const routeWorkstream = async (request: string, said: string[]): Promise<boolean> => {
+      const routed = await live.current.sendToCallWorkstream?.(request)
+      if (ended.current) return true
+      if (!routed) return false
+      if (!routed.passedOn) askFirst.current.settle(said, { status: 'error' })
+      answer(workstreamToolResponse(routed))
+      return true
     }
     if (event.args.invalid_arguments) return answer(BAD_ARGUMENTS)
     switch (event.name) {
       case ASK_THREAD: {
         const request = (event.args.request ?? '').trim()
         if (!request) return answer(NO_REQUEST)
-        void askFirst.current.ask(ASK_THREAD, request).then(asked => {
+        void askFirst.current.ask(ASK_THREAD, request).then(async asked => {
           if (ended.current) return
           if ('held' in asked) return answer(asked.held)
+          if (await routeWorkstream(asked.request, asked.said)) return
           toChat(event.id, asked.request)
         })
         return
       }
       case SEND_REQUEST:
-        void askFirst.current.release().then(release => {
+        void askFirst.current.release().then(async release => {
           if (ended.current) return
           if (!release.send) return answer(release.result)
+          if (await routeWorkstream(release.request, release.said)) return
           if (release.tool === ASK_THREAD) {
             callNames.current.set(event.id, SEND_REQUEST)
             return toChat(event.id, release.request)
@@ -514,9 +571,10 @@ export function GeminiLiveCall({
         )
         return
       case START_JOB: {
-        void askFirst.current.ask(START_JOB, (event.args.instructions ?? '').trim()).then(asked => {
+        void askFirst.current.ask(START_JOB, (event.args.instructions ?? '').trim()).then(async asked => {
           if (ended.current) return
           if ('held' in asked) return answer(asked.held)
+          if (await routeWorkstream(asked.request, asked.said)) return
           void jobs.current?.start(asked.request).then(result => !ended.current && answer(askFirst.current.settle(asked.said, result)))
         })
         return
@@ -581,7 +639,7 @@ export function GeminiLiveCall({
   }
 
   const sendOpening = () => {
-    const opening = openingTurn()
+    const opening = brief ? briefOpeningTurn(brief) : openingTurn()
     if (opened.current || !opening) return
     opened.current = true
     trace.current?.step('Opening sent')
@@ -615,6 +673,7 @@ export function GeminiLiveCall({
         userSpokeAt.current = Date.now()
         askFirst.current.heard(event.text)
         heard.current += event.text
+        claim.current.heard(heard.current, { more: heard.current !== event.text })
         addLine('user', event.text)
         return
       case 'output':
@@ -630,6 +689,7 @@ export function GeminiLiveCall({
         return
       case 'interrupted':
         // The user cut in: playback stops now.
+        judge()
         stopPlayback()
         gate.current.replyEnded()
         userSpokeAt.current = Date.now()
@@ -644,8 +704,10 @@ export function GeminiLiveCall({
         gate.current.replyEnded()
         keep('user', heard.current)
         keep('assistant', spoken.current)
+        judge()
         heard.current = ''
         spoken.current = ''
+        judged.current = 0
         closeLines()
         return
       case 'toolCall':
@@ -682,7 +744,16 @@ export function GeminiLiveCall({
       const speaking = playing() || gate.current.replying
       if (!ending.current) setPhase(current => (current === 'failed' ? current : speaking ? 'speaking' : 'listening'))
       const quiet = !modelTurn.current && !working.current && !speaking && Date.now() - userSpokeAt.current > USER_QUIET_MS
-      if (quiet && !ending.current && updates.current.length) send(textTurn(updates.current.shift()!))
+      if (quiet && !ending.current && !updates.current.length && claim.current.take()) {
+        trace.current?.step('The model spoke of work it never handed over: told nothing ran')
+        updates.current.push(ASK_THREAD_CLAIM_NOTE)
+      }
+      if (quiet && !ending.current && updates.current.length) {
+        const update = updates.current.shift()!
+        if (update !== ASK_THREAD_CLAIM_NOTE) claim.current.told()
+        reportSent(update)
+        send(textTurn(update))
+      }
     }, 200)
     return () => window.clearInterval(timer)
   }, [])
@@ -745,12 +816,12 @@ export function GeminiLiveCall({
       if (asHandoff) return handoff.current.accept(opened.id, handoffToken)
       model = opened.model ?? (qwen ? QWEN_MODEL : DEFAULT_MODEL)
       // The voice picked here, else the host's.
-      voice = (qwen ? qwenVoice() : geminiVoice()) || opened.voice
+      voice = qwen ? callVoice(qwenVoice(), opened.voice, opened.tokenPlan === true) : geminiVoice() || opened.voice
       thinking = qwen || !modelThinks(model) || thinkingStalledRecently(model) ? null : geminiThinking()
       thinks.current = thinking !== null
       if (qwen) {
         const id = opened.id
-        adapter.current = new QwenAdapter(voice || QWEN_VOICE, event => window.conduit.liveSend(id, JSON.stringify(event)))
+        adapter.current = new QwenAdapter(voice || QWEN_VOICE, event => window.conduit.liveSend(id, JSON.stringify(event)), undefined, undefined, opened.tokenPlan === true)
       }
       socket.current = opened.id
       if (startedOpen) restartTimer()
@@ -980,7 +1051,7 @@ export function GeminiLiveCall({
           loadPhoneReads(profile, qwen ? 'qwen-live' : 'gemini-live'),
           loadCallBrowser()
         ])
-        const asked = await askedQuestionsForCall(profile)
+        const asked = (await askedQuestionsForCall(profile)) + (brief ? briefBlock(brief, false) : '')
         if (over()) return
         recall = memory.recall
         browserRef.current = browser
@@ -1023,7 +1094,7 @@ export function GeminiLiveCall({
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e)
         if (e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'SecurityError'))
-          fail(t("Conduit can't use the microphone. Allow it for Conduit in your computer's privacy settings, then try again."))
+          fail(t("CollaborativeIA can't use the microphone. Allow it for CollaborativeIA in your computer's privacy settings, then try again."))
         else if (e instanceof DOMException && e.name === 'NotFoundError') fail(t('No microphone found.'))
         else fail(message)
       }
@@ -1122,7 +1193,8 @@ export function GeminiLiveCall({
   // A picture on the call's chat: Gemini and Qwen are sent it as a frame, and hear that Hermes has it too.
   useEffect(() => {
     if (!pictureNote || ended.current) return
-    const seen = pictureNote.change === 'shown' && !!pictureNote.frame && ready.current && !!socket.current
+    // The Bailian Token Plan's qwen-audio takes voice only: it hears of the picture, unseen.
+    const seen = pictureNote.change === 'shown' && !!pictureNote.frame && ready.current && !!socket.current && adapter.current?.tokenPlan !== true
     if (seen) send(imageFrame(pictureNote.frame!))
     updates.current.push(pictureNoteText(pictureNote, seen))
   }, [pictureNote?.id])

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react'
 import { atEnd } from '../state/scrollEnd'
+import { applyCorrections, readVocabulary } from '../state/dictationVocabulary'
 
 export interface CallLine {
   id: number
@@ -19,6 +20,8 @@ export interface CallLine {
  */
 export function CallLines({ lines }: { lines: readonly CallLine[] }) {
   const list = useRef<HTMLOListElement>(null)
+  // Read once a render, not once a line.
+  const corrections = readVocabulary().corrections
   const following = useRef(true)
   const lastTop = useRef(0)
   /** The list's height at the last scroll it noted: shorter at a scroll event means lines left its front. */
@@ -54,7 +57,8 @@ export function CallLines({ lines }: { lines: readonly CallLine[] }) {
     >
       {lines.map(line => (
         <li key={line.id} className={line.who === 'user' ? 'voice-call-line said' : 'voice-call-line'}>
-          {line.text}
+          {/* What the user said, with their corrections made (issue 4858). */}
+          {line.who === 'user' ? applyCorrections(line.text, corrections) : line.text}
         </li>
       ))}
     </ol>

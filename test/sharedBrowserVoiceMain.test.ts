@@ -29,11 +29,17 @@ vi.mock('../src/main/sharedBrowserWindows', () => ({ createBrowserWindow: vi.fn(
 
 vi.mock('../src/main/sharedBrowser', () => ({
   SharedBrowser: class {
+    release = vi.fn()
     state = vi.fn()
     hasPanel = vi.fn()
     presents = vi.fn()
     openForBot = vi.fn()
     active = vi.fn()
+    // The bot's own tab (desktop#1928): these tests keep it the tab on screen.
+    botPage = vi.fn((key: string) => (this as unknown as { active: (key: string) => unknown }).active(key))
+    lookingAway = vi.fn(() => false)
+    claims = vi.fn()
+    drives = vi.fn()
     hands = vi.fn()
     paused = vi.fn(() => false)
     marking = vi.fn(() => false)

@@ -16,7 +16,7 @@ export const SPEECH_SERVER_STATUS_PATH = '/api/plugins/conduit_push/speech-serve
 export const SPEECH_SERVER_TEST_PATH = '/api/plugins/conduit_push/speech-server/test'
 export const SPEECH_SERVER_PRESETS_PATH = '/api/plugins/conduit_push/speech-server/presets'
 
-export const SPEECH_SERVER_MISSING = () => t('Update the Conduit plugin on your Hermes host to use your own speech server.')
+export const SPEECH_SERVER_MISSING = () => t('Update the CollaborativeIA plugin on your Hermes host to use your own speech server.')
 
 export interface SpeechServerStatus {
   configured: boolean

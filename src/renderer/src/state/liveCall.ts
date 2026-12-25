@@ -13,6 +13,7 @@ import { JOBS_RULE, JOB_TOOL_SPECS } from './voiceJobs'
 import { CALLBACK_SPEC } from './callbacks'
 import { phoneContextBlock, phoneToolsFirst, type PhoneTool } from './phoneReads'
 import { ASK_FIRST_RULE, ASK_FIRST_TOOL_SPECS, askFirstInstructions, liveAsksFirst } from './askFirst'
+import { vocabularyNote } from './dictationVocabulary'
 
 export const ASK_THREAD = 'ask_thread'
 export const READ_LAST_REPLY = 'read_last_reply'
@@ -198,6 +199,13 @@ const speechRule = (persona: string) =>
     : ''
 
 /**
+ * For the modes that acknowledge before they call (Gemini, Qwen): Grok and Local Live have their own wording, tied to
+ * ask_thread's answer. Without it a voice said "I've created the note" and called nothing (hermes-conduit issue 5324).
+ */
+export const WORK_CLAIMS_RULE =
+  "When the user asks for work on their own things (something to create, change, save, send or remember beyond this conversation), or corrects such a request, call the tool that does it (ask_thread when no other fits) in that same turn; what you can simply say aloud, like a joke or an idea, needs no tool. Saying you'll do it starts nothing, only the call does. Never say anything was started, created, changed, saved, sent or done unless a tool's result or an update from Conduit said so; if a tool returns an error, tell the user plainly."
+
+/**
  * The instructions for a call attached to the chat open on the computer: the
  * rules, the model's own additions (`extra`), the persona and memory when
  * they're switched on, the chat so far, and the call's language last.
@@ -227,6 +235,8 @@ export function liveInstructions(options: {
   style?: LiveStyle
   /** Whether the call starts asking first; Settings' choice when left out. */
   asksFirst?: boolean
+  /** The user's own words and corrections (issue 4858); this computer's list when left out. */
+  vocabulary?: string
 }): string {
   const persona = options.persona ?? ''
   const style = options.style ?? liveStyle()
@@ -235,7 +245,7 @@ ${answerLengthRule(style.answerLength)}
 Never speak while the user is speaking. If they interrupt you, stop and listen. If you have nothing useful to add, stay silent rather than filling the pause.
 Answer quick questions yourself. ${options.lookups} ${TOOL_RUN}
 Call ask_thread for work that needs the user's Hermes agent: their files, code, systems, accounts, questions about this chat, follow-ups, or longer multi-step research. Pass the complete request. It goes to Hermes as the chat's next message, so Hermes has the chat's earlier turns; while Hermes is still answering one, the next waits and goes once it's done. ${options.announces ? 'Every time you call ask_thread, first acknowledge it out loud.' : 'Call ask_thread without announcing it first, and only once it returns, acknowledge it out loud.'} ${ACKNOWLEDGEMENT} Then carry on with the conversation; Hermes' reply arrives later on this call. When it arrives, tell the user what you found or did, as your own work, with the details that matter.
-When the user asks to hear a reply again, word for word or in full (Hermes' last reply), don't answer from memory: call read_last_reply and read what it returns word for word, all of it, once.
+${options.announces ? WORK_CLAIMS_RULE + '\n' : ''}When the user asks to hear a reply again, word for word or in full (Hermes' last reply), don't answer from memory: call read_last_reply and read what it returns word for word, all of it, once.
 ${JOBS_RULE}
 ${REQUESTS_RULE}${SHOW_ON_SCREEN_RULE}${FIND_CHAT_RULE}${ASK_FIRST_RULE}
 When the user says goodbye to you, or asks to end, hang up or close the call, say a short goodbye, then call end_conversation.`
@@ -252,16 +262,19 @@ When the user says goodbye to you, or asks to end, hang up or close the call, sa
     (options.chat ?? '') +
     askFirstInstructions(options.asksFirst ?? liveAsksFirst()) +
     styleInstructions(style) +
+    (options.vocabulary ?? vocabularyNote()) +
     languageRule(options.language)
   )
 }
 
 // MARK: Tool answers (written for the model)
 
-export const SENT = { status: 'sent', message: "Sent to Hermes as the chat's next message. Hermes' reply arrives later on this call; don't guess it." }
+// Answers the voice may repeat name no worker, as the phone's start_job and ask_thread answers (notifier issue 1248)
+// and say nothing went somewhere for the user to hear (desktop issue 2041).
+export const SENT = { status: 'sent', message: "It's the chat's next message. Its reply arrives later on this call; don't guess it." }
 export const QUEUED = {
   status: 'sent',
-  message: "Hermes is still answering the chat's last message; this request goes once that's done. Its reply arrives later on this call; don't guess it."
+  message: "The chat's last message is still being answered; this request starts once that's done. Its reply arrives later on this call; don't guess it."
 }
 export const NO_REQUEST = { status: 'error', error: 'No request was given. Ask the user what they would like.' }
 export const BAD_ARGUMENTS = { status: 'error', error: "The call's arguments weren't readable. Try again." }

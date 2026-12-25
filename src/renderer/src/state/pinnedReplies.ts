@@ -14,6 +14,8 @@ import { t } from '../../../shared/i18n'
  */
 import { copyableReply } from './quote'
 import { withoutBoardLines } from './media'
+import { withReplyCardsSaid } from './replyCardBlocks'
+import { cardSaid } from './text'
 
 export interface PinnedReply {
   id: string
@@ -31,11 +33,14 @@ export interface PinnedReply {
   label?: string
   /** The selected text, when the pin holds a passage of the reply rather than all of it. */
   passage?: string
+  /** Another combined host's pin, listed beside this host's: set only in the list, never saved. */
+  host?: string
 }
 
 /** What a pin needs of a transcript row. */
 export interface PinnableItem {
   kind: string
+  commentaryOf?: string
   key: string
   text?: string
 }
@@ -50,12 +55,12 @@ export function folded(text: string, limit: number): string {
   return [...text.replace(/\s+/g, ' ').trim()].slice(0, limit).join('')
 }
 
-/** A reply's start as a pin keeps it: its words without the files and boards it carries. */
+/** A reply's start as a pin keeps it: its words without the files and boards it carries, a card it wrote as its title. */
 export function excerptOf(text: string): string {
   // A reply that is only a board line has no words after the directive is removed.
   // Its directive is still a stable excerpt, so a pin made before the reply has a
   // row id can be found again (issue 526).
-  return folded(copyableReply(text), EXCERPT_LENGTH) || folded(withoutBoardLines(text), EXCERPT_LENGTH) || folded(text, EXCERPT_LENGTH)
+  return folded(copyableReply(withReplyCardsSaid(text, cardSaid)), EXCERPT_LENGTH) || folded(withoutBoardLines(text), EXCERPT_LENGTH) || folded(text, EXCERPT_LENGTH)
 }
 
 /** A label on one line; undefined when blank, which clears it. */
@@ -126,7 +131,7 @@ export function newPin(item: PinnableItem, chat: string, profile: string | undef
  */
 export function resolved(pins: PinnedReply[], items: PinnableItem[]): Map<string, string> {
   const result = wholeResolved(pins.filter(p => !p.passage), items)
-  const replies = items.filter(i => i.kind === 'assistant')
+  const replies = items.filter(i => i.kind === 'assistant' && !i.commentaryOf)
   for (const pin of pins) {
     if (!pin.passage) continue
     const exact = pin.rowId === null ? undefined : replies.find(r => rowIdOf(r.key) === pin.rowId)
@@ -141,7 +146,7 @@ export function resolved(pins: PinnedReply[], items: PinnableItem[]): Map<string
 function wholeResolved(pins: PinnedReply[], items: PinnableItem[]): Map<string, string> {
   const result = new Map<string, string>()
   if (!pins.length) return result
-  const replies = items.filter(i => i.kind === 'assistant')
+  const replies = items.filter(i => i.kind === 'assistant' && !i.commentaryOf)
   const claimed = new Set<string>()
   for (const pin of pins) {
     if (pin.rowId === null) continue
@@ -218,10 +223,11 @@ export function nextBarIndex(current: number, count: number): number {
 export function overview(pins: PinnedReply[], first?: { profile?: string; chat?: string | null }): { key: string; pins: PinnedReply[] }[] {
   const sections = new Map<string, PinnedReply[]>()
   for (const pin of pins) {
-    const key = `${pin.profile.toLowerCase()}\t${pin.chat}`
+    const key = `${pin.host ?? ''}\t${pin.profile.toLowerCase()}\t${pin.chat}`
     sections.set(key, [...(sections.get(key) ?? []), pin])
   }
-  const isFirst = (list: PinnedReply[]) => !!first?.chat && list[0]!.chat === first.chat && sameProfile(list[0]!.profile, first.profile)
+  const isFirst = (list: PinnedReply[]) =>
+    !!first?.chat && !list[0]!.host && list[0]!.chat === first.chat && sameProfile(list[0]!.profile, first.profile)
   return [...sections.entries()]
     .map(([key, list]) => ({ key, pins: [...list].sort((a, b) => b.pinnedAt - a.pinnedAt) }))
     .sort((a, b) => Number(isFirst(b.pins)) - Number(isFirst(a.pins)) || b.pins[0]!.pinnedAt - a.pins[0]!.pinnedAt)

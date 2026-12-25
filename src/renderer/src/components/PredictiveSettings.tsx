@@ -63,7 +63,7 @@ function InstructionsBox({ kind, on, served, placeholder }: { kind: PredictKind;
       />
       <p className="meta">
         {served === false
-          ? t('Instructions need a newer Conduit plugin on your Hermes host ({version} or later).', { version: INSTRUCTIONS_MINIMUM_PLUGIN })
+          ? t('Instructions need a newer CollaborativeIA plugin on your Hermes host ({version} or later).', { version: INSTRUCTIONS_MINIMUM_PLUGIN })
           : t("Guides only these guesses, not your agent's usual replies. Kept on this device and sent with each of these requests to your Hermes host's model.")}
       </p>
     </>
@@ -118,7 +118,7 @@ export function PredictiveSettings() {
           "Each guess is a short extra request to your agent's model, on a copy of the chat that can't use tools. Nothing is saved to the chat, and only this device sees the guesses."
         )}
       </p>
-      {served === false ? <p className="meta">{t('Needs Conduit plugin {version} or later.', { version: MINIMUM_PLUGIN })}</p> : null}
+      {served === false ? <p className="meta">{t('Needs CollaborativeIA plugin {version} or later.', { version: MINIMUM_PLUGIN })}</p> : null}
       <div className="pset-row" data-setting="chat.suggest">
         <span>{t('Suggest replies')}</span>
         <label className="switch-inline">

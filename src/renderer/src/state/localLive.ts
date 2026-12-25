@@ -13,6 +13,7 @@
 import { t } from '../../../shared/i18n'
 import { gateway } from '../gateway'
 import { turnControl } from './turnControl'
+import { reasoningWord } from './models'
 import type { ClarifyQuestion } from './needsYou'
 
 export const STATUS_PATH = '/api/plugins/conduit_push/local-live/status'
@@ -324,19 +325,6 @@ export function heldFrom(text: string): number {
   return held
 }
 
-// MARK: Plain yes or no
-
-const YES = /^(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|allow it|approve|approved|please do|sounds good|go for it)\b[\s.!,]*(please)?[\s.!]*$/i
-const NO = /^(no|nope|nah|don't|do not|deny|denied|stop|cancel|don't do it|not now)\b[\s.!,]*(thanks|thank you)?[\s.!]*$/i
-
-/** "once" for a plain yes, "deny" for a plain no, null for anything else. */
-export function plainDecision(words: string): 'once' | 'deny' | null {
-  const text = words.trim().replace(/^(um+|uh+|well|hmm+)[,\s]+/i, '')
-  if (YES.test(text)) return 'once'
-  if (NO.test(text)) return 'deny'
-  return null
-}
-
 // MARK: Lines the call says itself (the speech server speaks them)
 
 export const BUSY_LINE = () => t('Hermes is still busy in this chat. Try again in a moment.')
@@ -348,7 +336,7 @@ export const approvalLine = (what: string) => {
   return t('Hermes needs your OK to go on: {what}. Say yes to allow it once, or no.', { what: clipped })
 }
 
-export const PLUGIN_MISSING = () => t('Update the Conduit plugin on your Hermes host to use Local Live.')
+export const PLUGIN_MISSING = () => t('Update the CollaborativeIA plugin on your Hermes host to use Local Live.')
 export const ANSWERED_WITHOUT_HERMES = () =>
   t('Your speech server answered without asking Hermes. Check that its model address and key match Settings > Voice > Local Live, then restart it.')
 export const READY_TIMED_OUT = () =>
@@ -415,7 +403,8 @@ export function spokenChoice(words: string): string {
 
 // MARK: Corrections
 
-export type Correction = 'redirected' | 'queued' | 'rejected'
+export type Correction = 'redirected' | 'queued' | 'rejected' | 'unconfirmed'
+export const UNCONFIRMED_CHANGE = () => t('Hermes may already have received that change. Check the chat before repeating it.')
 
 /**
  * Words the user said while Hermes was still on the call's last turn, put into
@@ -423,19 +412,28 @@ export type Correction = 'redirected' | 'queued' | 'rejected'
  * them, `queued` when Hermes runs them after it, `rejected` when nothing was
  * running to take them. A Hermes without session.redirect gets session.steer.
  */
-export async function correctTurn(sessionId: string, text: string, profile?: string): Promise<Correction> {
-  // The Webapp names the turn it corrects (turnControl.ts); no turn running there is a rejection.
-  try {
-    const result = await turnControl<{ status?: string } | null>(gateway.rpc, 'session.redirect', sessionId, { profile, text })
-    const status = result?.status?.toLowerCase()
+export async function correctTurn(sessionId: string, text: string, profile?: string, addition = false): Promise<Correction> {
+  type Receipt = { status?: string; delivered?: boolean; execution_generation?: number; authority_epoch?: unknown }
+  const apply = async (verb: 'session.steer' | 'session.redirect'): Promise<Correction> => {
+    const result = await turnControl<Receipt | null>(gateway.rpc, verb, sessionId, { profile, text })
+    if (!result) return 'rejected'
+    const status = result.status?.toLowerCase()
+    // A live authority agent can reject *after* delivery. Only the no-agent
+    // branch explicitly says delivered:false (gateway/session_busy_controls.py).
+    if (status === 'rejected' && result.delivered !== false && (result.delivered === true || 'execution_generation' in result || 'authority_epoch' in result))
+      return 'unconfirmed'
+    if (verb === 'session.steer') return status === 'rejected' ? 'rejected' : 'redirected'
     return status === 'redirected' || status === 'queued' ? status : 'rejected'
+  }
+  try {
+    return await apply(addition ? 'session.steer' : 'session.redirect')
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e)
     if (!/unknown method|method not found|not supported/i.test(message)) throw e
-    const result = await turnControl<{ status?: string } | null>(gateway.rpc, 'session.steer', sessionId, { profile, text })
-    return result && result.status !== 'rejected' ? 'redirected' : 'rejected'
+    return apply(addition ? 'session.redirect' : 'session.steer')
   }
 }
+
 
 // MARK: Agent mode (your fast model answers first)
 
@@ -449,8 +447,12 @@ export async function correctTurn(sessionId: string, text: string, profile?: str
 export const FRONT_MODEL_KEYS = {
   baseUrl: 'voice.local_live.front_model.base_url',
   model: 'voice.local_live.front_model.model',
-  apiKey: 'voice.local_live.front_model.api_key'
+  apiKey: 'voice.local_live.front_model.api_key',
+  reasoningEffort: 'voice.local_live.front_model.reasoning_effort'
 } as const
+
+/** What Thinking offers besides Model default; a level set by hand shows too (shownLevels). */
+export const FRONT_MODEL_THINKING = ['none', 'low', 'medium', 'high'] as const
 
 export interface FrontModel {
   configured: boolean
@@ -458,6 +460,8 @@ export interface FrontModel {
   baseUrl: string | null
   model: string | null
   hasKey: boolean
+  /** How much it thinks before it answers: '' leaves it to the model, null is a plugin without the setting. */
+  reasoningEffort: string | null
   reason: string | null
 }
 
@@ -472,8 +476,23 @@ export function frontModel(response: unknown): FrontModel | null {
     baseUrl: str(r.base_url),
     model: str(r.model),
     hasKey: r.has_key === true,
+    reasoningEffort: 'reasoning_effort' in r ? reasoningWord(str(r.reasoning_effort) ?? '') : null,
     reason: str(r.reason)
   }
+}
+
+/** The config values Save writes for the fields as they are: only what differs from the host's. */
+export function frontModelChanges(
+  front: FrontModel | null,
+  fields: { url: string; model: string; key: string; reasoningEffort: string }
+): Record<string, string> {
+  const values: Record<string, string> = {}
+  if (fields.url.trim() !== (front?.baseUrl ?? '')) values[FRONT_MODEL_KEYS.baseUrl] = fields.url.trim()
+  if (fields.model.trim() !== (front?.model ?? '')) values[FRONT_MODEL_KEYS.model] = fields.model.trim()
+  if (fields.key.trim()) values[FRONT_MODEL_KEYS.apiKey] = fields.key.trim()
+  const effort = front?.reasoningEffort ?? null
+  if (effort !== null && fields.reasoningEffort !== effort) values[FRONT_MODEL_KEYS.reasoningEffort] = fields.reasoningEffort
+  return values
 }
 
 /** Sent before the session.update, so the plugin answers every utterance after the readiness check with the fast model. */

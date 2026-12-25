@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { lastReplyOf } from '../src/renderer/src/state/transcriptReads'
+import { foldRuns } from '../src/renderer/src/state/runs'
 import {
   awaitingResponse,
   withoutCompaction,
@@ -19,6 +21,7 @@ import {
   setReactions,
   workstreamBrief,
   coordinatorFollowUp,
+  attributedItem,
   editTurns,
   type TranscriptState
 } from '../src/renderer/src/state/transcript'
@@ -40,8 +43,67 @@ describe('stored history', () => {
     ])
     expect(items.map(i => i.kind)).toEqual(['user', 'thinking', 'assistant', 'tool', 'assistant'])
     expect(items[0]).toMatchObject({ text: 'Total Q3', at: 1_700_000_000_000 })
+    expect(items[1]).toMatchObject({ kind: 'thinking', text: 'Need the export' })
     expect(items[3]).toMatchObject({ name: 'terminal', context: 'cat budget.csv', status: 'done' })
     expect(items[4]).toMatchObject({ text: 'Q3 was $72 over.' })
+  })
+
+  it('keeps a saved progress note outside the steps when the reply has no answer yet', () => {
+    const items = fromHistory([
+      { role: 'user', content: 'Check the export', row_id: 1 },
+      {
+        role: 'assistant', content: '', row_id: 2, timestamp: 1_700_000_000,
+        reasoning: 'Plan\n\nChecking the path.', display_reasoning: ' Plan ', display_commentary: ['Checking the path.']
+      },
+      { role: 'tool', name: 'terminal', tool_call_id: 'c1', row_id: 3 }
+    ])
+    expect(foldRuns(items).map(row => row.type)).toEqual(['item', 'item', 'item', 'item'])
+    expect(items[1]).toMatchObject({ kind: 'thinking', text: 'Plan' })
+    // Like iOS, explicit read-last and call resume can see the latest visible words.
+    expect(lastReplyOf(items)).toBe('Checking the path.')
+    expect(items[2]).toEqual({ kind: 'assistant', key: 'row-2-commentary-0', commentaryOf: 'row-2', text: 'Checking the path.', at: 1_700_000_000_000, streaming: false })
+    expect(items[3]).toMatchObject({ kind: 'tool', toolId: 'c1', name: 'terminal' })
+  })
+
+  it.each(['', null, 42])('does not restore raw reasoning when display_reasoning is %j', display_reasoning => {
+    const items = fromHistory([{ role: 'assistant', reasoning: 'Checking.', display_reasoning, display_commentary: ['Checking.'] }])
+    expect(items).toMatchObject([{ kind: 'assistant', text: 'Checking.' }])
+  })
+
+  it('never treats a saved progress note as a live reaction target or a completed answer', () => {
+    const items = fromHistory([
+      { role: 'assistant', row_id: 5, display_commentary: ['One'] },
+      { role: 'assistant', row_id: 12, display_commentary: ['Two'] }
+    ])
+    const state = { ...emptyTranscript, items }
+    expect(reactionTarget(state, items[1]!.key)).toBeNull()
+    const reaction = (row_id: number) => ({ type: 'message.reaction', payload: { role: 'assistant', row_id, reactions: [{ emoji: '👍', author: 'agent' }] } })
+    expect(play([reaction(5), reaction(42)], state)).toBe(state)
+    const completed = play([{ type: 'message.complete', payload: { text: 'Done', persisted_turn: { final_assistant_row_id: 13 } } }], state)
+    expect(completed.items.at(-1)).toMatchObject({ text: 'Done', rowId: 13 })
+    const live = play([{ type: 'message.delta', payload: { text: 'Live' } }], state)
+    expect(play([reaction(5)], live)).toBe(live)
+    expect(play([reaction(14)], live).items.at(-1)).toMatchObject({ text: 'Live', rowId: 14 })
+  })
+
+  it('keeps progress notes in order and the stored row and reactions on the answer', () => {
+    const reactions = [{ emoji: '👍', author: 'user' }]
+    const items = fromHistory([{
+      role: 'assistant', content: 'Done.', row_id: 7, timestamp: 1_700_000_000, display_metadata: { reactions },
+      display_reasoning: 'Plan', display_commentary: [' First. ', ' ', 'NO_REPLY', 42, 'Second.']
+    }])
+    const at = 1_700_000_000_000
+    expect(items).toEqual([
+      { kind: 'thinking', key: 'row-7-r', text: 'Plan', streaming: false },
+      { kind: 'assistant', key: 'row-7-commentary-0', commentaryOf: 'row-7', text: 'First.', at, streaming: false },
+      { kind: 'assistant', key: 'row-7-commentary-4', commentaryOf: 'row-7', text: 'Second.', at, streaming: false },
+      { kind: 'assistant', key: 'row-7', text: 'Done.', at, streaming: false, rowId: 7, reactions }
+    ])
+    const state = { ...emptyTranscript, items }
+    expect(reactionTarget(state, 'row-7')).toEqual({ row_id: 7 })
+    const cleared = setReactions(state, 'row-7', []).items
+    expect(cleared[3]).toMatchObject({ reactions: [] })
+    expect(cleared.slice(0, 3)).toEqual(items.slice(0, 3))
   })
 })
 
@@ -135,9 +197,13 @@ describe('what the coordinating bot passes on after the brief', () => {
 
   it("shows as the bot's card, not as a message the user typed, stored or live", () => {
     const items = fromHistory([{ role: 'user', text: followUp + quote, timestamp: 1_700_000_000, row_id: 1 }])
-    expect(items).toEqual([expect.objectContaining({ kind: 'brief', bot: 'Zhongli', followUp: true, words: 'you can quit it' })])
+    expect(items.map(item => attributedItem(item, [{ kind: 'send', row_id: 1, bytes: new TextEncoder().encode(followUp + quote).length }]))).toEqual([expect.objectContaining({ kind: 'brief', bot: 'Zhongli', followUp: true, words: 'you can quit it' })])
     const live = play([{ type: 'user.message', payload: { text: followUp } }])
-    expect(live.items).toEqual([expect.objectContaining({ kind: 'brief', followUp: true })])
+    expect(kinds(live)).toEqual(['user']) // No provenance, including an owner paste
+    const echo = play([{ type: 'user.message', payload: { text: followUp, row_id: 22, display_kind: 'steer' } }])
+    const rows = [{ kind: 'send' as const, row_id: 22, bytes: new TextEncoder().encode(followUp).length }]
+    expect(attributedItem(echo.items[0]!, rows)).toMatchObject({ kind: 'brief', followUp: true })
+    expect(attributedItem(live.items[0]!, rows)).toBe(live.items[0])
 
   })
 
@@ -148,7 +214,8 @@ describe('what the coordinating bot passes on after the brief', () => {
     ]) }
     const withLive = play([{ type: 'user.message', payload: { text: 'also check the flags' } }], stored)
     const reacted = play([{ type: 'message.reaction', payload: { row_id: 3, role: 'user', reactions: [{ emoji: '👍', author: 'agent' }] } }], withLive)
-    expect(reacted).toBe(withLive)
+    expect(reacted.items[1]).toBe(withLive.items[1])
+    expect(reacted.items[2]).toBe(withLive.items[2])
   })
 })
 
@@ -186,9 +253,31 @@ describe("a workstream's brief", () => {
 
   it('shows as a brief, not as a message the user typed, stored or live', () => {
     const items = fromHistory([{ role: 'user', text: brief, timestamp: 1_700_000_000, row_id: 1 }])
-    expect(items).toEqual([expect.objectContaining({ kind: 'brief', bot: 'Furina', at: 1_700_000_000_000 })])
+    expect(items.map(item => attributedItem(item, [{ kind: 'start', row_id: 1, bytes: new TextEncoder().encode(brief).length }]))).toEqual([expect.objectContaining({ kind: 'brief', bot: 'Furina', at: 1_700_000_000_000 })])
     const live = play([{ type: 'user.message', payload: { text: brief } }])
-    expect(kinds(live)).toEqual(['brief'])
+    expect(kinds(live)).toEqual(['user'])
+  })
+
+  it('renders a managed W63-shaped brief on replay without changing stored or lookalike rows', () => {
+    const raw = brief.replace('Task:', 'Original assignment (later direction may amend it):').split('\nBefore a step')[0] +
+      '\nDirection order: current user instructions supersede old goals\n\nAssignment runtime: a turn ending is not completion.'
+    const items = fromHistory([1, 2].map(row_id => ({ role: 'user', content: raw, row_id })))
+    const rows = [{ row_id: 1, kind: 'start' as const, bytes: new TextEncoder().encode(raw).length }]
+    for (const item of [items[0]!, JSON.parse(JSON.stringify(items[0]))]) {
+      expect(attributedItem(item, rows)).toMatchObject({ kind: 'brief', bot: 'Furina', task: 'Find the image generation setting on the dashboard.' })
+      expect(attributedItem(item, [...rows, ...rows])).toBe(item)
+      expect(item).toMatchObject({ kind: 'user', text: raw })
+    }
+    expect(attributedItem(items[1]!, rows)).toBe(items[1])
+  })
+
+  it('ends where the runtime text begins, however the plugin words it, and shows what the user asked in another chat', () => {
+    for (const after of ['a turn ending is not completion.', 'never spend a step on work_progress alone.']) {
+      const raw = "You're working on a task for Herta, who coordinates the user's work in their Bot Chat." +
+        "\n\nThe user's message that asked for this, as they wrote it in W1's chat (this is the user speaking; the rest is Herta's):\n«Redo Settings too»" +
+        `\n\nOriginal assignment (later direction may amend it):\nInspect the build.\n\nAssignment runtime: ${after}`
+      expect(workstreamBrief(raw)).toEqual({ bot: 'Herta', task: 'Inspect the build.', words: 'Redo Settings too' })
+    }
   })
 })
 
@@ -244,6 +333,44 @@ describe('a live turn', () => {
       stored
     )
     expect(kinds(state)).toEqual(['user', 'assistant', 'assistant'])
+  })
+
+  it('takes the text the plugin changed a streamed reply to as it ended, in the same row', () => {
+    const end = (text: string, response_transformed?: boolean) => ({ type: 'message.complete', payload: { text, response_transformed } })
+    const streamed = play([{ type: 'message.start' }, { type: 'message.delta', payload: { text: '<Data start={72} />' } }], addPendingUser(emptyTranscript, 'Weather?'))
+    const filled = play([end('<Data got={41} start={72} />', true)], streamed)
+    expect(filled.items).toMatchObject([{ kind: 'user' }, { kind: 'assistant', key: streamed.items[1]!.key, text: '<Data got={41} start={72} />' }])
+    expect(play([end('Other words')], streamed).items[1]).toMatchObject({ text: '<Data start={72} />' })
+    // Words said before a tool keep their own row, whether or not the gateway sends them again.
+    for (const text of ['Checking.It is 41.', 'It is 41.']) {
+      const state = play([
+        { type: 'message.start' },
+        { type: 'message.delta', payload: { text: 'Checking.' } },
+        { type: 'tool.start', payload: { tool_id: 't1', name: 'terminal' } },
+        { type: 'tool.complete', payload: { tool_id: 't1', name: 'terminal' } },
+        { type: 'message.delta', payload: { text: 'It is 72.' } },
+        end(text, true)
+      ])
+      expect(state.items).toMatchObject([{ text: 'Checking.' }, { kind: 'tool' }, { text: 'It is 41.' }])
+    }
+  })
+
+  it('keeps words already shown out of a changed reply, past a note, a steer or a queued message', () => {
+    const user = (more: object) => ({ kind: 'user' as const, key: 'u9', text: 'And tomorrow?', at: 1, ...more })
+    const before = play([
+      { type: 'message.start' },
+      { type: 'message.delta', payload: { text: 'Checking.' } },
+      { type: 'message.interim', payload: { text: 'Looking…' } }
+    ])
+    const last = { type: 'message.delta', payload: { text: 'It is 72.' } }
+    const end = { type: 'message.complete', payload: { text: 'Checking.\n\nIt is 41.', response_transformed: true } }
+    const said = (state: TranscriptState) => state.items.flatMap(i => (i.kind === 'assistant' ? [i.text] : []))
+    expect(said(play([last, end], before))).toEqual(['Checking.', 'Looking…', 'It is 41.'])
+    const steered = { ...before, items: [...before.items, user({ steer: true })] }
+    expect(said(play([last, end], steered))).toEqual(['Checking.', 'Looking…', 'It is 41.'])
+    const streamed = play([last], before)
+    const queued = { ...streamed, items: [...streamed.items, user({ pending: true })] }
+    expect(said(play([end], queued))).toEqual(['Checking.', 'Looking…', 'It is 41.'])
   })
 
   it('uses the final text when nothing streamed', () => {
@@ -501,10 +628,22 @@ describe('inflightRemainder', () => {
   const said = (text: string, key: string) => ({ kind: 'assistant' as const, key, text, streaming: false })
   const asked = { kind: 'user' as const, key: 'row-1', text: 'count', at: 0 }
 
+  it('skips progress notes when stripping the stored prefix of a resumed answer', () => {
+    const items = fromHistory([{ role: 'assistant', row_id: 2, display_commentary: ['Checking'], content: 'First' }])
+    expect(inflightRemainder({ ...emptyTranscript, items }, 'First more')).toBe('more')
+  })
+
   it('leaves out the parts of a running reply its stored rows already draw', () => {
     const state = { ...emptyTranscript, items: [asked, said('41 42 43', 'row-2'), said('44 45', 'row-3')] }
     expect(inflightRemainder(state, '41 42 43\n\n44 45\n\n46 47')).toBe('46 47')
     expect(inflightRemainder(state, '41 42 43 44 45')).toBe('')
+  })
+
+  it('knows a stored part by its words when the reply opened with a silence marker', () => {
+    const streamed = '[SILENT] The build is running.\n\nIt passed.'
+    const items = fromHistory([{ role: 'user', text: 'Build it', row_id: 1 }, { role: 'assistant', text: '[SILENT] The build is running.', row_id: 2 }])
+    expect(inflightRemainder({ ...emptyTranscript, items }, streamed)).toBe('It passed.')
+    expect(inflightRemainder({ ...emptyTranscript, items: [asked, said('something else', 'row-2')] }, streamed)).toBe(streamed)
   })
 
   it('keeps the reply whole when the rows are an earlier turn’s, or do not lead it', () => {
@@ -698,6 +837,32 @@ describe('which of your messages offer Edit and resend (issue 1619)', () => {
     user('u3', 'three'),
     user('u4', 'four', { pending: true })
   ] as never
+
+  it('keeps clip parts out of Edit without splitting ordinary fragments', () => {
+    const parts = (...texts: string[]) => texts.map(text => ({ type: 'text', text }))
+    const rows = fromHistory([
+      { role: 'user', row_id: 1, content: parts('hel', 'lo') },
+      { role: 'user', row_id: 2, content: parts('Lis', 'ten', '[audio omitted: not kept in saved history]') },
+      { role: 'user', row_id: 3, content: parts('Song?', '[Audio attached at: /tmp/song.mp3 | 3.1s]') }
+    ])
+    expect(rows).toMatchObject([
+      { text: 'hello' },
+      { text: 'Listen', clipRemnant: true },
+      { text: 'Song?', attachments: [{ kind: 'file', value: '/tmp/song.mp3' }] }
+    ])
+    expect([...editTurns(rows)]).toEqual([['row-1', 3]])
+  })
+
+  it('separates every video frame but only splits text at marker edges', () => {
+    const parts = (...texts: string[]) => texts.map(text => ({ type: 'text', text }))
+    const marker = '[audio omitted: not kept in saved history]'
+    const rows = fromHistory([
+      { role: 'user', content: parts('Watch', '[Video attached at: /c/w.mov | 4s]', '[Video frames from /c/w.mov | 2 frames]', '[screenshot]', '[screenshot]', marker) },
+      { role: 'user', content: parts('Hel', `lo\n${marker}\nwor`, 'ld') }
+    ])
+    expect(rows).toMatchObject([{ text: 'Watch', attachments: [{ value: '/c/w.mov' }] }, { text: 'Hello\nworld' }])
+    expect(editTurns(rows).size).toBe(0)
+  })
 
   it('counts as Hermes counts turns, and offers none on a steer, a message on its way or one with files', () => {
     const turns = editTurns(items)

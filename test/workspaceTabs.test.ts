@@ -15,6 +15,7 @@ import {
   tabTarget,
   type WorkspaceTabs
 } from '../src/renderer/src/state/workspaceTabs'
+import { botsFromProfiles, dropTabsForRenamedProfile } from '../src/renderer/src/state/bots'
 
 const chat = (id: string | null, profile?: string) => ({ id, profile, title: id ?? undefined })
 const ids = (tabs: WorkspaceTabs) => tabs.tabs.map(tab => tab.chat.id)
@@ -24,6 +25,40 @@ let n = 0
 const key = () => `k${++n}`
 
 describe('the tabs over the chat column', () => {
+  it('closes a renamed bot’s chat tab when the row carries either its old or resolved key', () => {
+    const bots = botsFromProfiles({ profiles: [{ name: 'riri', display_name: 'Riri', previous_names: ['planner'] }] })
+    // Active tab carries the resolved key; the chat row still carries the old key.
+    let tabs = followChat(NO_WORKSPACE_TABS, chat('a', 'riri'), key())
+    tabs = openInNewTab(tabs, chat('b', 'default'), key())
+    tabs = followChat(tabs, chat('a', 'riri'), key())
+    let drop = dropTabsForRenamedProfile(tabs, { id: 'a', profile: 'planner' }, bots)
+    expect(ids(drop.tabs)).toEqual(['b'])
+    expect(drop.show?.chat.id).toBe('b')
+    // A background tab still on the old key is dropped too.
+    let old = followChat(NO_WORKSPACE_TABS, chat('a', 'default'), key())
+    old = openInNewTab(old, chat('a', 'planner'), key())
+    old = followChat(old, chat('a', 'default'), key())
+    drop = dropTabsForRenamedProfile(old, { id: 'a', profile: 'planner' }, bots)
+    expect(ids(drop.tabs)).toEqual(['a'])
+    // A tab created while the profile carried the bot's display title is dropped too.
+    let titled = followChat(NO_WORKSPACE_TABS, chat('a', 'Riri'), key())
+    titled = openInNewTab(titled, chat('b', 'default'), key())
+    titled = followChat(titled, chat('a', 'Riri'), key())
+    drop = dropTabsForRenamedProfile(titled, { id: 'a', profile: 'planner' }, bots)
+    expect(ids(drop.tabs)).toEqual(['b'])
+    expect(drop.show?.chat.id).toBe('b')
+    // A chat with no matching tab leaves the same tabs object.
+    const untouched = followChat(NO_WORKSPACE_TABS, chat('z', 'default'), key())
+    expect(dropTabsForRenamedProfile(untouched, { id: 'missing', profile: 'planner' }, bots).tabs).toBe(untouched)
+    // Closing both a stale-key and resolved-key tab of the same chat leaves no
+    // show tab naming a removed tab.
+    const original = followChat(NO_WORKSPACE_TABS, chat('a', 'planner'), key())
+    const twin = { ...original, tabs: [...original.tabs, { ...original.tabs[0]!, key: 'twin', chat: { ...original.tabs[0]!.chat, profile: 'riri' } }] }
+    const both = dropTabsForRenamedProfile(twin, { id: 'a', profile: 'planner' }, bots)
+    expect(both.tabs.tabs).toEqual([])
+    expect(both.show).toBeUndefined()
+  })
+
   it('starts with one tab for the chat on screen, and no strip until a second', () => {
     const tabs = followChat(NO_WORKSPACE_TABS, chat('a'), key())
     expect(ids(tabs)).toEqual(['a'])

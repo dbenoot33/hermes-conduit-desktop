@@ -18,13 +18,24 @@ import {
   withoutChat,
   type PinnedReply
 } from '../src/renderer/src/state/pinnedReplies'
+import { botsFromProfiles, withoutPinsForRenamedProfile } from '../src/renderer/src/state/bots'
 
 const reply = (key: string, text: string) => ({ kind: 'assistant', key, text })
 
 describe('pinned replies', () => {
+  it('drops a renamed bot chat’s pins under either its old or resolved profile key', () => {
+    const bots = botsFromProfiles({ profiles: [{ name: 'riri', display_name: 'Riri', previous_names: ['planner'] }] })
+    const pin = (chat: string, at: number, profile = 'default'): PinnedReply => newPin(reply(`row-${at}`, 't'), chat, profile, chat, at)
+    const pins = [pin('a', 1, 'planner'), pin('a', 2, 'riri'), pin('a', 3, 'Riri'), pin('a', 4, 'other'), pin('b', 5)]
+    expect(withoutPinsForRenamedProfile(pins, { id: 'a', profile: 'planner' }, bots).map(p => p.chat)).toEqual(['a', 'b'])
+    // An unknown profile drops only its exact key, as before.
+    expect(withoutPinsForRenamedProfile(pins, { id: 'a', profile: 'other' }, bots).map(p => p.chat)).toEqual(['a', 'a', 'a', 'b'])
+  })
+
   it('keeps a reply’s start on one line, and labels trimmed', () => {
     expect(excerptOf('  First line\n\n  second   line ')).toBe('First line second line')
     expect(excerptOf('x'.repeat(400))).toHaveLength(280)
+    expect(excerptOf('Here:\n```ui\n<Card title="Bagels">\n</Card>\n```')).toBe('Here: 🗂 Bagels')
 
     // A reply that is only a board line still gets a stable excerpt, so a pin made
     // before its row id exists can be found again (issue 526).
@@ -43,7 +54,7 @@ describe('pinned replies', () => {
     expect(byRow.rowId).toBe(1)
     const live = newPin(reply('a-9', 'Same start'), 'c', undefined, 'Chat', 2)
     expect(live.rowId).toBeNull()
-    const ids = resolved([byRow, live], items)
+    const ids = resolved([byRow, live], [...items, { ...reply('note', 'Same start'), commentaryOf: 'row-4' }])
     // The row id claims its reply; the live pin takes the latest other one reading the same.
     expect(ids.get(byRow.id)).toBe('row-1')
     expect(ids.get(live.id)).toBe('row-3')
@@ -60,6 +71,15 @@ describe('pinned replies', () => {
     expect(barOrder([early, late, gone], items).map(p => p.id)).toEqual([gone.id, late.id, early.id])
     expect(nextBarIndex(2, 3)).toBe(1)
     expect(nextBarIndex(0, 3)).toBe(2)
+  })
+
+  it('lists another combined host’s chat apart from a same-id chat here, and never first as the open chat', () => {
+    const here = newPin(reply('row-1', 'here'), 'a', 'default', 'A', 1)
+    const there = { ...newPin(reply('row-2', 'there'), 'a', 'default', 'A', 5), host: 'https://far.example' }
+    const sections = overview([here, there], { chat: 'a', profile: 'default' })
+    expect(sections).toHaveLength(2)
+    expect(sections[0]!.pins[0]!.host).toBeUndefined()
+    expect(overview([here, there]).map(s => s.pins[0]!.host)).toEqual(['https://far.example', undefined])
   })
 
   it('lists a section per chat, the open one first, and drops a deleted chat’s pins', () => {

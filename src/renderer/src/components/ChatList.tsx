@@ -6,7 +6,7 @@ import { closestCenter } from '@dnd-kit/core'
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { DragArea, onlyVertical, reorderedIds, useSortableItem } from './Sortable'
 import { underSource } from '../state/voiceList'
-import { includedInAll, newChatProfiles, profileGroups, readClosedSections, readGroupByProfile, readLeftOut, shownInAll, writeClosedSections, writeGroupByProfile, writeLeftOut } from '../state/profileGroups'
+import { includedInAll, profileGroups, readClosedSections, readGroupByProfile, readLeftOut, shownInAll, writeClosedSections, writeGroupByProfile, writeLeftOut } from '../state/profileGroups'
 import { matchesBot } from '../state/botSearch'
 import { foldedKeyForSelection, sectionFolded, sectionRows, startOfDay, timeLabel, type ChatRow, type UnreadProfile } from '../state/chats'
 import { keptRosters, type Bot } from '../state/bots'
@@ -17,9 +17,11 @@ import { HeaderMenu, useHeaderMenu } from './HeaderMenu'
 import { Icon } from './icons'
 import { PluginRowSlot } from './PluginSlots'
 import { UpdatingCapsule } from './UpdatingCapsule'
+import { useChatRowLook, usageLine, usageTip, type SecondLine } from '../state/chatRows'
 import { facetOf, isHostKey, isSourceKey, isStarred, isUnread, parseSelection, selectRows, settingFilter, showsUnread, type ChatFilterKey, type ChatMarks } from '../state/chatMarks'
 import { sourceName, sourcesIn, type ChatSource } from '../state/chatSources'
-import { contentRows, useContentSearch } from '../state/contentSearch'
+import { contentRows, isSessionId, matchesSessionId, useContentSearch, type SearchTarget, type SnippetRun } from '../state/contentSearch'
+import { matchPlace, workNamed, workOfHit, type WorkBot, type WorkMatch } from '../state/workSide'
 import type { PageRow } from '../state/livePages'
 import { LivePageFull, foundPageDetail, useFoundPages, type PageSearch } from './LivePages'
 import { arrangePinned, edgeScrollStep, moved, usePinnedOrder } from '../state/pinnedOrder'
@@ -34,6 +36,8 @@ import { hiddenSourcesReader, offeredSources, writeHiddenSources } from '../stat
 import { inListScope, listHides, noteListHidingChanged } from '../state/listedChats'
 import type { Project } from '../state/projects'
 import { ProfileColumn } from './ProfileColumn'
+import { ProfileMenu } from './ProfileMenu'
+import { useProfileSwitch } from '../state/profileColumn'
 import type { MixedTile } from '../state/botOrder'
 import { Spinner } from './Spinner'
 import { useListMotion } from '../state/listMotion'
@@ -131,19 +135,21 @@ interface Props {
   runningIds: ReadonlySet<string>
   /** Chats Hermes waits on the user in (an approval or a question): Needs approval on the row. */
   waitingIds?: ReadonlySet<string>
-  /** Another combined host's chats waiting on the user, by `host\nid`: a folded heading counts them too. */
+  /** Another combined host's chats waiting on the user, by `host\nid`: a folded heading counts them too, and the row says Needs approval. */
   otherWaitingKeys?: ReadonlySet<string>
+  /** Another combined host's chats running a turn, by `host\nid`, read through its kept connection: the row says Running. */
+  otherRunningKeys?: ReadonlySet<string>
   runningStatus?: string
   onSelect: (row: ChatRow) => void
-  /** A new chat, in `profile` when New Chat under All asked which one. */
-  onNewChat: (profile?: string) => void
+  /** A new chat, in `profile` when New Chat under All asked which one, on `host` when another combined dashboard's. */
+  onNewChat: (profile?: string, host?: string) => void
   /** The bots, for the profile column and the rows' bot names. */
   bots?: Bot[] | null
   /** The profile the list shows (null: every one). */
   profile?: string | null
   onProfile?: (profile: string | null) => void
   /** Edit profile from a face's right-click in the column. */
-  onEditProfile?: (bot: Bot) => void
+  onEditProfile?: (bot: Bot, host?: string) => void
   /** A face dragged, or moved from its menu, to another place in the column (ProfileColumn's onMove). */
   onMoveProfile?: (dragged: string, target: string | null, shown: string[]) => void
   /**
@@ -193,6 +199,13 @@ interface Props {
   onArchived?: () => void
   /** The host, so a Hermes without message search isn't asked again. */
   searchScope?: string
+  /** This dashboard's Private and Pulse chats stay out of message matches too. */
+  hiddenSearchIds?: ReadonlySet<string>
+  /**
+   * The bots' workstreams, which the list leaves to their bots and the search finds (Eric, 2026-12-23): by name in a
+   * section of their own, and by what was said in them. `sessions`: every workstream's chat on this dashboard.
+   */
+  work?: { bots: readonly WorkBot[]; onOpen: (match: WorkMatch) => void }
   /** Opens every pinned reply; left out while there are none. */
   onPinnedReplies?: () => void
   /** Move to Project: the projects a chat can move into (its profile's, each with its folder), read when asked. */
@@ -235,7 +248,7 @@ const NO_ROWS: OtherChatRow[] = []
 const OTHER_HOST_ROWS = 5
 const isOther = (row: ChatRow): row is OtherChatRow => typeof (row as Partial<OtherChatRow>).host === 'string'
 const rowKey = (row: ChatRow) => (isOther(row) ? `${row.host}\n${row.id}` : row.id)
-const searchHttp = (path: string) => gateway.http('GET', path)
+const searchHttp = (target: SearchTarget, path: string) => (target.far ? keptGateway(target.host).http('GET', path) : gateway.http('GET', path))
 const prefsHttp = (method: 'GET' | 'PUT', path: string, body?: unknown) => gateway.http(method, path, body)
 const otherPrefsHttp = (host: string, method: 'GET' | 'PUT', path: string, body?: unknown) => keptGateway(host).http(method, path, body)
 
@@ -251,6 +264,15 @@ function searchText(row: ChatRow): string {
 }
 
 const sameProfile = (row: ChatRow, name: string) => (row.profile ?? 'default').toLowerCase() === name.toLowerCase()
+/** Workstreams a search lists by name before Show more, as the phone's. */
+const WORK_SHOWN_FIRST = 3
+/** The profiles a message search asks: the ones with chats listed, then the ones with only workstreams, which aren't. */
+function searchedProfiles(listed: Iterable<string>, atWork: readonly string[]): string[] {
+  const names = [...new Set(listed)].sort()
+  for (const name of [...atWork].sort()) if (!names.some(one => sameName(one, name))) names.push(name)
+  return names.slice(0, MAX_SEARCH_PROFILES)
+}
+
 const sameName = (a: string | undefined, b: string | undefined) => (a ?? 'default').toLowerCase() === (b ?? 'default').toLowerCase()
 
 export function ChatList({
@@ -263,6 +285,7 @@ export function ChatList({
   runningIds,
   waitingIds = NONE,
   otherWaitingKeys = NONE,
+  otherRunningKeys = NONE,
   runningStatus,
   onSelect,
   onNewChat,
@@ -295,6 +318,8 @@ export function ChatList({
   onArchived,
   onPinnedReplies,
   searchScope = '',
+  hiddenSearchIds,
+  work,
   moveTargets,
   onMove,
   onOpenBeside,
@@ -314,7 +339,12 @@ export function ChatList({
   pageSearch
 }: Props) {
   const [query, setQuery] = useState('')
-  const foundPages = useFoundPages(pageSearch, query)
+  // A copied ID is a lookup, not words to send to every combined dashboard. Recognize
+  // custom IDs from the catalog too, but only show matches within the normal filters.
+  const trimmed = query.trim()
+  const knownId = useMemo(() => !!trimmed && !!(rows?.some(r => matchesSessionId(r, trimmed)) || otherRows.some(r => matchesSessionId(r, trimmed))), [trimmed, rows, otherRows])
+  const exact = knownId || isSessionId(trimmed)
+  const foundPages = useFoundPages(pageSearch, exact ? '' : query)
   const [openPage, setOpenPage] = useState<PageRow | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const [menu, setMenu] = useState<{ row: ChatRow; x: number; y: number } | null>(null)
@@ -452,9 +482,14 @@ export function ChatList({
     if (save && row && title && title !== row.title) onRename?.(row, title)
   }
   const pinOrder = usePinnedOrder(searchScope, rows, prefsHttp, otherRows, otherPrefsHttp, combinedGroup)
+  // The column: shown with two or more profiles, every combined dashboard's counted, as the phone's strip is.
+  const tiles = useMemo<MixedTile[]>(
+    () => profileTiles ?? (bots ?? []).map(bot => ({ key: bot.name, host: '', bot, own: true })),
+    [profileTiles, bots]
+  )
   // All profiles, grouped by profile: a section per profile with its pinned chats and five newest (issue 1560, #1571).
   // Offered under All with two or more profiles, as the profile strip is.
-  const canGroup = !profile && !otherProfile && (bots?.length ?? 0) > 1
+  const canGroup = !profile && !otherProfile && tiles.length > 1
   const [groupByProfile, setGroupByProfile] = useState(readGroupByProfile)
   const grouped = canGroup && groupByProfile
   const [showingAll, setShowingAll] = useState<Set<string>>(() => new Set())
@@ -529,14 +564,16 @@ export function ChatList({
   }
 
   // New Chat under All asks which profile, as the phone's "New chat in" menu does (issue 394).
-  // In the column's order (Bots Home's, this dashboard's own profiles), the main one first.
-  const columnBots = useMemo(() => {
-    const own = profileTiles?.filter(tile => tile.own).map(tile => tile.bot)
-    return own?.length ? own : (bots ?? [])
-  }, [profileTiles, bots])
-  const newChatIn = useMemo(() => (canGroup ? newChatProfiles(columnBots, allLeftOut) : []), [canGroup, columnBots, allLeftOut])
+  // In the column's order (Bots Home's, every combined dashboard's profiles), the main ones first.
+  // Show in All leaves out this dashboard's profiles only, as it does in the chat list; other dashboards' are theirs.
+  const newChatIn = useMemo(() => {
+    if (!canGroup) return []
+    const own = new Set(includedInAll(tiles.filter(tile => tile.own).map(tile => tile.bot.name), allLeftOut).map(p => p.toLowerCase()))
+    const listed = tiles.filter(tile => !tile.own || own.has(tile.bot.name.toLowerCase()))
+    return [...listed.filter(tile => tile.bot.isDefault), ...listed.filter(tile => !tile.bot.isDefault)]
+  }, [canGroup, tiles, allLeftOut])
   const [botQuery, setBotQuery] = useState('')
-  const shownBots = useMemo(() => newChatIn.filter(bot => matchesBot(bot.name, bot.title, botQuery)), [newChatIn, botQuery])
+  const shownBots = useMemo(() => newChatIn.filter(tile => matchesBot(tile.bot.name, tile.bot.title, botQuery)), [newChatIn, botQuery])
   const newChatMenu = useHeaderMenu()
   // The field exists only while the menu is open: a query left over would greet the next open with stale text.
   useEffect(() => {
@@ -602,7 +639,7 @@ export function ChatList({
   // Another dashboard's face lists that profile's chats alone, which its own list heads (issue 3899 review).
   const categorizes = !grouped && !otherProfile && !!filedCategories && Object.keys(filedCategories.chats).length > 0 && !query.trim() && !looksUp
   const categoryOpenId = categorizes ? selectedId : null
-  const { sections, listed, allowed, pinnedSection, nesting, hidesEverything } = useMemo(() => {
+  const { sections, listed, listedOthers, searchedOthers, allowed, pinnedSection, nesting, hidesEverything } = useMemo(() => {
     const q = searchFold(query.trim())
     const inProfile = inShown
     // Filter › Dashboards without this one leaves only the others' chats (issue 3899).
@@ -616,18 +653,26 @@ export function ChatList({
     // What Filter › Projects and Filter › Sources leave out, as the app icon's number reads it (state/listedChats).
     const hiding = { projects: hiddenProjects, projectsIndex, sources: readSources, host: searchScope }
     const sourced = q ? selected : selected.filter(r => !listHides(r, hiding, listsWaits && waitingIds.has(r.id), chosenSources))
-    const filtered = q ? sourced.filter(r => searchText(r).includes(q)) : sourced
+    const matches = (r: ChatRow) => exact ? matchesSessionId(r, trimmed) : searchText(r).includes(q)
+    const filtered = q ? sourced.filter(matches) : sourced
     // Another combined host's chats, only in All with no filter but Filter › Dashboards: found by title or by the host's
     // name, and left out by their own host's source choices. Another dashboard's face shows only its profile's, and none
     // of this dashboard's.
     const others = otherProfile
-      ? otherRows.filter(r => r.host === otherProfile.host && sameProfile(r, otherProfile.name) && (!q || searchText(r).includes(q)))
+      ? otherRows.filter(r => r.host === otherProfile.host && sameProfile(r, otherProfile.name) && (!q || matches(r)))
       : !profile && !narrowing.length
         ? otherRows.filter(
             r =>
               hostShown(r.host) &&
-              (q ? searchText(r).includes(q) || searchFold(badgeFor?.(r.host)?.name ?? '').includes(q) : !listHides(r, { ...hiding, projects: new Set<string>(), host: r.host }))
+              (q ? matches(r) || (!exact && searchFold(badgeFor?.(r.host)?.name ?? '').includes(q)) : !listHides(r, { ...hiding, projects: new Set<string>(), host: r.host }))
           )
+        : []
+    // The other hosts' chats In messages searches the profiles of: those the list shows while browsing, whatever the
+    // words typed, as this dashboard's are its whole list's (a message-only match is what it's for).
+    const searchedOthers = otherProfile
+      ? otherRows.filter(r => r.host === otherProfile.host && sameProfile(r, otherProfile.name))
+      : !profile && !narrowing.length
+        ? otherRows.filter(r => hostShown(r.host) && !listHides(r, { ...hiding, projects: new Set<string>(), host: r.host }))
         : []
     const sections = sectionRows(grouped ? filtered : [...filtered, ...others])
     // The Pinned section in the person's order, arranged from every pinned chat the view holds (including other combined hosts in All or their profile).
@@ -698,12 +743,14 @@ export function ChatList({
     return {
       sections: nestedOut,
       listed: filtered,
+      listedOthers: others,
+      searchedOthers,
       allowed: active.length ? sourced : undefined,
       pinnedSection: pinned,
       nesting,
       hidesEverything: !filtered.length && selected.length > 0 && !q
     }
-  }, [rows, inShown, query, profile, marks, active, narrowing, chosenHosts, looksUp, filterContext, pinOrder.orders, pinOrder.arrange, grouped, showingAll, groupOpenId, bots, botNames, allLeftOut, otherRows, otherProfile, badgeFor, hiddenProjects, projectsIndex, waitingIds, readSources, searchScope, categorizes, filedCategories, categories, categoryOpenId])
+  }, [rows, inShown, query, exact, trimmed, profile, marks, active, narrowing, chosenHosts, looksUp, filterContext, pinOrder.orders, pinOrder.arrange, grouped, showingAll, groupOpenId, bots, botNames, allLeftOut, otherRows, otherProfile, badgeFor, hiddenProjects, projectsIndex, waitingIds, readSources, searchScope, categorizes, filedCategories, categories, categoryOpenId])
   /**
    * The pins a pinned row moves among: the Pinned section, or grouped by
    * profile its own section's, so a move there orders only that profile's
@@ -753,28 +800,67 @@ export function ChatList({
     return out
   }
   const [dragging, setDragging] = useState<string | null>(null)
-  // In messages: Hermes' full-text search, on the profile shown or every profile the list holds.
-  // Another dashboard's face searches none of this one's (its chats aren't searchable from here).
-  const searchProfiles = useMemo(
-    () =>
+  // In messages: Hermes' full-text search, on the profile shown or every profile the list holds. Another
+  // combined dashboard's are searched through its kept connection, as the phone's are (#3280): its face's
+  // profile alone, or in All every profile its listed chats come from, while All lists them.
+  const searchTargets = useMemo<SearchTarget[]>(() => {
+    if (otherProfile) return [{ host: otherProfile.host, profile: otherProfile.name, far: true }]
+    // A filter is about chats, and finds no workstream.
+    const atWork = work && !active.length ? work.bots.filter(bot => bot.chats.length || bot.sessions?.length) : []
+    const own: SearchTarget[] = !rows || (chosenHosts.size > 0 && !chosenHosts.has(searchScope))
+      ? []
+      : (profile
+          ? [profile]
+          : searchedProfiles(
+              rows.filter(r => shownInAll(r.profile, botNames, allLeftOut)).map(r => r.profile || 'default'),
+              atWork.filter(bot => !bot.host && shownInAll(bot.profile, botNames, allLeftOut)).map(bot => bot.profile)
+            )
+        ).map(name => ({ host: searchScope, profile: name }))
+    if (profile) return own
+    const far = [...new Set([...searchedOthers.map(row => row.host), ...atWork.flatMap(bot => bot.host ?? [])])]
+    const others = far.flatMap(host =>
+      searchedProfiles(
+        searchedOthers.filter(row => row.host === host).map(row => row.profile || 'default'),
+        atWork.filter(bot => bot.host === host).map(bot => bot.profile)
+      ).map(name => ({ host, profile: name, far: true }))
+    )
+    return [...own, ...others]
+  }, [rows, profile, otherProfile, botNames, allLeftOut, searchScope, searchedOthers, chosenHosts, active, work])
+  const content = useContentSearch(knownId ? '' : query, searchTargets, searchHttp)
+  // The workstreams found by name: the bots' this list shows chats of. A filter is about chats, and lists none.
+  const [everyWork, setEveryWork] = useState(false)
+  useEffect(() => setEveryWork(false), [query, profile, otherProfile?.host, otherProfile?.name, active.length > 0])
+  const workFound = useMemo(() => {
+    if (!work || exact || active.length || !query.trim()) return []
+    const bots = work.bots.filter(bot =>
       otherProfile
-        ? []
+        ? bot.host === otherProfile.host && sameName(bot.profile, otherProfile.name)
         : profile
-        ? [profile]
-        : [...new Set((rows ?? []).filter(r => shownInAll(r.profile, botNames, allLeftOut)).map(r => r.profile || 'default'))].sort().slice(0, MAX_SEARCH_PROFILES),
-    [rows, profile, otherProfile, botNames, allLeftOut]
-  )
-  const content = useContentSearch(query, rows ? searchProfiles : [], searchScope, searchHttp)
+          ? !bot.host && sameName(bot.profile, profile)
+          : !!bot.host || shownInAll(bot.profile, botNames, allLeftOut)
+    )
+    return workNamed(bots, query)
+  }, [work, exact, active, query, profile, otherProfile, botNames, allLeftOut])
+  // One still behind Show more isn't drawn by name yet, so a message found in it shows below.
+  const workDrawn = useMemo(() => (everyWork ? workFound : workFound.slice(0, WORK_SHOWN_FIRST)), [everyWork, workFound])
   const contentMatches = useMemo(
-    () => (content.hits.length ? contentRows(content.hits, listed, rows ?? [], allowed).filter(m => !profile || sameProfile(m.row, profile)) : []),
-    [content.hits, listed, rows, allowed, profile]
+    () =>
+      !knownId && content.hits.length
+        ? contentRows(
+            content.hits.filter(hit => hit.host || !(hiddenSearchIds?.has(hit.sessionId) || (hit.lineageRoot && hiddenSearchIds?.has(hit.lineageRoot)))),
+            [...listed, ...listedOthers], [...(rows ?? []), ...otherRows], allowed,
+            work ? hit => workOfHit(hit, work.bots) : undefined
+          ).filter(m => !m.work || !workDrawn.some(found => found.key === m.work!.key)).filter(m =>
+            isOther(m.row) ? !otherProfile || (m.row.host === otherProfile.host && sameProfile(m.row, otherProfile.name)) : !otherProfile && (!profile || sameProfile(m.row, profile))
+          )
+        : [],
+    [knownId, hiddenSearchIds, content.hits, listed, listedOthers, rows, otherRows, allowed, profile, otherProfile, work, workDrawn]
   )
   // The column: shown with two or more profiles, every combined dashboard's counted, as the phone's strip is.
-  const tiles = useMemo<MixedTile[]>(
-    () => profileTiles ?? (bots ?? []).map(bot => ({ key: bot.name, host: '', bot, own: true })),
-    [profileTiles, bots]
-  )
-  const showColumn = !!onProfile && tiles.length > 1
+  // Settings › Appearance › Profiles in Chats can put them in a menu above the list instead (desktop#2341).
+  const profileSwitch = useProfileSwitch()
+  const showProfiles = !!onProfile && tiles.length > 1
+  const showColumn = showProfiles && profileSwitch === 'column'
   // Each of this dashboard's profiles: whether it has unread chats, and how many wait on the person.
   const profileMarks = useMemo(() => {
     const unread = new Set<string>()
@@ -957,6 +1043,41 @@ export function ChatList({
     searchRef.current?.focus()
   }
 
+  /** A workstream the search found: its name, whose it is, and where it stands, or the line its messages matched on. */
+  const workRow = (match: WorkMatch, snippet?: SnippetRun[]) => (
+    <div key={match.key} className="row-wrap">
+      <button className="row" aria-current={match.sessionId === selectedId ? 'true' : undefined} onClick={() => work?.onOpen(match)}>
+        <span className="row-top">
+          <span className="row-title">
+            {match.host && badgeFor?.(match.host) ? <HostBadgeMark badge={badgeFor(match.host)!} /> : null}
+            {match.title}
+          </span>
+          <span className="meta work-place">{matchPlace(match)}</span>
+        </span>
+        <span className="meta content-snippet">
+          {snippet ? snippet.map((run, i) => (run.match ? <mark key={i}>{run.text}</mark> : <span key={i}>{run.text}</span>)) : match.note}
+        </span>
+      </button>
+    </div>
+  )
+  const profileUnread = (tile: MixedTile) => tile.own && profileMarks.unread.has(tile.bot.name.toLowerCase())
+  const profileWaits = (tile: MixedTile) => (tile.own ? (profileMarks.waits.get(tile.bot.name.toLowerCase()) ?? 0) : (otherWaits?.(tile) ?? 0))
+  const openShowInAll = canGroup ? () => setShowInAll(true) : undefined
+  const showInAllPanel =
+    showInAll && bots ? (
+      <ShowInAll
+        bots={bots}
+        leftOut={leftOut}
+        onInclude={includeInAll}
+        groupByProfile={groupByProfile}
+        onGroupByProfile={on => {
+          setGroupByProfile(on)
+          writeGroupByProfile(on)
+        }}
+        onClose={() => setShowInAll(false)}
+      />
+    ) : null
+
   return (
     <section className={`chatlist${showColumn ? ' has-column' : ''}`} aria-label={t('Chats')}>
       {showColumn ? (
@@ -968,27 +1089,16 @@ export function ChatList({
             onProfile={onProfile!}
             onOther={onOtherProfile}
             badgeFor={tileBadge}
-            unread={tile => tile.own && profileMarks.unread.has(tile.bot.name.toLowerCase())}
-            waits={tile => (tile.own ? (profileMarks.waits.get(tile.bot.name.toLowerCase()) ?? 0) : (otherWaits?.(tile) ?? 0))}
-            onShowInAll={canGroup ? () => setShowInAll(true) : undefined}
+            unread={profileUnread}
+            waits={profileWaits}
+            onShowInAll={openShowInAll}
             onEditProfile={onEditProfile}
             onMove={onMoveProfile}
           />
-          {showInAll && bots ? (
-            <ShowInAll
-              bots={bots}
-              leftOut={leftOut}
-              onInclude={includeInAll}
-              groupByProfile={groupByProfile}
-              onGroupByProfile={on => {
-                setGroupByProfile(on)
-                writeGroupByProfile(on)
-              }}
-              onClose={() => setShowInAll(false)}
-            />
-          ) : null}
+          {showInAllPanel}
         </div>
       ) : null}
+      {showProfiles && !showColumn && showInAllPanel ? <div className="show-in-all-over">{showInAllPanel}</div> : null}
       <div className="chatlist-main">
       <div className="chatlist-head">
         <h1>{t('Chats')}</h1>
@@ -1010,7 +1120,10 @@ export function ChatList({
           aria-haspopup={newChatIn.length > 1 ? 'menu' : undefined}
           aria-expanded={newChatIn.length > 1 ? !!newChatMenu.open : undefined}
           onClick={e => {
-            if (newChatIn.length < 2) return onNewChat(newChatIn[0]?.name)
+            if (otherProfile) return onNewChat(otherProfile.name, otherProfile.host)
+            // With fewer than two offered, the one is this dashboard's (a far tile only comes with its own dashboard's,
+            // since canGroup needs two tiles and Show in All never leaves this dashboard with none).
+            if (newChatIn.length < 2) return onNewChat(newChatIn[0]?.bot.name)
             // The window's click closes the menu; this one opens it, so it closes a row's menu itself.
             e.stopPropagation()
             setMenu(null)
@@ -1023,11 +1136,35 @@ export function ChatList({
         <HeaderMenu
           menu={newChatMenu}
           title={t('New chat in')}
-          items={shownBots.map(bot => ({ key: bot.name, label: bot.title || bot.name, onClick: () => onNewChat(bot.name) }))}
+          items={shownBots.map(tile => {
+            const badge = tileBadge?.(tile) ?? null
+            const label = tile.bot.title || tile.bot.name
+            return {
+              key: tile.key || `${tile.host}\u001f${tile.bot.name.toLowerCase()}`,
+              label,
+              title: badge ? `${label} · ${badge.name}` : label,
+              badge: badge ? <HostBadgeMark badge={badge} /> : undefined,
+              onClick: () => (tile.own ? onNewChat(tile.bot.name) : onNewChat(tile.bot.name, tile.host))
+            }
+          })}
           search={{ value: botQuery, onChange: setBotQuery, placeholder: t('Search agents'), empty: t('No agents match') }}
         />
         {onHide ? <HideListButton onHide={onHide} /> : null}
       </div>
+      {showProfiles && !showColumn ? (
+        <ProfileMenu
+          tiles={tiles}
+          profile={profile}
+          otherProfile={otherProfile}
+          onProfile={onProfile!}
+          onOther={onOtherProfile}
+          badgeFor={tileBadge}
+          unread={profileUnread}
+          waits={profileWaits}
+          leftOut={allLeftOut}
+          onShowInAll={openShowInAll}
+        />
+      ) : null}
       <div className="chatlist-searchrow">
         <div className="chatlist-search" onMouseDown={focusSearch}>
           <Icon name="search" />
@@ -1139,6 +1276,18 @@ export function ChatList({
                       : emptyFilter === 'done'
                         ? t('No done chats. Mark one done from its menu.')
                         : t('No chats yet. Start one with the + button.')}
+          </div>
+        ) : null}
+        {workFound.length ? (
+          // Over the chats, which can run long, and a few until asked for: neither buries the other.
+          <div role="group" aria-label={t('Workstreams')}>
+            <div className="sect">{t('Workstreams')}</div>
+            {workDrawn.map(match => workRow(match))}
+            {workFound.length > workDrawn.length ? (
+              <button className="row show-more" onClick={() => setEveryWork(true)}>
+                {t('Show {count} more', { count: workFound.length - workDrawn.length })}
+              </button>
+            ) : null}
           </div>
         ) : null}
         <DragArea
@@ -1263,6 +1412,8 @@ export function ChatList({
                     face={otherFace}
                     today={today}
                     selected={row.id === selectedId}
+                    waits={otherWaitingKeys.has(rowKey(row))}
+                    running={otherRunningKeys.has(rowKey(row))}
                     windowed={!!windowIds?.includes(row.id)}
                     hasMenu={hasMenu}
                     hasMore={hasPinActions}
@@ -1339,9 +1490,12 @@ export function ChatList({
               ) : null}
             </div>
             {contentMatches.map(match => {
+              if (match.work) return workRow(match.work, match.snippet)
               // A chat the list holds keeps its row's actions (desktop#1254), as the phone's match keeps its row actions:
               // the right-click menu at the click, the ⋯ button, and Rename's editor in place, since the match is its only row on screen.
-              const acts = hasActions && match.known
+              // Another dashboard's match opens there in place, as its row does, with its badge.
+              const far = isOther(match.row) ? match.row : null
+              const acts = hasActions && match.known && !far
               const renamingThis = acts && renaming?.id === match.row.id
               return (
               <div
@@ -1373,12 +1527,15 @@ export function ChatList({
                 <button
                   className="row"
                   aria-current={match.row.id === selectedId ? 'true' : undefined}
-                  onClick={e => (onOpenInTab && opensInTab(e) ? onOpenInTab(match.row) : onSelect(match.row))}
-                  onAuxClick={e => (onOpenInTab && opensInTab(e) ? onOpenInTab(match.row) : undefined)}
-                  onMouseDown={e => (onOpenInTab && e.button === 1 ? e.preventDefault() : undefined)}
+                  onClick={e => (far ? onOpenOther?.(far) : onOpenInTab && opensInTab(e) ? onOpenInTab(match.row) : onSelect(match.row))}
+                  onAuxClick={e => (!far && onOpenInTab && opensInTab(e) ? onOpenInTab(match.row) : undefined)}
+                  onMouseDown={e => (!far && onOpenInTab && e.button === 1 ? e.preventDefault() : undefined)}
                 >
                   <span className="row-top">
-                    <span className="row-title">{match.row.title || t('Untitled conversation')}</span>
+                    <span className="row-title">
+                      {far && badgeFor?.(far.host) ? <HostBadgeMark badge={badgeFor(far.host)!} /> : null}
+                      {match.row.title || t('Untitled conversation')}
+                    </span>
                     <span className="meta row-time">{timeLabel(match.row.activeAt, today)}</span>
                   </span>
                   <span className="meta content-snippet">
@@ -1423,11 +1580,11 @@ export function ChatList({
             ))}
           </div>
         ) : null}
-        {rows && query.trim() && !sections.length && !contentMatches.length && !content.searching && !foundPages.length ? (
+        {rows && query.trim() && !sections.length && !workFound.length && !contentMatches.length && !content.searching && !foundPages.length ? (
           <div className="empty">{t('No matching conversations')}</div>
         ) : null}
       </div>
-      {openPage ? <LivePageFull key={openPage.key} store={openPage.store} id={openPage.page.id} title={openPage.page.title} onClose={() => setOpenPage(null)} /> : null}
+      {openPage ? <LivePageFull key={openPage.key} store={openPage.store} id={openPage.page.id} title={openPage.page.title} card={openPage.page.card} onClose={() => setOpenPage(null)} /> : null}
       <UpdatingCapsule shown={!!updating && sections.length > 0} />
       {footer}
       {menu ? (
@@ -1907,6 +2064,28 @@ interface RowHandlers {
   finishRename: (save: boolean) => void
 }
 
+/** The row's right end: the time, or in a compact row the Running / Needs approval that would be its second line. */
+function RowEnd({ compact, waits, running, time }: { compact: boolean; waits: boolean; running: boolean; time: string }) {
+  if (compact && (waits || running)) return <span className={`running row-state${waits ? ' waiting' : ''}`}>{waits ? t('Needs approval') : t('Running')}</span>
+  return <span className="meta row-time">{time}</span>
+}
+
+/** What a comfortable row says under its title; the usage choices keep the bot and category before them. */
+function usageText(row: ChatRow, choice: SecondLine, lead: (string | null | undefined)[]): { text: string; tip?: string } | null {
+  if (choice === 'nothing') return null
+  if (choice === 'message') return row.preview || lead.some(Boolean) ? { text: [...lead, row.preview].filter(Boolean).join(' · ') } : null
+  return { text: [...lead, usageLine(row, choice)].filter(Boolean).join(' · '), tip: choice === 'model' ? undefined : usageTip() }
+}
+
+/**
+ * What a screen reader gets for a row beyond its title: the state and the lead Compact leaves off the row, and the
+ * usage note a hover title would carry (a title on a non-focusable span is not reachable).
+ */
+function rowDescription(parts: (string | null | undefined | false)[]): string | undefined {
+  const text = parts.filter(Boolean).join(' · ')
+  return text || undefined
+}
+
 /**
  * One chat's row. Memoized on plain values and the row itself, which keeps
  * its object while a refresh brings nothing new for it (keepSameRows), so a
@@ -1959,12 +2138,20 @@ const ChatRowItem = memo(function ChatRowItem({
   hasActions: boolean
   on: RowHandlers
 }) {
+  const { compact, secondLine } = useChatRowLook()
+  const second = usageText(row, secondLine, [botName, category])
+  const description = rowDescription([
+    compact && (waits ? t('Needs approval') : running ? `${t('Running')}${status ? ` · ${status}` : ''}` : null),
+    compact && botName,
+    compact && category,
+    !compact && !waits && !running && second?.tip
+  ])
   return (
     <div
       ref={drag?.ref}
       data-motion-key={row.id}
       style={depth || drag ? { ...drag?.style, ...(depth ? { marginInlineStart: `${14 + (depth - 1) * 16}px` } : null) } : undefined}
-      className={`row-wrap${depth ? ' nested' : ''}${drag?.isDragging ? ' dragging' : ''}`}
+      className={`row-wrap${depth ? ' nested' : ''}${drag?.isDragging ? ' dragging' : ''}${compact ? ' compact' : ''}`}
       {...drag?.listeners}
       onContextMenu={
         hasActions
@@ -1992,6 +2179,7 @@ const ChatRowItem = memo(function ChatRowItem({
         <button
           className={`${done ? 'row done' : 'row'}${bot ? ' has-face' : ''}`}
           aria-current={selected ? 'true' : undefined}
+          aria-description={description}
           onClick={e => on.select(row, e)}
           onAuxClick={e => (e.button === 1 ? on.select(row, e) : undefined)}
           onMouseDown={e => (e.button === 1 ? e.preventDefault() : undefined)}
@@ -2023,18 +2211,18 @@ const ChatRowItem = memo(function ChatRowItem({
             </span>
             {row.sourceKind && row.sourceKind !== 'chat' ? <span className="row-source">{sourceName(row.sourceKind)}</span> : null}
             <PluginRowSlot slot="trailing" sessionId={row.lineageRoot ?? row.id} />
-            <span className="meta row-time">{timeLabel(row.activeAt, today)}</span>
+            <RowEnd compact={compact} waits={waits} running={running} time={timeLabel(row.activeAt, today)} />
           </span>
-          {waits ? (
+          {compact ? null : waits ? (
             <span className="running waiting">{t('Needs approval')}</span>
           ) : running ? (
             <span className="running">
               {t('Running')}
               {status ? ` · ${status}` : ''}
             </span>
-          ) : row.preview || botName || category ? (
-            <span className="meta">
-              {[botName, category, row.preview].filter(Boolean).join(' · ')}
+          ) : second ? (
+            <span className="meta" title={second.tip}>
+              {second.text}
             </span>
           ) : null}
         </button>
@@ -2070,6 +2258,8 @@ function OtherChatRowItem({
   face,
   today,
   selected,
+  waits = false,
+  running = false,
   windowed,
   hasMenu,
   hasMore,
@@ -2083,6 +2273,10 @@ function OtherChatRowItem({
   face: Bot | null
   today: number
   selected: boolean
+  /** Waits on the user there (its plugin's list): Needs approval, as this dashboard's rows say it. */
+  waits?: boolean
+  /** Runs a turn there now (its registry): Running. */
+  running?: boolean
   windowed: boolean
   hasMenu: boolean
   hasMore: boolean
@@ -2091,12 +2285,21 @@ function OtherChatRowItem({
   onMenu: (x: number, y: number) => void
   onToggleMenu: (x: number, y: number) => void
 }) {
+  const { compact, secondLine } = useChatRowLook()
+  const lead = !face && row.profile && row.profile !== 'default' ? row.profile : null
+  // Today's line keeps its trailing separator on a row with a bot name and no preview.
+  const second = secondLine === 'message' ? (row.preview || lead ? { text: `${lead ? `${lead} · ` : ''}${row.preview ?? ''}` } : null) : usageText(row, secondLine, [lead])
+  const description = rowDescription([
+    compact && (waits ? t('Needs approval') : running ? t('Running') : null),
+    compact && lead,
+    !compact && !waits && !running && second?.tip
+  ])
   return (
     <div
       ref={drag?.ref}
       data-motion-key={rowKey(row)}
       style={drag?.style}
-      className={`row-wrap${drag?.isDragging ? ' dragging' : ''}`}
+      className={`row-wrap${drag?.isDragging ? ' dragging' : ''}${compact ? ' compact' : ''}`}
       {...drag?.listeners}
       onContextMenu={
         hasMenu
@@ -2108,7 +2311,7 @@ function OtherChatRowItem({
       }
     >
       {/* Open in place (docked in the chat pane), it's marked as this dashboard's open chat is. */}
-      <button className={face ? 'row has-face' : 'row'} aria-current={selected ? 'true' : undefined} onClick={onOpen}>
+      <button className={face ? 'row has-face' : 'row'} aria-current={selected ? 'true' : undefined} aria-description={description} onClick={onOpen}>
         {face ? (
           <span className="row-face" role="img" aria-label={face.title}>
             <BotAvatar bot={face} size={30} host={row.host} />
@@ -2125,12 +2328,15 @@ function OtherChatRowItem({
             ) : null}
             {row.title}
           </span>
-          <span className="meta row-time">{timeLabel(row.activeAt, today)}</span>
+          <RowEnd compact={compact} waits={waits} running={running} time={timeLabel(row.activeAt, today)} />
         </span>
-        {row.preview || (!face && row.profile && row.profile !== 'default') ? (
-          <span className="meta">
-            {!face && row.profile && row.profile !== 'default' ? `${row.profile} · ` : ''}
-            {row.preview ?? ''}
+        {compact ? null : waits ? (
+          <span className="running waiting">{t('Needs approval')}</span>
+        ) : running ? (
+          <span className="running">{t('Running')}</span>
+        ) : second ? (
+          <span className="meta" title={second.tip}>
+            {second.text}
           </span>
         ) : null}
       </button>

@@ -165,6 +165,25 @@ export function PulseLookBody({ body, framed = false }: { body: LookBody; framed
       )
     case 'drawn':
       return <BoardView board={body.board} />
+    case 'prep':
+      // What to know before the entry, one line each, with where it came from under it.
+      return (
+        <ul className="look-prep" style={style}>
+          {body.lines.map((line, i) => (
+            <li key={i}>
+              <span className="look-prep-dot" aria-hidden />
+              <div>
+                <p>{line.text}</p>
+                {line.title ? (
+                  <p className="meta">
+                    <Icon name={line.from === 'chat' ? 'chats' : line.from === 'calendar' ? 'clock' : 'sparkles'} /> {line.title}
+                  </p>
+                ) : null}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )
     default:
       return null
   }

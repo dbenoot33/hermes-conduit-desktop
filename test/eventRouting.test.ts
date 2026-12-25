@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { CLAIMS_PER_WINDOW, EventRouter } from '../src/main/eventRouting'
 import { chatWindowFor } from '../src/main/chatWindowSet'
 import { chatIdsOf, type WaitingRow } from '../src/renderer/src/state/needsYou'
+import { appTitle, isAppLink } from '../src/shared/appLinks'
 import { frameStays, navigatesToBrowser, opensExternally } from '../src/main/linkPolicy'
 
 describe('which windows a gateway event goes to', () => {
@@ -112,6 +113,22 @@ describe('the link policy every window shares (desktop#268)', () => {
     expect(opensExternally('maps:?q=Paris', true)).toBe(true)
     expect(opensExternally('calshow:1', true)).toBe(true)
     for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'conduit-page://x', 'ftp://x.example']) expect(opensExternally(url, true)).toBe(false)
+  })
+
+  it('another app’s link is one to ask about; files, shares, pages’ own and system tools never are (desktop issue 2257)', () => {
+    for (const url of ['obsidian://open?vault=Notes&file=Plan', 'vscode://file/a.ts:3', 'things:///show?id=today', 'OBSIDIAN://open', 'x-devonthink-item://A1'])
+      expect(isAppLink(url), url).toBe(true)
+    for (const url of [
+      'https://x.example', 'file:///etc/passwd', 'smb://nas/share', 'javascript://x', 'data://x', 'conduit://link/x', 'conduit-page://x', 'chrome-extension://x',
+      'ssh://host', 'x-man-page://1/ls', 'x-apple.systempreferences://x', 'ms-msdt://x', 'search-ms://x', 'localhost:3000', 'C:\\a.txt', 'mailto:a@b.example',
+      `obsidian://open?file=${'a'.repeat(2_000)}`
+    ])
+      expect(isAppLink(url), url).toBe(false)
+  })
+
+  it('names the app it asks about, from an id on Linux too', () => {
+    const named = { 'Obsidian.app': 'Obsidian', 'Todoist.exe': 'Todoist', Things: 'Things', 'org.obsidian.Obsidian.desktop': 'Obsidian', 'firefox.desktop': 'firefox', '/usr/share/applications/org.gnome.Maps.desktop': 'Maps', '': '' }
+    for (const [name, title] of Object.entries(named)) expect(appTitle(name)).toBe(title)
   })
 
   it('a refused navigation goes to the browser only for a web page', () => {

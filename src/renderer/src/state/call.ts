@@ -8,7 +8,7 @@ export type CallPhase = 'starting' | 'listening' | 'hearing' | 'thinking' | 'spe
 /** The meter's level that counts as speech, and as quiet. */
 export const SPEECH_LEVEL = 0.08
 export const QUIET_LEVEL = 0.045
-/** How long a pause after speech ends the turn. */
+/** How long a pause after speech ends the turn, unless a longer one was chosen (classicVoice.ts, turnPauseMs). */
 export const PAUSE_MS = 1300
 /** Speech must last this long to count, so a click or a cough doesn't. */
 export const SPEECH_MS = 250
@@ -23,7 +23,7 @@ export interface VoiceState {
   quietSince: number
 }
 
-export function callStep(state: VoiceState, level: number, now: number, elapsedS: number): { state: VoiceState; done: boolean } {
+export function callStep(state: VoiceState, level: number, now: number, elapsedS: number, pauseMs = PAUSE_MS): { state: VoiceState; done: boolean } {
   if (elapsedS >= MAX_TURN_S) return { state, done: true }
   if (level >= SPEECH_LEVEL) {
     const loudAt = state.loudAt || now
@@ -31,7 +31,7 @@ export function callStep(state: VoiceState, level: number, now: number, elapsedS
   }
   if (level <= QUIET_LEVEL) {
     const quietSince = state.quietSince || now
-    return { state: { ...state, loudAt: 0, quietSince }, done: state.heard && now - quietSince >= PAUSE_MS }
+    return { state: { ...state, loudAt: 0, quietSince }, done: state.heard && now - quietSince >= pauseMs }
   }
   return { state, done: false }
 }

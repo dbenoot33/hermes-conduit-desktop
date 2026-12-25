@@ -24,8 +24,8 @@ it('gives a refused send’s draft back in the composer', () => {
   expect(composer).toContain('if (sendDidNotGo(went)) composerDrafts.giveBack(out.key, sent)')
 })
 
-it('uses the shared reset rule at all three send sites', () => {
-  for (const file of ['App.tsx', 'components/ChatWindow.tsx'])
+it('uses the shared reset rule at every send site (the main column, a chat window and the side panel)', () => {
+  for (const file of ['App.tsx', 'components/ChatScreen.tsx'])
     expect(source(file)).toContain('botChatResetRefused(')
   expect(source('App.tsx')).toContain('return SEND_REFUSED')
 })

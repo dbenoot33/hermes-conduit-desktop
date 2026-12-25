@@ -19,6 +19,7 @@ vi.mock('electron', () => ({
         mock.cleared.push(partition)
       },
       setPermissionRequestHandler: () => undefined,
+      on: () => undefined,
       setPermissionCheckHandler: () => undefined,
       protocol: { handle: () => undefined },
       webRequest: { onBeforeRequest: () => undefined, onCompleted: () => undefined, onErrorOccurred: () => undefined, onBeforeSendHeaders: () => undefined },

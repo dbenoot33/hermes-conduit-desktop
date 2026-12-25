@@ -1,0 +1,258 @@
+/* Code uses the existing terminal views as flat siblings so resizing or
+   rearranging a pane never disposes its xterm, scrollback or live socket. */
+.terminal-bar,
+.terminal-tools,
+.terminal-inline,
+.terminal-bar form {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+}
+
+.terminal-bar {
+  flex: none;
+  justify-content: space-between;
+  padding-right: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.terminal-bar .bench-drawer-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 7px 8px;
+}
+
+.terminal-bar .ws-tab.grouped {
+  box-shadow: inset 0 -2px var(--accent);
+}
+
+.terminal-bar .ws-tab.on {
+  color: var(--accent);
+}
+
+.terminal-bar .ws-tab:has(form) {
+  max-width: 280px;
+  width: 220px;
+}
+
+.terminal-tools {
+  flex: none;
+  gap: 2px;
+}
+
+.terminal-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 4px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.terminal-action:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.terminal-action:disabled,
+.terminal-bar .ws-tab-new:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.terminal-tools svg,
+.terminal-inline svg {
+  width: 17px;
+  height: 17px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.6;
+}
+
+.terminal-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: 244px;
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  z-index: 100;
+  background: var(--menu);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 5px;
+  box-shadow: 0 10px 32px rgb(0 0 0 / .2);
+}
+
+.terminal-menu > .terminal-action {
+  width: 100%;
+  justify-content: space-between;
+  padding: 4px 10px;
+  white-space: normal;
+  text-align: left;
+  font-size: 13px;
+}
+
+.terminal-menu kbd {
+  font: inherit;
+  color: var(--text-3);
+}
+
+.terminal-menu hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 4px;
+}
+
+.terminal-menu .terminal-tools {
+  justify-content: space-around;
+}
+
+.terminal-inline {
+  flex: none;
+  padding: 6px 10px;
+  background: var(--surface);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--line);
+}
+
+.terminal-inline > span {
+  margin-right: auto;
+}
+
+/* The resume screen draws the search form in its header row instead of a tab bar.
+   Let it take the row's remaining width and shrink, so “No matches” and the buttons
+   stay inside the card at narrow widths; the title gives way before the form. */
+.code-resume-page .bench-head > .terminal-inline {
+  flex: 0 1 auto;
+}
+
+.code-resume-page .bench-head:has(> .terminal-inline) > .bench-title {
+  flex-shrink: 100;
+}
+
+.terminal-inline .terminal-action.danger {
+  color: var(--danger, #c34e43);
+  font-weight: 600;
+}
+
+.terminal-bar input,
+.terminal-inline input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 5px 8px;
+  color: var(--text);
+  background: var(--code-bg);
+  font: inherit;
+  font-size: 13px;
+}
+
+/* Keep status local to its pane without resizing the terminal on every reconnect. */
+.bench-terminal {
+  position: relative;
+}
+
+.terminal-connection {
+  position: absolute;
+  z-index: 3;
+  top: 6px;
+  right: 14px;
+  max-width: calc(100% - 20px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--menu);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  pointer-events: none;
+}
+
+.terminal-connection button {
+  pointer-events: auto;
+}
+
+.bench-terminal.terminal-pane {
+  position: absolute;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 7px 5px 5px 10px;
+}
+
+.terminal-pane.focused {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.terminal-divider {
+  position: absolute;
+  touch-action: none;
+  z-index: 4;
+}
+
+.terminal-divider[aria-orientation='vertical'] {
+  cursor: col-resize;
+  transform: translateX(-50%);
+  background: linear-gradient(to right, transparent 3px, var(--line) 3px 5px, transparent 5px);
+}
+
+.terminal-divider[aria-orientation='horizontal'] {
+  cursor: row-resize;
+  transform: translateY(-50%);
+  background: linear-gradient(transparent 3px, var(--line) 3px 5px, transparent 5px);
+}
+
+.terminal-divider:is(:hover, :focus-visible) {
+  background: var(--accent);
+  opacity: .65;
+}
+
+.terminal-inline > .terminal-action {
+  flex: none;
+}
+
+.terminal-inline[role='alertdialog'] {
+  flex-wrap: wrap;
+}
+
+.terminal-inline[role='alertdialog'] > span {
+  flex: 1 1 220px;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.terminal-inline[role='alertdialog'] > .terminal-action {
+  padding-inline: 10px;
+  white-space: normal;
+  max-width: 100%;
+}
+
+@media (max-height: 620px) {
+  .terminal-menu > .terminal-action {
+    padding-block: 2px;
+    min-height: 24px;
+  }
+
+  .terminal-menu hr {
+    margin-block: 2px;
+  }
+}

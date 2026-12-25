@@ -127,6 +127,22 @@ describe('the open chat’s read state', () => {
     t.unmount()
   })
 
+  it('marks a chat on Hermes when it draws read though Hermes flags its activity (hermes-conduit#5359)', () => {
+    let marks: ChatMarks = { stars: [], seen: {}, baseline: 1000, unread: [] }
+    const writes: [string, boolean][] = []
+    // A running turn's dot is held back: the row draws read, so the menu offers Mark as unread.
+    const hook = renderHook(
+      () => useOpenChatRead(null, undefined, marks, change => void (marks = change(marks)), (r, unread) => void writes.push([r.id, unread]), true, () => false),
+      {}
+    )
+    act(() => hook.result()(row('b', 2000, true)))
+    expect(marks.unread).toEqual(['default\tb'])
+    // Hermes holds the mark already (watermark 0): not written again.
+    act(() => hook.result()(row('c', 2000, true, 0)))
+    expect(writes).toEqual([['b', true]])
+    hook.unmount()
+  })
+
   it('leaves the open chat’s own read state alone when another chat is marked', () => {
     const t = mount({ openId: 'a', openRow: row('a', 2000) })
     t.toggle(row('b', 900))

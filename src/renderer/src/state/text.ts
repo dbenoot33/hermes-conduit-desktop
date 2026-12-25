@@ -3,6 +3,7 @@
  * shows them, the way the phone does (HermesClient's `removingContextFooter`,
  * `splitLeadingFileReferences`, and the voice background-job brief).
  */
+import { withReplyCardsSaid } from './replyCardBlocks'
 import { inbound } from './teammateMessages'
 import { t } from '../../../shared/i18n'
 import { withPagesSaid, withoutTags } from './htmlInReplies'
@@ -269,10 +270,34 @@ const INBOUND_CLIP_NOTE_LINE =
   /^\[The user sent (?:an audio file|a video) attachment: '.*?'\. It is saved at: (.+?)\. Its content is not inlined here\..*\]$/
 const VIDEO_FRAMES_LINE = /^\[Video frames from .+\]$/
 const AUDIO_OMITTED_LINE = '[audio omitted: not kept in saved history]'
+/** Hermes' own caption on a clip sent without words. */
+const CLIP_CAPTION = "What's in this attachment?"
+
+/** Only add boundaries at marker edges. A part can start or end mid-word,
+ * and a video frame group can span several consecutive picture parts. */
+export function joinClipParts(parts: string[]): string {
+  let text = ''
+  let frames = false
+  let afterClip = false
+  for (const part of parts) {
+    if (!part) continue
+    const lines = part.split('\n')
+    for (const [index, line] of lines.entries()) {
+      const trimmed = line.trim()
+      const picture: boolean = frames && STORED_PICTURE_LINE.test(trimmed)
+      const clip = picture || liftClipHints(line).text !== line
+      if (index || ((clip || afterClip) && text && !text.endsWith('\n') && line)) text += '\n'
+      text += line
+      if (trimmed) frames = VIDEO_FRAMES_LINE.test(trimmed) || picture
+      afterClip = clip
+    }
+  }
+  return text
+}
 
 /** A user turn's clips as sent files (their chips play them), and its words without the lines above, as Hermes Desktop's `liftMediaHints` (the phone's HermesClient.liftClipHints). */
 export function liftClipHints(text: string): { attachments: Attachment[]; text: string } {
-  if (!/ attached at: |\[Video frames from |\[The user (?:attached|sent) a/.test(text)) return { attachments: [], text }
+  if (!/ attached at: |\[Video frames from |\[audio omitted: |\[The user (?:attached|sent) a/.test(text)) return { attachments: [], text }
   const attachments: Attachment[] = []
   const kept: string[] = []
   const lines = text.split('\n')
@@ -296,7 +321,7 @@ export function liftClipHints(text: string): { attachments: Attachment[]; text: 
   if (!attachments.length && kept.length === lines.length) return { attachments, text }
   const rest = kept.join('\n').trim()
   // A clip sent without words gets Hermes' own caption.
-  return { attachments, text: attachments.length && rest === "What's in this attachment?" ? '' : rest }
+  return { attachments, text: attachments.length && rest === CLIP_CAPTION ? '' : rest }
 }
 
 /** What Hermes stored around the words, taken off; references inside the words are left as written. */
@@ -315,6 +340,32 @@ export function baseName(path: string): string {
 
 /** The same references at the start of a preview the dashboard already folded onto one line. */
 const FOLDED_REFERENCE = /^@(file|url|folder|image):(?:`([^`\r\n]*)(?:`|$)|"([^"\r\n]*)(?:"|$)|'([^'\r\n]*)(?:'|$)|([^\s`"']+))(?:\s+|$)/
+
+/** Hermes' clip lines (above) at the start of a preview the dashboard folded onto one line: a path for a chip, or null for a line that names none. */
+const FOLDED_CLIP =
+  /^(?:\[(?:Audio|Video) attached at: ([^\]|]+?)(?: \| [^\]|]*)?\]|\[The user attached (?:an audio file|a video) at: ([^\]]+)\]|\[The user sent (?:an audio file|a video) attachment: '.*?'\. It is saved at: (.+?)\. Its content is not inlined here\.[^\]]*\]|\[Video frames from [^\]]+\](?:\s*\[(?:screenshot(?: detail=(?:low|high|auto))?|image)\])*|\[audio omitted: not kept in saved history\])(?:\s+|$)/
+/** A preview cut off inside one of those lines: nothing past it is the person's words. */
+const CUT_CLIP_LINE = /^\[(?:(?:Audio|Video) attached at: |The user (?:attached|sent) (?:an audio file|a video)|Video frames from |audio omitted)[^\]]*$/
+/** The heads of those lines, and of the frame markers after a video's frames: a preview can be cut before one completes. */
+const CUT_CLIP_HEADS = [
+  'Audio attached at: ',
+  'Video attached at: ',
+  'The user attached an audio file',
+  'The user attached a video',
+  'The user sent an audio file',
+  'The user sent a video',
+  'Video frames from ',
+  'audio omitted',
+  'screenshot',
+  'image'
+]
+
+/** Whether `text` starts a clip line or frame marker and is cut off before its closing `]` (`[Audio att`, `[image`). */
+function cutClipLine(text: string): boolean {
+  if (!text.startsWith('[') || text.includes(']')) return false
+  const rest = text.slice(1)
+  return !!rest && CUT_CLIP_HEADS.some(head => head.startsWith(rest) || rest.startsWith(head))
+}
 
 /** One line for the chat list: the words, else the first attachment's name. */
 export function previewText(raw: string): string {
@@ -341,11 +392,26 @@ export function previewText(raw: string): string {
     attachments.push({ kind: match[1] as Attachment['kind'], value: match[2] ?? match[3] ?? match[4] ?? match[5] ?? '' })
     text = text.slice(match[0].length)
   }
+  let foldedClip = false
+  for (let match = FOLDED_CLIP.exec(text); match; match = FOLDED_CLIP.exec(text)) {
+    const path = (match[1] ?? match[2] ?? match[3])?.trim()
+    if (path) attachments.push({ kind: 'file', value: path })
+    foldedClip = true
+    text = text.slice(match[0].length)
+  }
+  // Cut off inside one: the line's path may be cut too, so the list shows the chat's name.
+  if (CUT_CLIP_LINE.test(text) || cutClipLine(text)) {
+    foldedClip = true
+    text = ''
+  }
+  // A clip sent without words gets Hermes' own caption (cut off anywhere too).
+  const caption = text.trim()
+  if (foldedClip && attachments.length && caption && CLIP_CAPTION.startsWith(caption)) text = ''
   // A folded preview has the stored context on the same line as the words.
   // It can be cut off anywhere, even inside the marker.
   if (attachments.length || CONTEXT_REFERENCE.test(raw)) text = text.replace(/\s*---(?:\s[\s\S]*)?$/, '')
   // The plugin's Pulse line reads as what it says, as the phone's preview does (pulseAdded.ts).
-  const said = withoutTags(withPagesSaid(plainReferences(withPulseAddedSaid(text), true), `🗂 ${t('Page')}`)).replace(/\s+/g, ' ').trim()
+  const said = withoutTags(withPagesSaid(plainReferences(withPulseAddedSaid(withReplyCardsSaid(text, cardSaid)), true), `🗂 ${t('Page')}`)).replace(/\s+/g, ' ').trim()
   // A teammate's delivery previews as "Atlas: what it said".
   const teammate = inbound(said)
   const words = teammate ? `${teammate.sender}: ${teammate.body}` : said
@@ -364,10 +430,13 @@ export function cleanTitle(title: string): string {
   return plainReferences(stripped, true).trim()
 }
 
+/** A card a reply writes, as a line of the chat list or a notification names it. */
+export const cardSaid = (title: string | null) => `🗂 ${title ?? t('Card')}`
+
 /** Markdown down to a line a notification can show. */
 export function plainLine(text: string, max = 180): string {
   // The plugin's Pulse line is the chat's to draw (pulseAdded.ts): a notification says the reply's own words.
-  const plain = withoutTags(withPagesSaid(withoutPulseAddedLines(text), `🗂 ${t('Page')}`))
+  const plain = withoutTags(withPagesSaid(withoutPulseAddedLines(withReplyCardsSaid(text, cardSaid)), `🗂 ${t('Page')}`))
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/^\s*(?:MEDIA:|\[\[(?:audio_as_voice|as_document)\]\]).*$/gim, ' ')
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')

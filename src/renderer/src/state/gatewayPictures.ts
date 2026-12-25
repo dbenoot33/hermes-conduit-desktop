@@ -16,6 +16,8 @@ const MAX_DATA_URL = Math.ceil((16 * 1024 * 1024) / 3) * 4 + 64
 const kept = new PictureCache()
 const reading = new Map<string, Promise<string | null>>()
 let keptHost = ''
+/** Where the pictures named from a chat's folder were found (readSentPicture). */
+const located = new Map<string, string>()
 
 /** The dashboard this window shows: another one's pictures (a room's too), or their absence, never draw here. */
 export function setPictureHost(host: string): void {
@@ -23,6 +25,7 @@ export function setPictureHost(host: string): void {
   keptHost = host
   kept.clear()
   reading.clear()
+  located.clear()
   forgetRoomPictures()
 }
 
@@ -59,6 +62,27 @@ export function keptPicture(path: string, profile?: string, dashboard?: string):
   return kept.get(pictureKey(path, profile, dashboard))
 }
 
+/**
+ * A picture the plugin finds for a card by what it shows (card_pictures.py): the card comes first, and its file is
+ * there once a search has found it, so a read waits for it instead of taking the first "no such file".
+ */
+const FOUND_LATER = /[\\/]cache[\\/]conduit-pictures[\\/][^\\/]+$/
+/** The waits between its reads: the search gives up after about half a minute. */
+export const FOUND_LATER_MS = [1000, 2000, 3000, 4000, 6000, 8000, 12_000]
+
+async function readFoundLater(path: string, wanted: () => boolean, profile?: string, dashboard?: string): Promise<unknown> {
+  for (const wait of FOUND_LATER_MS) {
+    try {
+      return await readDataUrl(path, profile, dashboard)
+    } catch (error) {
+      if (!refused(error)) throw error
+    }
+    await new Promise(resolve => setTimeout(resolve, wait))
+    if (!wanted()) throw new Error('another dashboard')
+  }
+  return readDataUrl(path, profile, dashboard)
+}
+
 /** Asks this dashboard, or another combined one through its kept connection (`dashboard`). */
 async function readDataUrl(path: string, profile?: string, dashboard?: string): Promise<unknown> {
   if (!dashboard) return gateway.http('GET', readDataUrlPath(path, profile))
@@ -73,7 +97,8 @@ export function readGatewayPicture(path: string, profile?: string, dashboard?: s
   if (known !== undefined) return Promise.resolve(known)
   let read = reading.get(key)
   if (!read) {
-    read = readDataUrl(path, profile, dashboard)
+    const later = FOUND_LATER.test(path)
+    read = (later ? readFoundLater(path, () => reading.get(key) === read, profile, dashboard) : readDataUrl(path, profile, dashboard))
       .then(
         result => {
           const url = pictureDataUrl(result)
@@ -82,7 +107,8 @@ export function readGatewayPicture(path: string, profile?: string, dashboard?: s
           return url
         },
         error => {
-          if (reading.get(key) === read && refused(error)) kept.set(key, null)
+          // One that wasn't found in time may be by the next look.
+          if (reading.get(key) === read && refused(error) && !later) kept.set(key, null)
           return null
         }
       )
@@ -92,4 +118,28 @@ export function readGatewayPicture(path: string, profile?: string, dashboard?: s
     reading.set(key, read)
   }
   return read
+}
+
+/** How a sent picture named from its chat's folder is found: the folder, and the lookup there (linkOpener's locate). */
+export interface PicturePlace {
+  folder: string
+  locate: (path: string) => Promise<string>
+}
+
+const locatedKey = (path: string, place: PicturePlace, profile?: string) => `${profile ?? ''}\0${place.folder}\0${path}`
+
+/** keptPicture for one readSentPicture found; undefined until it has. */
+export function keptSentPicture(path: string, place: PicturePlace, profile?: string): string | null | undefined {
+  const at = located.get(locatedKey(path, place, profile))
+  return at === undefined ? undefined : keptPicture(at, profile)
+}
+
+/** A sent picture named from its chat's folder: found on the host first, or its read would fail (hermes-conduit 5366). */
+export async function readSentPicture(path: string, place: PicturePlace, profile?: string): Promise<string | null> {
+  const host = keptHost
+  const at = await place.locate(path).catch(() => null)
+  // Found on the dashboard this window showed then: another one's file there is not this picture.
+  if (at === null || host !== keptHost) return null
+  located.set(locatedKey(path, place, profile), at)
+  return readGatewayPicture(at, profile)
 }

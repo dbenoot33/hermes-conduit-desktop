@@ -25,14 +25,16 @@ export function isFallbackStatus(payload: unknown): boolean {
  * A route whose provider nobody names carries `provider: undefined` rather than leaving the key
  * out: the chat merges the route over its own settings, so an absent provider would keep the
  * main route's provider beside the fallback's model (desktop#1705). The usage is read at most
- * once per call, whichever half it completes.
+ * once per call, whichever half it completes. Both reads name the profile that opened the
+ * session, when it isn't the default, so Hermes finds a non-default chat.
  */
-export async function readFallbackRoute(rpc: Rpc, sessionId: string): Promise<{ model?: string; provider?: string } | null> {
+export async function readFallbackRoute(rpc: Rpc, sessionId: string, profile?: string): Promise<{ model?: string; provider?: string } | null> {
   if (!sessionId) return null
+  const scoped = { session_id: sessionId, ...(profile ? { profile } : {}) }
   let usage: Record<string, unknown> | null = null
   const readUsage = async (): Promise<Record<string, unknown>> =>
-    (usage ??= await rpc<unknown>('session.usage', { session_id: sessionId }).then(record, () => ({})))
-  const info = await rpc<unknown>('session.info', { session_id: sessionId }).then(record, () => null)
+    (usage ??= await rpc<unknown>('session.usage', scoped).then(record, () => ({})))
+  const info = await rpc<unknown>('session.info', scoped).then(record, () => null)
   let model: string | undefined
   let provider: string | undefined
   if (info) {

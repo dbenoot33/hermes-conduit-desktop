@@ -24,11 +24,14 @@ import { correctTurn, type Correction } from './localLive'
 import { turnControl } from './turnControl'
 import { STATUS_PATH, pluginStatus, serves } from './plugin'
 import { modelWords } from './requestWords'
+import { workPath } from './work'
 import { discardTurnSurface, reportTurnSurface } from './turnSurface'
 
-const withProfile = (path: string, profile?: string) => (profile && profile !== 'default' ? `${path}?profile=${encodeURIComponent(profile)}` : path)
-
-/** A correction may have reached Hermes unless the gateway gave a definitive answer (issue 732). */
+/**
+ * A correction may have reached Hermes unless the gateway gave a definitive answer (issue 732): one with no
+ * answer back (a timeout, a dropped connection) may have; one Hermes answered with an error, or one that never
+ * left because Conduit wasn't connected, didn't.
+ */
 export function correctionMayHaveGone(error: unknown): boolean {
   const text = String((error as { message?: unknown } | null)?.message ?? error).toLowerCase()
   if (/not connected to (that )?hermes/i.test(text) || text.includes('gateway not connected')) return false
@@ -40,23 +43,69 @@ export function correctionMayHaveGone(error: unknown): boolean {
 /** The plugin keeps a voice call's jobs in its bot's Work panel (notifier `work-adopt`). */
 export const ADOPT_CAPABILITY = 'work-adopt'
 export const ADOPT_PATH = '/api/plugins/conduit_push/workstreams/adopt'
+/** The plugin releases a Bot Chat call's held coordinator updates when the call ends (notifier `work-call-ended`). */
+export const CALL_ENDED_CAPABILITY = 'work-call-ended'
+export const CALL_ENDED_PATH = '/api/plugins/conduit_push/workstreams/call-ended'
 
 /**
  * Keeps a job in its bot's registry once Hermes took its request, fire and
  * forget, sent once more after a failure, as the phone does: the Work panel
  * lists it as a voice call's. The plugin knows calls as "phone" or "watch".
+ * `chat`: the chat the call is kept with; when it is the Bot Chat the job is
+ * the coordinator's own workstream. `call`: the call's own id, so its end
+ * releases only this call's hold.
  */
-export async function adoptJob(profile: string | undefined, sessionId: string, title: string, goal: string): Promise<boolean> {
-  const status = await gateway.http('GET', withProfile(STATUS_PATH, profile), undefined, 15_000).then(pluginStatus, () => null)
-  if (!status || !serves(status, [ADOPT_CAPABILITY])) return false
-  const body = { session_id: sessionId, title, via: 'phone', goal: goal.slice(0, 2_000) }
+export async function adoptJob(
+  profile: string | undefined,
+  sessionId: string,
+  title: string,
+  goal: string,
+  chat?: string | null,
+  call?: string | null
+): Promise<boolean> {
+  const body: Record<string, unknown> = { session_id: sessionId, title, via: 'phone', goal: goal.slice(0, 2_000) }
+  if (chat) body.chat = chat
+  if (call) body.call = call
   for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      await gateway.http('POST', withProfile(ADOPT_PATH, profile), body, 15_000)
-      return true
-    } catch {
-      if (attempt === 1) await new Promise(resolve => setTimeout(resolve, 3_000))
+    const status = await gateway.http('GET', workPath(STATUS_PATH, profile), undefined, 15_000)
+      .then(pluginStatus, () => null)
+    if (status && !serves(status, [ADOPT_CAPABILITY])) return false
+    if (status) {
+      try {
+        await gateway.http('POST', workPath(ADOPT_PATH, profile), body, 15_000)
+        return true
+      } catch {
+        // One more try below, after ~3 s.
+      }
     }
+    if (attempt === 1) await new Promise(resolve => setTimeout(resolve, 3_000))
+  }
+  return false
+}
+
+/**
+ * A call kept with a chat ended: the bot's plugin releases what its Bot Chat
+ * call held, after its grace period so the call's saved turns land first.
+ * Best effort, fire and forget, sent once more after a failure, as the
+ * phone's voiceCallLeftChat.
+ */
+export async function callEndedJob(profile: string | undefined, chat: string, call?: string | null): Promise<boolean> {
+  if (!chat?.trim()) return false
+  const body: Record<string, unknown> = { chat }
+  if (call) body.call = call
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const status = await gateway.http('GET', workPath(STATUS_PATH, profile), undefined, 15_000)
+      .then(pluginStatus, () => null)
+    if (status && !serves(status, [CALL_ENDED_CAPABILITY])) return false
+    if (status) {
+      try {
+        await gateway.http('POST', workPath(CALL_ENDED_PATH, profile), body, 15_000)
+        return true
+      } catch {
+        // One more try below, after ~3 s.
+      }
+    }
+    if (attempt === 1) await new Promise(resolve => setTimeout(resolve, 3_000))
   }
   return false
 }
@@ -82,7 +131,8 @@ export const JOB_TOOL_SPECS = [
   },
   {
     name: LIST_JOBS,
-    description: "List the user's background jobs from this call and their status. Call only when the user asks about their jobs.",
+    description:
+      "List the user's background jobs from this call and their status. Call only when the user asks about their jobs. Work the bot runs outside this call (its Bot Chat's workstreams) isn't listed: to change or stop it, or to start or close work or ask or tell another bot, pass the user's words to Hermes with ask_thread, which reaches it. On a call kept with the Bot Chat, explicit requests to start or close work or ask or tell another bot reach its coordinator with a receipt (accepted, queued, rejected or clarification): never claim the work is done before the Bot Chat shows it. On a call kept with one workstream's chat, ask_thread goes to that workstream only: say another one is changed or stopped from the bot's Bot Chat or another chat.",
     parameters: { type: 'object', properties: {} }
   },
   {
@@ -111,7 +161,7 @@ export const JOB_TOOL_SPECS = [
 ]
 
 export const JOBS_RULE =
-  '\nWhen the user asks for work in the background or in a separate chat, call start_job instead of ask_thread, acknowledge it out loud, and carry on; its result arrives later on this call. When it arrives, tell the user what the job found or did.'
+  '\nWhen the user asks for work in the background or in a separate chat, call start_job instead of ask_thread, acknowledge it out loud, and carry on; its result arrives later on this call. When it arrives, tell the user what the job found or did. On a call kept with the Bot Chat, explicit requests to start or close work or ask or tell another bot reach its coordinator with a receipt (accepted, queued, rejected or clarification): never say it is done before the Bot Chat shows it.'
 
 /** Words that keep a request apart from the chat, as the phone's VoiceJobRouting.backgroundPhrases. */
 const BACKGROUND_PHRASES = [
@@ -132,7 +182,7 @@ export const asksForBackground = (text: string) => {
 
 /** GPT-Live delegates; its words decide where the work goes. */
 export const DELEGATED_JOBS_RULE =
-  'Each delegation goes to the chat this call is attached to, unless the user asks for the work in the background or in a separate chat: then say "in the background" or "in a separate chat" in the delegation, and Conduit runs it as a background job in a chat of its own. Its result arrives later on that delegation.'
+  'Each delegation goes to the chat this call is attached to, unless the user asks for the work in the background or in a separate chat: then say "in the background" or "in a separate chat" in the delegation, and Conduit runs it as a background job in a chat of its own. Its result arrives later on that delegation. On a call kept with the Bot Chat, explicit requests to start or close work or ask or tell another bot reach its coordinator with a receipt (accepted, queued, rejected or clarification): never claim the work is done before the Bot Chat shows it.'
 
 /** GPT-Live's follow-ups to a running job: "Job 2: make it Alex", or "Add to job 2: …". */
 export const DELEGATED_JOB_FOLLOW_UPS =
@@ -144,9 +194,19 @@ export function jobFollowUpMarker(request: string): { jobId: string; words: stri
   return m ? { jobId: `job-${Number(m[1])}`, words: m[2]!.trim() } : null
 }
 
+/**
+ * What may be said once a request has started: nothing when the model acknowledged it before delegating, as
+ * GPT-Live does, else a few words in the first person. "It's on its way" here had the voice speak as a messenger
+ * after its own acknowledgement (desktop issue 2041, hermes-conduit issue 4198's one assistant). GPT-Live gets its
+ * notes as commentary, as the phone's, since it acknowledged before it delegated and nothing needs saying.
+ */
+const ACK_SAY = (doing: string) =>
+  `If you already acknowledged it, say nothing more now. If you didn't, say in a few words, in the first person, that you're ${doing}, never that it was sent, passed on or is on its way.`
+export const STARTED_SAY = ACK_SAY('on it ("I\'m checking.")')
+/** The same for words put into a running job, as the phone's changeSay. */
+export const CHANGE_SAY = ACK_SAY('changing it')
 /** Said on a delegation that started a job. */
-export const JOB_STARTED =
-  "[Started as a background job in a chat of its own: tell the user in a few words that it's running. Its result follows on this delegation; don't guess it.]"
+export const JOB_STARTED = `[Started as a background job in a chat of its own. ${STARTED_SAY} Its result follows on this delegation; don't guess it.]`
 
 export type JobStatus = 'running' | 'done' | 'failed' | 'cancelled'
 
@@ -162,7 +222,7 @@ export interface VoiceJob {
   sentAt?: number
   reply?: string
   error?: string
-  /** Its outcome was handed to a live call. */
+  /** Its outcome was acknowledged by the call (for GPT-Live, only after matching speech). */
   told?: boolean
   /** Brought back from the saved ledger: an earlier call started it. */
   restored?: boolean
@@ -264,6 +324,10 @@ export function mergeLedger(ledger: SavedJob[], mine: SavedJob[], dropped: strin
 export const restoredFor = (ledger: SavedJob[], profile: string | undefined, chat: string, now: number) =>
   ledger.filter(job => job.profile === (profile ?? '') && job.chat === chat && now - job.sentAt <= SAVED_JOB_MAX_AGE_MS)
 
+// Hermes inserts this standalone scaffold on a correction (agent/conversation_loop.py).
+// Like the phone's MessageNormalizer, never mistake the cut-off step for the requested answer.
+const correctionNotice = (text: string) => text.trim().toLowerCase() === '[this response was interrupted by a user correction.]'
+
 /**
  * A restored running job's reply, read from a page of its chat's messages:
  * the newest row, when it's an assistant reply with text and no tool calls
@@ -284,7 +348,7 @@ export function replyAfter(page: unknown, sentAt: number): string | null {
         : Array.isArray(last.content)
           ? (last.content as { text?: unknown }[]).map(part => (typeof part?.text === 'string' ? part.text : '')).join('')
           : ''
-  return text.trim() || null
+  return correctionNotice(text) ? null : text.trim() || null
 }
 
 /** A job's title: its task's first words, one line. */
@@ -329,10 +393,6 @@ const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /**
- * One call's jobs. `onChange` redraws the call screen; `onOutcome` hands a
- * settled job's notice to the call, which tells it at the next quiet moment.
- */
-/**
  * A job's request as Hermes reads it, the phone's VoiceBackgroundJobSupervisor.jobPrompt
  * word for word: the plugin knows a voice job's chat by it, and archives the chat once
  * Hermes has answered (Voice in the chats list).
@@ -341,9 +401,8 @@ export const jobPrompt = (instructions: string) =>
   `[Background job started from a Conduit voice conversation. Nobody is watching this chat live, so work on it on your own. When you are done, end your final message with a plain-language summary that can be read aloud: what you found or did, with the key details.]\n\n${instructions}`
 
 /**
- * Whether a request that failed may still have reached Hermes: one with no answer back (a timeout, a
- * dropped connection). One Hermes answered with an error, or one that never left because Conduit
- * wasn't connected, didn't.
+ * One call's jobs. `onChange` redraws the call screen; `onOutcome` hands a
+ * settled job's notice to the call, which tells it at the next quiet moment.
  */
 export class VoiceJobs {
   jobs: VoiceJob[] = []
@@ -351,6 +410,7 @@ export class VoiceJobs {
   private text = new Map<string, string>()
   private unsubscribe: (() => void) | null = null
   private chat: string | null = null
+  private call: string | null = null
   private poll: ReturnType<typeof setInterval> | null = null
   private ledger: LedgerStore = localLedger
   private http: (method: string, path: string) => Promise<unknown> = (method, path) => gateway.http(method as 'GET', path, undefined, 15_000)
@@ -358,11 +418,19 @@ export class VoiceJobs {
   constructor(
     private profile: string | undefined,
     private onChange: (jobs: VoiceJob[]) => void,
-    private onOutcome: (notice: string, job: VoiceJob) => void,
+    // Returning false defers the ledger receipt until confirmTold (GPT-Live).
+    private onOutcome: (notice: string, job: VoiceJob) => unknown,
     private rpc: Rpc = (method, params) => gateway.rpc(method, params),
     listen: (handler: (event: { type: string; session_id?: string; payload?: unknown }) => void) => () => void = handler => window.conduit.onEvent(handler),
-    private correct: (sessionId: string, text: string, profile?: string) => Promise<Correction> = correctTurn,
-    private adopt: (profile: string | undefined, sessionId: string, title: string, goal: string) => Promise<boolean> = adoptJob,
+    private correct: typeof correctTurn = correctTurn,
+    private adopt: (
+      profile: string | undefined,
+      sessionId: string,
+      title: string,
+      goal: string,
+      chat?: string | null,
+      call?: string | null
+    ) => Promise<boolean> = adoptJob,
     private tag: typeof tagVoiceSession = tagVoiceSession,
     private surface: { report: typeof reportTurnSurface; discard: typeof discardTurnSurface } = { report: reportTurnSurface, discard: discardTurnSurface }
   ) {
@@ -379,13 +447,21 @@ export class VoiceJobs {
   }
 
   /**
-   * The chat this call is kept with: its jobs are saved under it, and the
-   * jobs an earlier call there left come back. A settled one is told at
-   * once; a running one is read from its chat until its reply is there.
+   * The chat this call is kept with: its jobs are saved under it, adopted
+   * naming it and the call's own id, and the jobs an earlier call there left
+   * come back. A settled one is told at once; a running one is read from its
+   * chat until its reply is there.
    */
-  keepWith(chat: string | null | undefined, ledger: LedgerStore = localLedger, http?: (method: string, path: string) => Promise<unknown>, now = Date.now()) {
+  keepWith(
+    chat: string | null | undefined,
+    call?: string | null,
+    ledger: LedgerStore = localLedger,
+    http?: (method: string, path: string) => Promise<unknown>,
+    now = Date.now()
+  ) {
     if (!chat || this.chat) return
     this.chat = chat
+    this.call = call ?? null
     this.ledger = ledger
     if (http) this.http = http
     const known = new Set(this.jobs.map(job => job.stored))
@@ -437,18 +513,21 @@ export class VoiceJobs {
     }
   }
 
-  /** Hands a settled job's notice to the call, once. */
+  /** A model context append need not produce speech. Keep the result across hang-up until acknowledged. */
+  confirmTold(id: string) {
+    const job = this.jobs.find(j => j.id === id)
+    if (!this.unsubscribe || !job || job.told || (job.status !== 'done' && job.status !== 'failed')) return
+    this.update(id, { told: true })
+  }
+
   private tell(job: VoiceJob) {
-    if (job.told) return
-    this.update(job.id, { told: true })
-    if (job.status === 'failed') this.onOutcome(failurePrompt(job.title, job.error ?? 'the turn failed'), job)
-    else if (job.status === 'done')
-      this.onOutcome(
-        job.reply
-          ? completionPrompt(job.title, job.reply)
-          : `[Background job "${job.title}" finished without a written reply. Tell the user in one short sentence that it's done and its chat shows what happened.]`,
-        job
-      )
+    if (job.told || (job.status !== 'failed' && job.status !== 'done')) return
+    const notice = job.status === 'failed'
+      ? failurePrompt(job.title, job.error ?? 'the turn failed')
+      : job.reply
+        ? completionPrompt(job.title, job.reply)
+        : `[Background job "${job.title}" finished without a written reply. Tell the user in one short sentence that it's done and its chat shows what happened.]`
+    if (this.onOutcome(notice, job) !== false) this.confirmTold(job.id)
   }
 
   /** Writes this call's jobs into the ledger, under its chat. */
@@ -497,8 +576,15 @@ export class VoiceJobs {
       }
       // Filed under Voice Jobs, beneath the call's chat; the plugin archives it once Hermes answers.
       void this.tag(this.profile, str(made.stored_session_id) ?? sid, 'job', this.chat).catch(() => undefined)
-      // Hermes took the request: its bot's Work panel keeps it as a call's.
-      void this.adopt(this.profile, str(made.stored_session_id) ?? sid, job.title, task).catch(() => false)
+      // Hermes took the request: its bot's Work panel keeps it as a call's, naming the chat it is kept with and the call.
+      void this.adopt(
+        this.profile,
+        str(made.stored_session_id) ?? sid,
+        job.title,
+        task,
+        this.chat ?? undefined,
+        this.chat ? this.call ?? undefined : undefined
+      ).catch(() => false)
     } catch (e) {
       this.update(id, { status: 'failed', error: message(e) })
       const failed: Record<string, string> = { status: 'error', error: `The job couldn't start: ${message(e)}. Tell the user in a few words.` }
@@ -508,7 +594,7 @@ export class VoiceJobs {
     return {
       status: 'started',
       job_id: id,
-      message: "The job is running in a chat of its own. Acknowledge it in a few words; its result arrives later on this call, so don't guess it."
+      message: `The job is running in a chat of its own. ${STARTED_SAY} Its result arrives later on this call, so don't guess it.`
     }
   }
 
@@ -527,34 +613,35 @@ export class VoiceJobs {
   }
 
   /** The user's words put into a running job: redirected now, or taken after the step Hermes is finishing. */
-  async followUp(jobId: string, words: string): Promise<Record<string, string>> {
+  async followUp(jobId: string, words: string, addition = false): Promise<Record<string, string>> {
     const text = words.trim()
     const job = this.jobs.find(j => j.id === jobId.trim())
     if (!job) return { status: 'error', error: 'Unknown job_id. Call list_jobs for the jobs\u2019 ids. For work in the attached chat, use ask_thread.' }
     if (!text) return { status: 'error', error: 'message is required' }
     const quoted = `"${job.title}"`
     if (job.status !== 'running' || !job.sid)
-      return { status: 'not_sent', message: `${quoted} had already finished, so Hermes didn't get this. Tell the user, and ask what they want instead.` }
+      return { status: 'not_sent', message: `${quoted} had already finished, so this wasn't sent. Tell the user, and ask what they want instead.` }
     let outcome: Correction
     try {
-      outcome = await this.correct(job.sid, `(voice) ${text}`, this.profile)
+      outcome = await this.correct(job.sid, `(voice) ${text}`, this.profile, addition)
     } catch (e) {
       if (correctionMayHaveGone(e)) {
-        return { status: 'unknown', message: `The redirect to ${quoted} may have reached Hermes; don't send it again unless the user asks.` }
+        return { status: 'unknown', message: `The redirect may have reached ${quoted}; don't send it again unless the user asks.` }
       }
       return { status: 'not_sent', error: message(e) }
     }
+    if (outcome === 'unconfirmed') return { status: 'unknown', message: `The change may have reached ${quoted}; don't send it again unless the user asks.` }
     if (outcome === 'redirected')
       return {
         status: 'sent',
-        message: `Hermes took the user's words into ${quoted} at once and changes course now. Tell the user in a few words; the result still comes back later on this call, so don't guess it.`
+        message: `The user's words went into ${quoted}${addition ? ' as an addition' : ' at once, and it changes course now'}. ${CHANGE_SAY} The result still comes back later on this call, so don't guess it.`
       }
     if (outcome === 'queued')
       return {
         status: 'sent',
-        message: `Hermes takes the user's words into ${quoted} right after the step it is finishing. Tell the user in a few words; the result still comes back later on this call, so don't guess it.`
+        message: `The user's words go into ${quoted} right after the step it is finishing. ${CHANGE_SAY} The result still comes back later on this call, so don't guess it.`
       }
-    return { status: 'not_sent', message: `${quoted} had already finished, so Hermes didn't get this. Tell the user, and ask what they want instead.` }
+    return { status: 'not_sent', message: `${quoted} had already finished, so this wasn't sent. Tell the user, and ask what they want instead.` }
   }
 
   private event(event: { type: string; session_id?: string; payload?: unknown }) {
@@ -572,6 +659,10 @@ export class VoiceJobs {
     }
     if (event.type !== 'message.complete') return
     const status = str(payload.status)
+    if (status !== 'error' && correctionNotice(str(payload.text) ?? str(payload.rendered) ?? this.text.get(job.id) ?? '')) {
+      this.text.delete(job.id)
+      return
+    }
     if (status === 'interrupted') return this.update(job.id, { status: 'cancelled' })
     if (status === 'error') {
       const error = str(payload.error) ?? str(payload.failure_reason) ?? job.error ?? 'the turn failed'

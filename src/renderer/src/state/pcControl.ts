@@ -11,15 +11,17 @@
  * (or the feature turned off) tells its plugin this computer no longer
  * offers control.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PcControlState, PcRequest } from '../../../shared/ipc'
-import { gateway } from '../gateway'
+import { gateway, keptGateway } from '../gateway'
 import { STATUS_PATH, askPluginStatus, serves } from './plugin'
 import { hasBareBots, pcAllowed } from '../../../shared/pcControl'
 
 export const PC_CAPABILITY = 'pc-control'
 const BASE = '/api/plugins/conduit_push/pc'
 export const PC_WAIT_S = 25
+/** What this computer tells the plugin it can do beyond the first actions: Show me where's point and a click's confirm. */
+export const PC_CAN = 'point'
 const RETRY_MS = 5_000
 
 const withQuery = (path: string, profile: string, query: Record<string, string> = {}) => {
@@ -174,16 +176,45 @@ export function usePcControlState(): PcControlState | null {
   return state
 }
 
-const askSide = (profile: string, computer: string): AskSide => ({
+/** A dashboard's http, as `gateway.http` (the dashboard showing) or `keptGateway(host).http` (another combined one). */
+export type PcHttp = (method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown, timeoutMs?: number) => Promise<unknown>
+const shownHttp: PcHttp = (method, path, body, timeoutMs) => gateway.http(method, path, body, timeoutMs)
+
+const askSide = (profile: string, computer: string, http: PcHttp): AskSide => ({
   local: request => window.conduit.pcControl.ask(request),
   close: session => window.conduit.pcControl.closeAsk(session),
-  read: request => readAsk(() => gateway.http('GET', pcPath('/ask', profile, { computer, id: request.ask ?? '' }), undefined, 10_000)),
-  settle: async (request, answer) => askAnswer(await gateway.http('POST', pcPath('/ask', profile), { computer, id: request.ask, answer }, 10_000)),
+  read: request => readAsk(() => http('GET', pcPath('/ask', profile, { computer, id: request.ask ?? '' }), undefined, 10_000)),
+  settle: async (request, answer) => askAnswer(await http('POST', pcPath('/ask', profile), { computer, id: request.ask, answer }, 10_000)),
   wait: ms => new Promise(resolve => setTimeout(resolve, ms))
 })
 
-/** Asks each allowed bot's plugin for work while connected. */
-export function usePcControl(connected: boolean, host: string, hostName: string, bots: readonly { name: string; title: string }[], state: PcControlState | null) {
+/**
+ * The bots another combined dashboard ticked (each ticked while that dashboard showed, desktop issue 729), named as
+ * its roster names them where it's read, so they ask from here whichever dashboard shows (#3280's audit).
+ */
+export function farPcBots(state: PcControlState | null, host: string, roster: readonly { name: string; title?: string }[]): { name: string; title: string }[] {
+  if (!state || !host) return []
+  const prefix = `${host}\n`
+  return state.bots
+    .filter(bot => bot.startsWith(prefix))
+    .map(bot => bot.slice(prefix.length))
+    .map(name => ({ name, title: roster.find(bot => bot.name === name)?.title || name }))
+}
+
+/**
+ * Asks each allowed bot's plugin for work while connected: the dashboard showing's through `gateway.http`, and
+ * (`far`) another combined dashboard's through its kept connection, pinned to that host, so its results only ever
+ * go back to it.
+ */
+export function usePcControl(
+  connected: boolean,
+  host: string,
+  hostName: string,
+  bots: readonly { name: string; title: string }[],
+  state: PcControlState | null,
+  far?: { http: PcHttp }
+) {
+  const http = far?.http ?? shownHttp
   const profiles = askingProfiles(state, bots, host)
   const key = profiles.join('\n')
   const titles = useRef(new Map<string, string>())
@@ -197,7 +228,7 @@ export function usePcControl(connected: boolean, host: string, hostName: string,
 
   // A list saved before it was kept per dashboard goes to the one showing now (shared/pcControl.ts).
   // Tried again until it holds: a write that failed would leave every tick doing nothing (desktop#740 review).
-  const bare = !!state && hasBareBots(state.bots)
+  const bare = !far && !!state && hasBareBots(state.bots)
   useEffect(() => {
     if (!connected || !host || !bare) return
     let live = true
@@ -223,7 +254,7 @@ export function usePcControl(connected: boolean, host: string, hostName: string,
     // The asks on screen for this dashboard, taken away when it goes (desktop#740 review).
     const asking = new Set<string>()
     const loops = names.map(async profile => {
-      const status = await askPluginStatus(() => gateway.http('GET', withQuery(STATUS_PATH, profile), undefined, 12_000)).catch(() => null)
+      const status = await askPluginStatus(() => http('GET', withQuery(STATUS_PATH, profile), undefined, 12_000)).catch(() => null)
       if (!live || (status && status.state === 'reported' && !serves(status, [PC_CAPABILITY]))) return
       offered.current.add(profile)
       while (live) {
@@ -232,9 +263,9 @@ export function usePcControl(connected: boolean, host: string, hostName: string,
         try {
           // The stop count before asking: Stop pressed while the poll is held open stops what it brings too.
           let gen = (await window.conduit.pcControl.state().catch(() => null))?.stops
-          const body = await gateway.http(
+          const body = await http(
             'GET',
-            pcPath('/next', profile, { computer: state.id, name: state.shownName, platform: state.platform, wait: String(PC_WAIT_S) }),
+            pcPath('/next', profile, { computer: state.id, name: state.shownName, platform: state.platform, wait: String(PC_WAIT_S), can: PC_CAN }),
             undefined,
             (PC_WAIT_S + 10) * 1000
           )
@@ -257,7 +288,7 @@ export function usePcControl(connected: boolean, host: string, hostName: string,
           if (!live) {
             // The same dashboard picked up again: the rest of the batch hears Stop rather than nothing (desktop#762 review).
             if (showing.current !== host) return
-            await gateway.http('POST', pcPath('/result', profile), { computer: state.id, id: request.id, result: { ok: false, code: 'stopped' } }, 30_000).catch(() => undefined)
+            await http('POST', pcPath('/result', profile), { computer: state.id, id: request.id, result: { ok: false, code: 'stopped' } }, 30_000).catch(() => undefined)
             continue
           }
           let result: Record<string, unknown>
@@ -269,7 +300,7 @@ export function usePcControl(connected: boolean, host: string, hostName: string,
             else if (still === 'unknown') result = { ok: false, code: 'failed', message: 'Conduit couldn’t read whether Stop was pressed.' }
             else {
               asking.add(request.session)
-              const answer = request.needs_ok ? await askEverywhere(request, askSide(profile, state.id)).finally(() => asking.delete(request.session)) : 'allowed'
+              const answer = request.needs_ok ? await askEverywhere(request, askSide(profile, state.id, http)).finally(() => asking.delete(request.session)) : 'allowed'
               // Left this dashboard while it asked: nothing runs, and no answer goes to the one now showing. The same
               // dashboard picked up again still gets the ask's answer, stopped when its dialog was closed (desktop#759 review).
               if (!live && showing.current !== host) return
@@ -287,7 +318,7 @@ export function usePcControl(connected: boolean, host: string, hostName: string,
           // to the one showing now, which the gateway reaches (desktop#744 review). The same dashboard picked up
           // again (a blip in the connection, a change to the bots or the name) still gets its answer.
           if (!live && showing.current !== host) return
-          await gateway.http('POST', pcPath('/result', profile), { computer: state.id, id: request.id, result }, 30_000).catch(() => undefined)
+          await http('POST', pcPath('/result', profile), { computer: state.id, id: request.id, result }, 30_000).catch(() => undefined)
         }
       }
     })
@@ -296,16 +327,16 @@ export function usePcControl(connected: boolean, host: string, hostName: string,
       for (const session of asking) window.conduit.pcControl.closeAsk(session)
       void Promise.allSettled(loops)
     }
-  }, [connected, host, key, state?.id, state?.shownName, state?.platform])
+  }, [connected, host, key, state?.id, state?.shownName, state?.platform, http])
 
   // Stop (the bar, the hotkey, Settings): every allowed bot's plugin on this dashboard hears it.
   useEffect(() => {
     if (!state?.id || !host) return
     return window.conduit.pcControl.onStopped(() => {
       for (const profile of stopProfiles(state.bots, host, offered.current))
-        void gateway.http('POST', pcPath('/stop', profile), { computer: state.id }, 10_000).catch(() => undefined)
+        void http('POST', pcPath('/stop', profile), { computer: state.id }, 10_000).catch(() => undefined)
     })
-  }, [state?.id, host, state?.bots.join('\n')])
+  }, [state?.id, host, state?.bots.join('\n'), http])
 
   // A bot taken off the list, or control turned off: its plugin stops listing this computer.
   useEffect(() => {
@@ -314,21 +345,37 @@ export function usePcControl(connected: boolean, host: string, hostName: string,
     for (const profile of [...offered.current]) {
       if (now.has(profile)) continue
       offered.current.delete(profile)
-      void gateway.http('DELETE', pcPath('/computer', profile, { computer: state.id }), undefined, 10_000).catch(() => undefined)
+      void http('DELETE', pcPath('/computer', profile, { computer: state.id }), undefined, 10_000).catch(() => undefined)
     }
-  }, [connected, key, state?.id])
+  }, [connected, key, state?.id, http])
 
   // Leaving this dashboard (a switch or signing out): best effort, its plugin stops
   // listing this computer now; if the request can't land, it counts it offline after 45 s.
   const id = useRef(state?.id)
   id.current = state?.id
+  const leaveHttp = useRef(http)
+  leaveHttp.current = http
   useEffect(
     () => () => {
       const computer = id.current
       if (!computer) return
-      for (const profile of offered.current) void gateway.http('DELETE', pcPath('/computer', profile, { computer }), undefined, 10_000).catch(() => undefined)
+      for (const profile of offered.current) void leaveHttp.current('DELETE', pcPath('/computer', profile, { computer }), undefined, 10_000).catch(() => undefined)
       offered.current.clear()
     },
     []
   )
+}
+
+/**
+ * Control from Hermes for another combined dashboard kept connected beside the one showing: its ticked bots ask
+ * through its kept connection, as they would with it on screen, so nothing waits for a switch (#3280's audit).
+ * Draws nothing.
+ */
+export function FarPcControl({ host, hostName, bots, state }: { host: string; hostName: string; bots: readonly { name: string; title: string }[]; state: PcControlState | null }): null {
+  const far = useMemo(() => {
+    const kept = keptGateway(host)
+    return { http: ((method, path, body, timeoutMs) => kept.http(method, path, body, timeoutMs)) as PcHttp }
+  }, [host])
+  usePcControl(true, host, hostName, bots, state, far)
+  return null
 }

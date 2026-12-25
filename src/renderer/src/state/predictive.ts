@@ -138,15 +138,20 @@ export function guesses(answer: unknown): string[] {
     .map(g => g.text)
 }
 
-/**
- * The settled reply a chat ends on, as the key its guesses are kept under;
- * null while a turn runs, or when the chat ends on anything but a reply
- * (a notice, a failed turn, your own message).
- */
-export function settledReply(items: TranscriptItem[], running: boolean): string | null {
+/** Background reviews don't end a conversation. Stop at every other row, including notices and errors. */
+export function settledReplyItem(items: TranscriptItem[], running: boolean) {
   if (running) return null
-  const last = items[items.length - 1]
-  if (!last || last.kind !== 'assistant' || last.streaming || !last.text.trim()) return null
+  let index = items.length - 1
+  while (items[index]?.kind === 'review') index--
+  const last = items[index]
+  if (!last || last.kind !== 'assistant' || last.commentaryOf || last.streaming || !last.text.trim()) return null
+  return last
+}
+
+/** The key a settled reply's guesses are kept under. */
+export function settledReply(items: TranscriptItem[], running: boolean): string | null {
+  const last = settledReplyItem(items, running)
+  if (!last) return null
   const text = last.text.trim()
   return `${items.filter(i => i.kind === 'user').length}:${text.length}:${text.slice(-120)}`
 }
@@ -307,4 +312,14 @@ export function followedUpKeys(items: TranscriptItem[], ids: Set<string> | undef
     }
   }
   return new Set(last.values())
+}
+
+/** One suggestion in the composer's list: a paused draft's next words, or a whole message. */
+export type SuggestionItem = { kind: 'next' | 'reply'; text: string }
+
+/** The suggestion a key press picks, counted from 0: Alt+1 to Alt+9, Option on a Mac, by the key's place, not the character Option types. */
+export function suggestionKey(event: Pick<KeyboardEvent, 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'code'>): number | null {
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null
+  const match = /^(?:Digit|Numpad)([1-9])$/.exec(event.code ?? '')
+  return match ? Number(match[1]) - 1 : null
 }

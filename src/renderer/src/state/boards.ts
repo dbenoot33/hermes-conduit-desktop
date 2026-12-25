@@ -109,17 +109,46 @@ const DRAWN = new Set([
   'diff'
 ])
 
-/** A composed card's elements drawn here; an icon names an SF Symbol, so it draws nothing. Fields wait on Conduit's chat. */
-const DRAWN_ELEMENTS = new Set(['text', 'metric', 'badge', 'image', 'progress', 'divider', 'icon', 'button'])
+/** A composed card's elements drawn here; an icon names an SF Symbol, so it draws nothing. */
+const DRAWN_ELEMENTS = new Set(['text', 'metric', 'badge', 'image', 'progress', 'divider', 'icon', 'field', 'button', 'chart', 'table'])
+
+/** The field inputs drawn here (components/CardActions.tsx CardField). */
+const DRAWN_INPUTS = new Set(['text', 'choice', 'toggle', 'date', 'number', 'slider', 'stepper', 'segmented'])
 
 /** What an open button opens here: a web page, or Phone, Messages or Mail. The phone's other app links don't open on a computer. */
 const OPENED = /^(https:\/\/|tel:|sms:|mailto:)/i
 
-/** A button this app answers itself: open a link, or copy its text. A tap or a send speaks for the user, so it waits on Conduit's chat. */
+/** A button this app answers wherever it's drawn: open a link, or copy its text. */
 export const drawnButton = (button: Record<string, unknown>): boolean =>
   typeof button.label === 'string' &&
   typeof button.target === 'string' &&
   (button.action === 'copy' || (button.action === 'open' && OPENED.test(button.target)))
+
+/**
+ * A button drawn on a composed card: open and copy; a send or a tap, which speak for the user and so are drawn only
+ * in a chat that can send (components/CardActions.tsx), as on the phone; and a run button, which calls the card's
+ * own code (state/cardRuntime.ts).
+ */
+export const composedButton = (button: Record<string, unknown>): boolean =>
+  drawnButton(button) ||
+  runButton(button) ||
+  (typeof button.label === 'string' &&
+    ((button.action === 'send' && typeof button.target === 'string') || (button.action === 'tap' && typeof button.id === 'string')))
+
+/** A run button: it calls the function its `on` names in the card's code. */
+export const runButton = (button: Record<string, unknown>): boolean => typeof button.label === 'string' && button.action === 'run' && typeof button.on === 'string'
+
+const MENTION = /@[\p{L}\p{N}_/.~]/u
+
+/** card_schema.plain_message: a message a card may send as the user's, never a command, a reference or a shell line. */
+export const plainMessage = (words: string): boolean => !(words.startsWith('/') || words.startsWith('!') || MENTION.test(words) || words.includes('`'))
+
+/** A send or a tap the phone keeps: its message, or the tap's label, is a plain message. */
+const speaks = (button: Record<string, unknown>) =>
+  (button.action === 'send' && plainMessage(text(button.target))) || (button.action === 'tap' && plainMessage(text(button.label)))
+
+/** A field drawn here: one of the inputs this app draws. */
+const drawnField = (item: Record<string, unknown>) => typeof item.id === 'string' && DRAWN_INPUTS.has(text(item.input))
 
 /**
  * Whether a card is drawn here: a kind drawn here (with the buttons this app answers, as before the rest went
@@ -128,14 +157,46 @@ export const drawnButton = (button: Record<string, unknown>): boolean =>
 export function drawnCard(card: Card): boolean {
   if (card.type !== 'composed') return DRAWN.has(card.type)
   const actions = list(card.actions)
-  if (!actions.every(drawnButton)) return false
-  const items = list(card.sections).flatMap(section => list(section.items))
-  if (!items.every(item => DRAWN_ELEMENTS.has(text(item.kind)) && (item.kind !== 'button' || drawnButton(item)))) return false
+  if (!actions.every(composedButton)) return false
+  const sections = list(card.sections)
+  const items = sections.flatMap(section => list(section.items))
+  if (
+    !items.every(
+      item => DRAWN_ELEMENTS.has(text(item.kind)) && (item.kind !== 'button' || composedButton(item)) && (item.kind !== 'field' || drawnField(item))
+    )
+  )
+    return false
+  // A run button calls the card's code; with none, or only blanks, it could never work, so the card keeps its Markdown.
+  if (!(typeof card.code === 'string' && card.code.trim()) && [...actions, ...items].some(runButton)) return false
   // Never blank: something on the card must show, or its Markdown, which had the words, stays.
-  return actions.length > 0 || items.some(shows)
+  // A send of a command or a tap labeled as one is dropped, as on the phone, so it doesn't count.
+  return actions.some(button => drawnButton(button) || runButton(button) || speaks(button)) || items.some(shows)
 }
 
-/** An image drawn here: only one on https. */
+/** A composed card's section with the sections that sit inside it (`in`), after its own elements. */
+export type SectionNode = { section: Record<string, unknown>; index: number; inside: SectionNode[] }
+
+/**
+ * A composed card's sections as the tree they nest in: each one whose `in` names an earlier section's `id` goes inside
+ * it, the rest at the top, all in the card's order. The host checks the nesting (three deep, ids earlier and unique);
+ * an `in` that names no earlier section puts it at the top, as the host does.
+ */
+export function sectionTree(card: Card): SectionNode[] {
+  const top: SectionNode[] = []
+  const named = new Map<string, SectionNode>()
+  for (const [index, section] of list(card.sections).entries()) {
+    const node: SectionNode = { section, index, inside: [] }
+    const parent = typeof section.in === 'string' ? named.get(section.in) : undefined
+    ;(parent ? parent.inside : top).push(node)
+    if (typeof section.id === 'string' && !named.has(section.id)) named.set(section.id, node)
+  }
+  return top
+}
+
+/** The host's file a card's image is (`MEDIA:<path>`), read through the dashboard; null for one on the web. */
+export const hostImage = (url: unknown): string | null => /^MEDIA:(.+)$/.exec(text(url))?.[1] ?? null
+
+/** An image on the web drawn here: only one on https. */
 export const drawnImage = (url: unknown): boolean => /^https:\/\//i.test(text(url))
 
 /** Whether a composed card's element shows anything (an icon, a divider or an empty text draws nothing to read). */
@@ -147,10 +208,16 @@ function shows(item: Record<string, unknown>): boolean {
     case 'metric':
       return text(item.value).trim() !== ''
     case 'image':
-      return drawnImage(item.url)
-    case 'progress':
+      return drawnImage(item.url) || hostImage(item.url) !== null
     case 'button':
+      return drawnButton(item) || runButton(item) || speaks(item)
+    case 'progress':
+    case 'field':
       return true
+    case 'chart':
+      return strings((item.chart as Record<string, unknown> | undefined)?.labels).length > 0
+    case 'table':
+      return strings((item.table as Record<string, unknown> | undefined)?.columns).length > 0
     default:
       return false
   }

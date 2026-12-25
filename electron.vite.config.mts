@@ -38,7 +38,7 @@ export default defineConfig({
     },
     plugins: [react()],
     // package.json's version, for what the renderer tells the plugin it is.
-    define: { __APP_VERSION__: JSON.stringify(version) },
+    define: { __APP_VERSION__: JSON.stringify(version), __PLUGIN_VERSION__: JSON.stringify(process.env.CONDUIT_PLUGIN_VERSION ?? '') },
     build: {
       rollupOptions: {
         input: {

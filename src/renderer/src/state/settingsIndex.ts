@@ -85,21 +85,21 @@ export const SETTINGS_PAGES: Record<Exclude<SettingsPage, 'main'>, PageInfo> = {
   advanced: { title: () => t('Advanced'), detail: () => t('Turn limits, terminal, and tool output'), needs: 'connected' },
   // What Hermes can see & do.
   pulse: { title: () => t('Pulse'), detail: () => t('When Pulse speaks up'), needs: 'connected' },
-  browser: { title: () => t('Browser & this computer'), detail: () => t('The browser agents share with you, control of this computer, and Conduit Studio') },
+  browser: { title: () => t('Browser & this computer'), detail: () => t('The browser agents share with you, control of this computer, and CollaborativeIA Studio') },
   // People.
   multiplayer: { title: () => t('Multiplayer'), detail: () => t("Rooms with other people's agents"), needs: 'links' },
   directory: { title: () => t('Agent directory'), detail: () => t('Who can find what your agents have'), needs: 'directory' },
   // This app.
-  appearance: { title: () => t('Appearance'), detail: () => t('Choose how Conduit appears across the app.') },
+  appearance: { title: () => t('Appearance'), detail: () => t('Choose how CollaborativeIA appears across the app.') },
   notifications: { title: () => t('Notifications'), detail: () => t('When a reply finishes or something needs you, and the icon badge') },
   windows: { title: () => t('Windows & startup'), detail: () => t('Open at sign-in, chat windows, lock, graphics') },
-  updates: { title: () => t('Updates'), detail: () => t('Conduit for desktop and Hermes: what is installed and what is new') },
+  updates: { title: () => t('Updates'), detail: () => t('CollaborativeIA for desktop and Hermes: what is installed and what is new') },
   // Server & help.
   connection: { title: () => t('Connection'), detail: () => t('Dashboards, sign-in and the gateway') },
-  plugin: { title: () => t('Conduit plugin'), detail: () => t('Version, updates and what it does here'), needs: 'connected' },
+  plugin: { title: () => t('CollaborativeIA plugin'), detail: () => t('Version, updates and what it does here'), needs: 'connected' },
   usage: { title: () => t('Usage'), detail: () => t('Tokens, cost and provider quota'), needs: 'connected' },
   help: { title: () => t('Help & privacy'), detail: () => t('Call traces and device reports for an issue') },
-  iphone: { title: () => t('Conduit on iPhone'), detail: () => t('iPhone, iPad, Apple Watch and CarPlay') }
+  iphone: { title: () => t('CollaborativeIA on iPhone'), detail: () => t('iPhone, iPad, Apple Watch and CarPlay') }
 }
 
 type SettingsPageId = Exclude<SettingsPage, 'main'>
@@ -144,9 +144,20 @@ function drawnSettings(): IndexedSetting[] {
   return [
     // Settings home: the profile card.
     { id: 'main.profile', label: t('Profile'), page: 'main', terms: [t('Edit profile')] },
+    // Multiplayer: guests this Hermes shares bots with, and the owners sharing with this computer.
+    {
+      id: 'multiplayer.guests',
+      label: t('Guests'),
+      page: 'multiplayer',
+      terms: [t('Share with a guest'), t('Can run commands and schedule jobs'), t('Daily limit'), t('Always allowed'), t('Revoke')],
+      needs: 'links'
+    },
+    { id: 'multiplayer.sharedWithYou', label: t('Shared with you'), page: 'multiplayer', terms: [t('Open shared agents'), t('Join as guest')], needs: 'links' },
     // Chat: how chats look here, on this computer.
     { id: 'chat.textSize', label: t('Chat text size'), page: 'chat' },
     { id: 'chat.width', label: t('Chat width'), page: 'chat', terms: [t('Auto'), t('Comfortable'), t('Wide'), t('Full width')] },
+    { id: 'chat.listRows', label: t('Chat list rows'), page: 'chat', terms: [t('Comfortable'), t('Compact')] },
+    { id: 'chat.secondLine', label: t('Second line shows'), page: 'chat', terms: [t('Last message'), t('Tokens used'), t('Cost'), t('Model'), t('Nothing')] },
     { id: 'chat.attachments', label: t('Attachments'), page: 'chat', terms: [t('Maximum file size')] },
     // Keys & Quick Ask.
     { id: 'keys.quickAsk', label: t('Quick Ask'), page: 'keys', terms: [t('Opens a small window to ask Hermes from anywhere.')] },
@@ -173,8 +184,15 @@ function drawnSettings(): IndexedSetting[] {
       id: 'browser.studio',
       label: t('Direct videos your agents make'),
       page: 'browser',
-      section: t('Conduit Studio'),
-      terms: [t('Use Conduit Studio'), t('Turn off'), t('Studio'), t('Video')]
+      section: t('CollaborativeIA Studio'),
+      terms: [t('Use CollaborativeIA Studio'), t('Turn off'), t('Studio'), t('Video')]
+    },
+    {
+      id: 'browser.studio-encoder',
+      label: t('Video encoding'),
+      page: 'browser',
+      section: t('CollaborativeIA Studio'),
+      terms: [t('Auto (GPU when available)'), t('GPU (NVENC)'), t('CPU (libx264)')]
     },
     {
       id: 'browser.workbench',
@@ -182,6 +200,13 @@ function drawnSettings(): IndexedSetting[] {
       page: 'browser',
       section: t('Workbench'),
       terms: [t('Use the Workbench'), t('Turn off'), t('Code'), t('Terminal')]
+    },
+    {
+      id: 'browser.pcTalk',
+      label: t('Talk, it clicks'),
+      page: 'browser',
+      section: t('Control from Hermes'),
+      terms: [t('Hold to talk'), t('Target app')]
     },
     { id: 'browser.pcName', label: t('This computer’s name'), page: 'browser', section: t('Control from Hermes') },
     { id: 'browser.pcBots', label: t('Agents allowed'), page: 'browser', section: t('Control from Hermes') },
@@ -191,7 +216,7 @@ function drawnSettings(): IndexedSetting[] {
       label: t('Open links in'),
       page: 'browser',
       section: t('Browser'),
-      terms: [t('Default browser'), t('Conduit’s browser'), t('Where a link in a chat opens when you click it. A right-click on a link offers both.')]
+      terms: [t('Default browser'), t('CollaborativeIA’s browser'), t('Where a link in a chat opens when you click it. A right-click on a link offers both.')]
     },
     {
       id: 'browser.button',
@@ -241,13 +266,13 @@ function drawnSettings(): IndexedSetting[] {
     { id: 'notifications.sound', label: t('Notification sound'), page: 'notifications', terms: [t('Sound')] },
     { id: 'notifications.badge', label: t('App icon badge'), page: 'notifications' },
     // Windows & startup.
-    { id: 'windows.openAtSignIn', label: t('Open at Sign-In'), page: 'windows', terms: [t('Open Conduit when I sign in to this computer')] },
+    { id: 'windows.openAtSignIn', label: t('Open at Sign-In'), page: 'windows', terms: [t('Open CollaborativeIA when I sign in to this computer')] },
     { id: 'windows.chatWindows', label: t('Chat Windows'), page: 'windows', terms: [t('Reopen Chat Windows')] },
-    { id: 'windows.menuBar', label: t('Menu Bar'), page: 'windows', terms: [t('Hide from the Dock when the window is closed')], needs: 'mac' },
+    { id: 'windows.menuBar', label: t('Menu Bar'), page: 'windows', terms: [t('Show icon in the menu bar'), t('Hide from the Dock when the window is closed')], needs: 'mac' },
     { id: 'windows.lock', label: t('Lock'), page: 'windows' },
     { id: 'windows.graphics', label: t('Graphics'), page: 'windows', terms: [t('Use graphics acceleration')] },
     // Updates.
-    { id: 'updates.app', label: t('Conduit for desktop'), page: 'updates', terms: [t('Updates'), t('Installed'), t('Available'), t('Check for Updates'), t('Download'), t('Install updates automatically'), t('Restart to Update')] },
+    { id: 'updates.app', label: t('CollaborativeIA for desktop'), page: 'updates', terms: [t('Updates'), t('Installed'), t('Available'), t('Check for Updates'), t('Download'), t('Install updates automatically'), t('Restart to Update')] },
     { id: 'updates.hermes', label: 'Hermes', page: 'updates', terms: [t('Update Hermes'), t('Version'), t('Installed'), t('Available'), t('Check for Updates'), t("What's new")], needs: 'host' },
     // Connection.
     { id: 'connection.status', label: t('Connection'), page: 'connection', terms: [t('Connected'), t('Not connected')] },
@@ -280,6 +305,7 @@ function drawnSettings(): IndexedSetting[] {
     { id: 'voice.gptBilling', label: t('Billing'), page: 'voice', section: t('GPT-Live'), terms: [t('ChatGPT plan')], fallback: 'voice.mode' },
     { id: 'voice.gptLimit', label: t('Time limit per call'), page: 'voice', section: t('GPT-Live'), fallback: 'voice.mode' },
     { id: 'voice.pushToTalk', label: t('Push to talk'), page: 'voice', section: t('Classic'), fallback: 'voice.mode' },
+    { id: 'voice.turnPause', label: t('Pause before sending'), page: 'voice', section: t('Classic'), fallback: 'voice.mode', terms: [t('Longer'), t('Longest')] },
     { id: 'voice.continuous', label: t('Continuous Conversation'), page: 'voice', section: t('Classic'), fallback: 'voice.mode' },
     { id: 'voice.listensWith', label: t('Listens with'), page: 'voice', section: t('Classic'), terms: [t('Speech to text')], fallback: 'voice.mode' },
     { id: 'voice.speaksWith', label: t('Speaks with'), page: 'voice', section: t('Classic'), terms: [t('OpenAI-compatible service'), 'fish.audio', t('Your speech server')], fallback: 'voice.readAloudVoice' },
@@ -293,7 +319,8 @@ function drawnSettings(): IndexedSetting[] {
     { id: 'voice.backchannels', label: t('Backchannels'), page: 'voice', section: liveStyle, fallback: 'voice.mode' },
     { id: 'voice.askFirst', label: t('Ask before sending to Hermes'), page: 'voice', section: liveStyle, fallback: 'voice.mode' },
     { id: 'voice.instructions', label: t('Your instructions'), page: 'voice', section: liveStyle, fallback: 'voice.mode' },
-    { id: 'voice.whatSent', label: t('What Conduit sends'), page: 'voice', section: liveStyle, fallback: 'voice.mode' },
+    { id: 'voice.whatSent', label: t('What CollaborativeIA sends'), page: 'voice', section: liveStyle, fallback: 'voice.mode' },
+    { id: 'voice.dictationWords', label: t('Dictation'), page: 'voice', terms: [t('Custom words'), t('Corrections'), t('Heard as'), t('Meant')] },
     { id: 'voice.wake', label: t('Wake phrase'), page: 'voice', terms: [t('Listen for a wake phrase'), t('Wake phrases'), t('Start a new conversation')], needs: 'host' },
 
     // Calls from Hermes.
@@ -301,6 +328,7 @@ function drawnSettings(): IndexedSetting[] {
     { id: 'calls.whenAsked', label: t('Call when I ask'), page: 'calls', fallback: 'calls.enabled' },
     { id: 'calls.decides', label: t('Hermes decides when to call'), page: 'calls', fallback: 'calls.enabled' },
     { id: 'calls.alerts', label: t('Call about approvals and questions'), page: 'calls', fallback: 'calls.enabled' },
+    { id: 'calls.ringNearExpiry', label: t('Ring about approvals just before they expire'), page: 'calls', fallback: 'calls.enabled' },
     { id: 'calls.quietAtScreen', label: t("Wait while I'm at a screen"), page: 'calls', fallback: 'calls.enabled' },
     { id: 'calls.spacing', label: t('Time between calls'), page: 'calls', fallback: 'calls.enabled' },
     { id: 'calls.perHour', label: t('Calls per hour'), page: 'calls', fallback: 'calls.enabled' },
@@ -310,7 +338,9 @@ function drawnSettings(): IndexedSetting[] {
     // Chat, below the profile's rows: this computer's.
     { id: 'chat.takeover', label: t('Take over automatically'), page: 'chat', section: t('Chats open on your computer') },
     { id: 'chat.stepSummaries', label: t('Describe finished steps'), page: 'chat', section: t('Step summaries') },
+    { id: 'chat.liveActivity', label: t('While it works'), page: 'chat', terms: [t('Cards'), t('One line')] },
     { id: 'chat.replySpeed', label: t('Show reply speed'), page: 'chat', section: t('Reply speed'), terms: [t('Show reply speed in the composer')] },
+    { id: 'chat.replyProvider', label: t('Show provider'), page: 'chat', section: t('Reply speed'), terms: ['OpenRouter', t('When OpenRouter or another service that routes requests picks the provider, names the one that answered each reply, after its speed. Needs a CollaborativeIA plugin update; replies from before it show none.')] },
     { id: 'chat.cronReportsOpen', label: t('Open reports in full'), page: 'chat', section: t('Scheduled job reports') },
     { id: 'chat.promptCache', label: t('Show prompt cache in the composer'), page: 'chat', section: t('Prompt cache'), terms: [t('Cache live'), t('Cache cold')] },
     { id: 'chat.suggest', label: t('Suggest replies'), page: 'chat', section: t('Predictive') },
@@ -332,6 +362,9 @@ function drawnSettings(): IndexedSetting[] {
     // Memory & delegation, below the profile's rows.
     { id: 'memory.delegateModel', label: t('Delegate model'), page: 'memory', terms: [t('Inherit chat model')] },
     { id: 'memory.pauseDelegation', label: t('Pause delegation'), page: 'memory' },
+
+    // Conduit plugin.
+    { id: 'plugin.updates', label: t('Versions to install'), page: 'plugin', section: t('Plugin updates'), terms: [t('Stable versions only'), t('Every new version')] },
 
     // Capabilities' tabs.
     { id: 'capabilities.skills', label: t('Skills'), page: 'capabilities', terms: [t('Skill Hub'), t('Locked')] },
@@ -394,13 +427,14 @@ function drawnSettings(): IndexedSetting[] {
       page: 'appearance',
       terms: [t('Wallpaper'), t('Glow'), t('Image'), t('Choose Picture…'), t('Solid'), t('Gradient'), t('Dim'), t('Blur'), t('Background glow')]
     },
-    { id: 'appearance.icon', label: t('App icon'), page: 'appearance' },
+    { id: 'appearance.icon', label: t('App icon'), page: 'appearance', terms: [t('Dark'), t('Light'), t('CollaborativeIA Mark')] },
     { id: 'appearance.accent', label: t('Accent color'), page: 'appearance', terms: [t('Custom color')] },
     { id: 'appearance.faceShape', label: t('Avatar shape'), page: 'appearance', terms: [t('Squircle'), t('Circle')] },
     { id: 'appearance.pets', label: t('Pets'), page: 'appearance', terms: ['petdex', t('Size')] },
     { id: 'appearance.showPets', label: t('Show pets on this computer'), page: 'appearance' },
     { id: 'appearance.petPictures', label: t('Use pets as agents’ pictures'), page: 'appearance', fallback: 'appearance.showPets' },
     { id: 'appearance.petsRoam', label: t('Let the pet wander the window while its agent rests'), page: 'appearance', fallback: 'appearance.showPets' },
+    { id: 'appearance.petsReplies', label: t('Show replies in the bubble of a pet out on the desktop'), page: 'appearance', fallback: 'appearance.showPets' },
     {
       id: 'appearance.petBubble',
       label: t('Speech bubble'),
@@ -408,6 +442,7 @@ function drawnSettings(): IndexedSetting[] {
       terms: [t('Plain@@pet bubble'), t('Comic@@pet bubble'), t('Cloud@@pet bubble'), t('Pixel@@pet bubble'), t('Candy@@pet bubble')],
       fallback: 'appearance.showPets'
     },
+    { id: 'appearance.profileSwitch', label: t('Profiles in Chats'), page: 'appearance', terms: [t('Column'), t('Menu')] },
     { id: 'appearance.textStyle', label: t('Chat text style'), page: 'appearance' }
   ]
 }

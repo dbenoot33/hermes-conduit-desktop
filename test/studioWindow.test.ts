@@ -94,6 +94,17 @@ describe('the Studio window, drawn', () => {
     expect((element.querySelector('.feed .said .face') as HTMLElement).style.getPropertyValue('--face')).toBe(letterColor('Hermes'))
   })
 
+  it('draws a clip on the shelf in the Room as Studio’s still of it, or the film icon for a film on the Hermes host', () => {
+    const clip = { id: 'e1', slot: 'Sea', title: 'Sea', kind: 'mov', file: '/films/f/.conduit-studio/shelf/sea.mov', version: 1, by: 'Ana', created: Date.now() - 5_000, approved: false }
+    const here = { ...view([]), folder: '/films/f', files: 'http://127.0.0.1:1/p/p1/file?k=key', shelf: [clip] } as unknown as StudioView
+    drawSide(here)
+    expect(element.querySelectorAll('.feed video')).toHaveLength(0)
+    expect(element.querySelector('.feed img.clip-still')?.getAttribute('src')).toBe('http://127.0.0.1:1/p/p1/still/shelf/sea.mov?k=key')
+    drawSide({ ...here, files: 'http://127.0.0.1:1/h/p1/file?k=key' } as StudioView)
+    expect(element.querySelector('.feed img.clip-still')).toBeNull()
+    expect(element.querySelector('.feed .clip-still.icon')).not.toBeNull()
+  })
+
   it('keeps Activity out of the side panel: it opens from More, and says when it has nothing yet', () => {
     drawSide(view([{ t: Date.now(), m: 'Approved the Cut' }]))
     expect(element.textContent).not.toContain('Approved the Cut')

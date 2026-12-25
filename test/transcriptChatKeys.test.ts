@@ -41,6 +41,37 @@ function show(el: HTMLElement, chatId: string, state: TranscriptState) {
   return el
 }
 
+it('projects only bound rows after live Work catches up, then reconnects with the owner paste intact', async () => {
+  const { LiveTranscript } = await import(/* @vite-ignore */ transcriptPath)
+  const { TranscriptStore } = await import('../src/renderer/src/state/transcriptStore')
+  const { fromHistory } = await import('../src/renderer/src/state/transcript')
+  const { messageStartingTurn } = await import('../src/renderer/src/state/chatCatchUp')
+  const prefix = "You're working on a task for Herta, who coordinates the user's work."
+  const tail = '\n\nOriginal assignment (later direction may amend it):\nCheck the build.\nDirection order: current user instructions supersede old directions.\n\nAssignment runtime: a turn ending is not completion.'
+  const brief = prefix.padEnd(9744 - tail.length, 'x') + tail
+  const update = 'Herta, who coordinates this work, passes on:\nKeep the tests.'.padEnd(511, '.')
+  const rows = [brief, update, update].map((content, index) => ({ content, role: 'user', row_id: index + 1 }))
+  const receipts = [{ kind: 'start', row_id: 1, bytes: 9744 }, { kind: 'send', row_id: 2, bytes: 511 }]
+  const store = new TranscriptStore({ ...emptyTranscript, items: [messageStartingTurn(rows.slice(0, 1))!] })
+  const el = host()
+  const draw = (coordinatorRows: unknown[]) => act(() => root!.render(createElement(LiveTranscript, { store, loading: false, error: null, chatId: 'W63', coordinatorRows })))
+  // Before the host proves any row, the brief is known by its words.
+  draw([])
+  expect(el.querySelectorAll('.brief-card')).toHaveLength(1)
+  draw(receipts)
+  expect(el.querySelectorAll('.brief-card')).toHaveLength(1)
+  act(() => store.set({ ...emptyTranscript, items: JSON.parse(JSON.stringify(fromHistory(rows))) }))
+  expect(el.querySelectorAll('.brief-card')).toHaveLength(2)
+  expect(el.querySelectorAll('.user')).toHaveLength(1)
+  expect(el.textContent).toContain('Check the build.')
+  expect(el.textContent).not.toContain('Assignment runtime:')
+  const button = el.querySelector<HTMLButtonElement>('.brief-card button')!
+  act(() => button.click())
+  expect(button.getAttribute('aria-expanded')).toBe('true')
+  expect(el.textContent).not.toContain('Direction order:')
+  expect(store.get().items[0]).toMatchObject({ kind: 'user', text: brief })
+})
+
 const folded = (el: HTMLElement, selector: string) => {
   const button = el.querySelector<HTMLButtonElement>(selector)
   return { expanded: button?.getAttribute('aria-expanded'), label: button?.textContent }

@@ -7,8 +7,12 @@ import {
   setContinuousConversation,
   setPushToTalk,
   setReadAloudSpeed,
-  speedLabel
+  setTurnPause,
+  speedLabel,
+  turnPause,
+  turnPauseMs
 } from '../src/renderer/src/state/classicVoice'
+import { PAUSE_MS, SPEECH_MS, callStep } from '../src/renderer/src/state/call'
 
 function memory() {
   const map = new Map<string, string>()
@@ -31,6 +35,23 @@ describe("Classic voice's switches", () => {
     expect(afterReply({ muted: false, pushToTalk: false, continuous: false })).toBe('ready')
     expect(afterReply({ muted: false, pushToTalk: true, continuous: true })).toBe('ready')
     expect(afterReply({ muted: true, pushToTalk: false, continuous: true })).toBe('muted')
+  })
+})
+
+describe('Pause before sending (hermes-conduit#5268)', () => {
+  it("is today's pause until a longer one is chosen, which a turn then waits out", () => {
+    const storage = memory()
+    expect(turnPause(storage)).toBe('standard')
+    expect(turnPauseMs(storage)).toBe(PAUSE_MS)
+    setTurnPause('longer', storage)
+    expect(turnPauseMs(storage)).toBe(3500)
+    const quiet = { heard: true, loudAt: 0, quietSince: 1000 }
+    expect(callStep(quiet, 0, 1000 + PAUSE_MS + SPEECH_MS, 3, turnPauseMs(storage)).done).toBe(false)
+    expect(callStep(quiet, 0, 4500, 5, turnPauseMs(storage)).done).toBe(true)
+    setTurnPause('longest', storage)
+    expect(callStep(quiet, 0, 4500, 5, turnPauseMs(storage)).done).toBe(false)
+    storage.setItem('conduit.voice.turnPause', 'forever')
+    expect(turnPause(storage)).toBe('standard')
   })
 })
 

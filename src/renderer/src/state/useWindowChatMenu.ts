@@ -25,6 +25,7 @@ import { ask, askText, tell } from './dialogs'
 import { loadPins, savePins, withoutChat } from './pinnedReplies'
 import { dropFromSavedOrder } from './pinnedOrder'
 import { moveTargetsFor, tellChatMoved } from './projects'
+import { forgetSavedTranscript } from './savedTranscripts'
 import { copyToClipboard } from './sessionRef'
 import type { ChatRow } from './chats'
 
@@ -127,6 +128,8 @@ export function useWindowChatMenu({ id, profile, title, lineageRoot, host, conne
         savePins(host, withoutChat(loadPins(host), profile, id))
         // Its category too (issue 3658); the main window hears the change.
         forgetChatCategory(host, row, gateway.http)
+        // And the copy kept on this computer.
+        await forgetSavedTranscript(id, profile, host)
         // And its saved Pinned place, here and in the combined order; nothing when it held none (desktop#1438).
         dropFromSavedOrder(host, row, gateway.http)
         window.close()

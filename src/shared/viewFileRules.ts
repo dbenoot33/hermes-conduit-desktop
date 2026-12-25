@@ -120,5 +120,23 @@ export function byteRange(header: string | null, size: number): { start: number;
   return end < start ? 'unsatisfiable' : { start, end }
 }
 
-/** The copies kept at once: opening another removes the oldest. */
+/**
+ * The whole file's size from a ranged answer (`206`, `Content-Range: bytes
+ * 0-1/1234`), so a player can stream it stretch by stretch; null when the
+ * route sent the file whole or didn't say its size (Eric 2026-12-16: videos
+ * stream everywhere).
+ */
+export function rangeTotal(status: number, contentRange: string | null): number | null {
+  if (status !== 206 || !contentRange) return null
+  const match = /^\s*bytes\s+[^/]*\/(\d+)\s*$/i.exec(contentRange)
+  const total = match ? Number(match[1]) : NaN
+  return Number.isSafeInteger(total) && total > 0 ? total : null
+}
+
+/** Whether a viewed type is a video or a sound, which plays as it arrives where the host answers ranges. */
+export function streamsType(type: string): boolean {
+  return type.startsWith('video/') || type.startsWith('audio/')
+}
+
+/** The copies kept at once: opening another removes the one used longest ago. */
 export const KEPT_VIEWS = 6

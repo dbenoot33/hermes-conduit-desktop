@@ -436,8 +436,8 @@ function ComputerVoicePick() {
       </div>
       <p className="meta settings-caption">
         {listed.length
-          ? t('The voices this computer shares with apps for the app’s language. To add better ones: on a Mac, System Settings › Accessibility › Spoken Content › System voice › Manage Voices; on Windows, Settings › Time & language › Speech, then restart Conduit.')
-          : t('This computer shares no voice for the app’s language, so the system’s default speaks. Add one: on a Mac, System Settings › Accessibility › Spoken Content › System voice › Manage Voices; on Windows, Settings › Time & language › Speech, then restart Conduit.')}
+          ? t('The voices this computer shares with apps for the app’s language. To add better ones: on a Mac, System Settings › Accessibility › Spoken Content › System voice › Manage Voices; on Windows, Settings › Time & language › Speech, then restart CollaborativeIA.')
+          : t('This computer shares no voice for the app’s language, so the system’s default speaks. Add one: on a Mac, System Settings › Accessibility › Spoken Content › System voice › Manage Voices; on Windows, Settings › Time & language › Speech, then restart CollaborativeIA.')}
       </p>
     </>
   )

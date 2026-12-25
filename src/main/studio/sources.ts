@@ -167,13 +167,18 @@ export function readTranscript(data: string, folder: string, abs: string): { seg
 /** Checks an agent's segments and keeps them, in order. */
 export function writeTranscript(data: string, folder: string, abs: string, raw: unknown, by: string, now: number): Segment[] {
   if (!Array.isArray(raw) || raw.length > MAX_SEGMENTS) throw new Error(`segments is a list of at most ${MAX_SEGMENTS} { start, end, text } in the source's seconds`)
+  if (!raw.length) throw new Error('A transcript needs at least one segment. The existing transcript was not changed.')
   const segments = raw.map((x, n) => {
     const s = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>
     const start = Number(s.start)
     const end = Number(s.end)
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) throw new Error(`segment ${n + 1}: start and end are seconds, end after start`)
     if (typeof s.text !== 'string') throw new Error(`segment ${n + 1}: text is the words`)
-    const seg: Segment = { start: round(start), end: round(end), text: s.text.slice(0, MAX_SEGMENT_CHARS) }
+    const from = round(start)
+    const to = round(end)
+    // Test what will be written, not just the input: rounding can collapse a range or make a finite number overflow.
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw new Error(`segment ${n + 1}: start and end must be finite and end after start at millisecond precision`)
+    const seg: Segment = { start: from, end: to, text: s.text.slice(0, MAX_SEGMENT_CHARS) }
     if (typeof s.speaker === 'string' && s.speaker.trim()) seg.speaker = s.speaker.trim().slice(0, 60)
     return seg
   })

@@ -5,16 +5,17 @@
  * Hermes its bots are reached on), so it opens there as it was.
  */
 import { createHash, randomBytes } from 'node:crypto'
-import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { type BigIntStats, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import { t } from '../../shared/i18n'
 import { streamToFile } from '../hostFiles'
 import { capped } from './hermes'
+import { STILLS_DIR } from './production'
 
-/** Folders of a production that don't go: tools' own, and Studio's small copies for the phone (made again). */
+/** Folders of a production that don't go: tools' own, Studio's small copies for the phone and its shelf stills (made again). */
 const STAYS = /^(node_modules|\.git|\.vite|\.next|\.cache|dist|out)$/
-const STAYS_IN_DATA = new Set(['proxies', 'export'])
+const STAYS_IN_DATA = new Set(['proxies', 'export', STILLS_DIR])
 /** Files of Studio's own that belong to where the film was: its copy on Hermes, and Codex's and Claude Code's sessions there. */
 const LOCAL_FILES = new Set(['mirror.json', 'codex.json', 'claude.json', 'claude-mcp.json'])
 /**
@@ -33,14 +34,20 @@ export interface MoveFile {
   mtime?: number
 }
 
+// Local only. A same-size save or a replacement can leave the old path and size intact.
+function fileStamp(s: BigIntStats): string {
+  return `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`
+}
+
 /** The files of a film's folder that move, by their path in it (with /), and their sizes. */
-export function filmFiles(folder: string): MoveFile[] {
+export function filmFiles(folder: string, stamps?: Map<string, string>): MoveFile[] {
   const out: MoveFile[] = []
   const walk = (dir: string, depth: number) => {
     let names: string[]
     try {
       names = readdirSync(dir)
-    } catch {
+    } catch (e) {
+      if (stamps) throw e
       return
     }
     for (const name of names) {
@@ -48,8 +55,9 @@ export function filmFiles(folder: string): MoveFile[] {
       let st
       try {
         // a link is never followed: what moves is the film's own files, as Studio's own walk sees them
-        st = lstatSync(f, { throwIfNoEntry: false })
-      } catch {
+        st = lstatSync(f, { bigint: true, throwIfNoEntry: false })
+      } catch (e) {
+        if (stamps) throw e
         continue
       }
       if (!st || st.isSymbolicLink()) continue
@@ -58,7 +66,10 @@ export function filmFiles(folder: string): MoveFile[] {
         // tools' folders at the top of the film's folder; one deeper (footage in a dist folder) is the film's
         if ((depth === 0 && STAYS.test(name)) || name === 'node_modules' || name === '.git' || (rel.startsWith('.conduit-studio/') && depth === 1 && STAYS_IN_DATA.has(name))) continue
         walk(f, depth + 1)
-      } else if (st.isFile() && !name.endsWith('.conduit-part') && !(rel.startsWith('.conduit-studio/') && ((depth === 1 && LOCAL_FILES.has(name)) || BEING_WRITTEN.test(name)))) out.push({ path: rel, size: st.size })
+      } else if (st.isFile() && !name.endsWith('.conduit-part') && !(rel.startsWith('.conduit-studio/') && ((depth === 1 && LOCAL_FILES.has(name)) || BEING_WRITTEN.test(name)))) {
+        out.push({ path: rel, size: Number(st.size) })
+        stamps?.set(rel, fileStamp(st))
+      }
     }
   }
   walk(folder, 0)
@@ -326,7 +337,8 @@ export function insideFilm(path: unknown): path is string {
  */
 export async function sendToHost(o: { link: MoveLink; film: { id: string; title: string; folder: string }; confirm: (s: MoveSizes) => Promise<boolean>; progress?: (done: number, total: number) => void }): Promise<'moved' | 'cancelled'> {
   const { link, film } = o
-  const listed = filmFiles(film.folder)
+  const stamps = new Map<string, string>()
+  const listed = filmFiles(film.folder, stamps)
   if (!listed.length) throw new Error(t('That film’s folder is empty.'))
   const files: (MoveFile & { sha256: string })[] = []
   for (const f of listed) {
@@ -344,8 +356,7 @@ export async function sendToHost(o: { link: MoveLink; film: { id: string; title:
       }
     )
   // the host asks only for files this side listed; anything else is never read
-  const sent = new Set(files.map(f => f.path))
-  if (!Array.isArray(r.need) || r.need.some(p => typeof p !== 'string' || !sent.has(p))) {
+  if (!Array.isArray(r.need) || r.need.some(p => typeof p !== 'string' || !stamps.has(p))) {
     await drop()
     throw new Error(t('Your Hermes host asked for a file that isn’t in this film.'))
   }
@@ -354,23 +365,52 @@ export async function sendToHost(o: { link: MoveLink; film: { id: string; title:
     await drop()
     return 'cancelled'
   }
+  const changed = new Error(t('The film changed on this computer during the move. Try again in a moment.'))
+  const checkFile = (path: string, file: string) => {
+    let st
+    try {
+      st = lstatSync(file, { bigint: true })
+    } catch {
+      throw changed
+    }
+    if (!st.isFile() || fileStamp(st) !== stamps.get(path)) throw changed
+  }
   // the error of a done whose stop the host didn't answer, until where the move stands says which it was
   let lost: unknown = undefined
   try {
     let done = 0
     for (const path of r.need) {
-      const bytes = new Uint8Array(await readFile(join(film.folder, ...path.split('/'))))
-      await unhurried(() => link.upload(`${BASE}/studio/moves/${r.move}/file?${new URLSearchParams({ path })}`, bytes, FILE_MS))
+      const file = join(film.folder, ...path.split('/'))
+      checkFile(path, file)
+      const bytes = new Uint8Array(await readFile(file).catch(e => {
+        checkFile(path, file)
+        throw e
+      }))
+      await unhurried(() => {
+        checkFile(path, file)
+        return link.upload(`${BASE}/studio/moves/${r.move}/file?${new URLSearchParams({ path })}`, bytes, FILE_MS)
+      })
       done += bytes.byteLength
       o.progress?.(done, r.need_bytes)
     }
-    // every byte went: a host still holding requests back is waited out rather than the move thrown away
-    await unhurried(() => link.http('POST', `${BASE}/studio/moves/${r.move}/done`, { from: film.folder }))
+    // Check the whole list, including files the host reused, immediately before each
+    // attempt. A save can land even in the wait after a rate-limited done.
+    await unhurried(() => {
+      const now = new Map<string, string>()
+      try {
+        filmFiles(film.folder, now)
+      } catch {
+        throw changed
+      }
+      if (now.size !== stamps.size || listed.some(f => now.get(f.path) !== stamps.get(f.path))) throw changed
+      return link.http('POST', `${BASE}/studio/moves/${r.move}/done`, { from: film.folder })
+    })
   } catch (e) {
     // a done whose answer was lost may have handed the film over: then it's the engine's, and its answer is waited
     // for; a stop the host didn't answer either is settled by asking where the move stands
     const stop = await drop()
-    if (stop === 'stopped') throw e
+    // A failed local check stopped this attempt before done. A lost stop reply cannot turn it into a move.
+    if (e === changed || stop === 'stopped') throw e
     if (stop === 'unknown') lost = e
   }
   const until = Date.now() + MOVE_WAIT_MS
@@ -402,14 +442,17 @@ export async function bringHere(o: { link: MoveLink; film: string; home: string;
   const r = await unhurried(() => link.http<{ folder: string; from: string; files: MoveFile[]; bytes: number }>('GET', `${BASE}/studio/moves/out/${encodeURIComponent(o.film)}`))
   // every file lands inside the new folder, whatever the host names
   if (!Array.isArray(r.files) || r.files.some(f => !insideFilm(f?.path))) throw new Error(t('Your Hermes host named a file outside the film.'))
-  if (r.files.some(f => !Number.isSafeInteger(f.size) || f.size < 0)) throw new Error(t('Your Hermes host sent a list of the film’s files Conduit can’t read.'))
+  if (r.files.some(f => !Number.isSafeInteger(f.size) || f.size < 0)) throw new Error(t('Your Hermes host sent a list of the film’s files CollaborativeIA can’t read.'))
   // what fits is judged on the files' own sizes, and each is held to its size as it lands
   const bytes = r.files.reduce((n, f) => n + f.size, 0)
   mkdirSync(o.home, { recursive: true })
   const free = o.free(o.home)
   const fits = bytes + 2 * 1024 ** 3 <= free
   if (!(await o.confirm({ send: bytes, reused: 0, free, fits })) || !fits) return null
+  if (!r.files.some(f => f.path === '.conduit-studio/state.json')) throw new Error(t('Studio couldn’t read the film’s record. Try again in a moment.'))
   const target = freeFolder(o.home, r.folder)
+  // Only clean up a directory this move actually created.
+  mkdirSync(target)
   try {
     let done = 0
     for (const f of r.files) {
@@ -432,12 +475,19 @@ export async function bringHere(o: { link: MoveLink; film: string; home: string;
     // the same files, each once: a listing that names one twice can't stand in for one that's gone
     if (!Array.isArray(again.files) || again.files.length !== was.size || new Set(again.files.map(f => f?.path)).size !== was.size || again.files.some(changed))
       throw new Error(t('The film changed on your Hermes host while it was coming here. Try again in a moment.'))
-    moveRecords(join(target, '.conduit-studio'), r.from, target, o.hermes)
-    await unhurried(() => link.http('POST', `${BASE}/studio/moves/out/${encodeURIComponent(o.film)}/release`))
+    const data = join(target, '.conduit-studio')
+    moveRecords(data, r.from, target, o.hermes)
+    // Check the fitted record Studio will open before asking the host to let this film go.
+    const state = JSON.parse(readFileSync(join(data, 'state.json'), 'utf8')) as { id?: string } | null
+    if (state?.id !== o.film) throw new Error(t('Studio couldn’t read the film’s record. Try again in a moment.'))
   } catch (e) {
     // nothing half-made stays here
     rmSync(target, { recursive: true, force: true })
     throw e
   }
+  // The host can queue the release before its reply is lost. Keep the complete
+  // copy in either case, but only let the caller open it on acknowledgment.
+  const reply = await unhurried(() => link.http<{ ok: boolean }>('POST', `${BASE}/studio/moves/out/${encodeURIComponent(o.film)}/release`)).catch(() => null)
+  if (reply?.ok !== true) throw new Error(t('The copy is in {folder}. Studio couldn’t confirm whether your Hermes host released the film. Check before trying again.', { folder: target }))
   return target
 }

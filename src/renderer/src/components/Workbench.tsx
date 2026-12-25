@@ -40,6 +40,7 @@ export function Workbench({
   onShowStep,
   onInsertPath,
   onClose,
+  onResumeTerminal,
   waiting = false
 }: {
   root: string
@@ -62,6 +63,7 @@ export function Workbench({
   onShowStep: (key: string | null) => void
   onInsertPath: (path: string) => void
   onClose: () => void
+  onResumeTerminal?: () => void
 }) {
   const code = codeHost !== undefined
   // Don't load browser pages or files just to use Code. Keep already-open views mounted.
@@ -290,6 +292,7 @@ export function Workbench({
           </span>
         ) : null}
         <span className="spacer" />
+        {code && onResumeTerminal ? <button className="secondary small" onClick={onResumeTerminal}>{t('Resume terminal')}</button> : null}
         {code ? null : <button className="staged-remove" aria-label={t('Close Workbench')} title={t('Close Workbench')} data-tip-keys={glyphs('toggle-workbench', window.conduit.platform === 'darwin')} onClick={onClose}>
           <Icon name="close" />
         </button>}
@@ -327,7 +330,7 @@ export function Workbench({
           ) : plugin.git ? (
             <ChangesView key={`${profile ?? ''}\t${root}`} root={root} profile={profile} refreshKey={refreshKey} shown={!code && shown === 'changes'} onStatus={onStatus} onOpenFile={openFile} />
           ) : (
-            <div className="bench-note">{t('Update the Conduit plugin on this host to see what changed here.')}</div>
+            <div className="bench-note">{t('Update the CollaborativeIA plugin on this host to see what changed here.')}</div>
           )}
         </div>
         <div className="bench-view" hidden={shown !== 'files'}>
@@ -341,13 +344,14 @@ export function Workbench({
       </div>
       </> : null}
       {code && !plugin ? <div className="bench-note">{t('Loading…')}</div> : null}
-      {code && plugin && !plugin.terminals ? <div className="bench-note">{t('Update the Conduit plugin on this host to open terminals here.')}</div> : null}
+      {code && plugin && !plugin.terminals ? <div className="bench-note">{t('Update the CollaborativeIA plugin on this host to open terminals here.')}</div> : null}
       {plugin && (!code || plugin.terminals) ? (
         <>
           {code || drawer.folded ? null : <div className="bench-drawer-line" role="separator" aria-orientation="horizontal" aria-label={t('Terminal height')} onPointerDown={startDrag} />}
           <div className="bench-drawer-frame" style={code || drawer.folded ? undefined : { height: drawer.height }}>
             <TerminalDrawer
-              key={`${profile ?? ''}\t${root}`}
+              key={JSON.stringify([host, profile, root])}
+              hostKey={host}
               root={root}
               profile={profile}
               code={code}

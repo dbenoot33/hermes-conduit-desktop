@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import QRCode from 'qrcode'
 import { locale, t } from '@shared/i18n'
-import { gateway } from '../gateway'
+import { gateway, shownHostHttp } from '../gateway'
+import { ownerClient } from '../state/guestReadiness'
 import {
   MAX_NAME_LENGTH,
-  NAME_KEY,
+  keepLinkName,
+  readLinkName,
   findInvite,
   linksMessage,
   previewStop,
@@ -19,7 +21,9 @@ import {
 } from '../state/roomLinks'
 import { RoomSetupSection } from './RoomSetupSection'
 import { LinkAsksSection } from './LinkAsksSection'
+import { OwnPeersSection } from './OwnPeersSection'
 import { LINK_ASKS_CAPABILITY } from '../state/linkAsks'
+import { ROOM_OWN_PEERS_CAPABILITY } from '../state/roomOwnPeers'
 import { YourPicture } from './YourPicture'
 import type { PersonPicture } from '../state/useRoomLooks'
 import { ROOM_DASHBOARD_PROFILES_CAPABILITY, ROOM_SETUP_CAPABILITY } from '../state/roomSetup'
@@ -27,23 +31,13 @@ import { useMouseBack } from '../state/mouseBack'
 import { ask } from '../state/dialogs'
 import { inSelectMenu, Select } from './Select'
 import { SettingsBack } from './SettingsBack'
+import { GuestsSection } from './OwnerGuests'
+import { GUESTS_CAPABILITY } from '../state/guests'
+import { OPEN_GUEST_APP_EVENT, useGuestOwners } from '../state/guestApp'
+import { ownerLabel } from '../state/guestCopy'
 
 const client = roomLinksClient((method, path, body, timeoutMs) => gateway.http(method, path, body, timeoutMs))
 
-const keptName = (): string => {
-  try {
-    return localStorage.getItem(NAME_KEY) ?? ''
-  } catch {
-    return ''
-  }
-}
-const keepName = (name: string) => {
-  try {
-    localStorage.setItem(NAME_KEY, name)
-  } catch {
-    // Kept for this run only.
-  }
-}
 
 const until = (seconds: number) => new Date(seconds * 1000).toLocaleString(locale(), { weekday: 'short', hour: 'numeric', minute: '2-digit' })
 
@@ -65,9 +59,9 @@ export function linkStatus(link: RoomLink): string | null {
 export function linkUpdate(link: RoomLink): string | null {
   if (link.status !== 'linked') return null
   if (link.behind === 'theirs')
-    return t("{name}'s Conduit plugin is older than yours, so some of what your rooms share won't reach them. Ask them to update it.", { name: link.name })
+    return t("{name}'s CollaborativeIA plugin is older than yours, so some of what your rooms share won't reach them. Ask them to update it.", { name: link.name })
   if (link.behind === 'yours')
-    return t("{name}'s Conduit plugin is newer than yours, so some of what they share isn't reaching you. Update your Conduit plugin.", { name: link.name })
+    return t("{name}'s CollaborativeIA plugin is newer than yours, so some of what they share isn't reaching you. Update your CollaborativeIA plugin.", { name: link.name })
   return null
 }
 
@@ -111,6 +105,7 @@ export function MultiplayerPage({
   const [pasted, setPasted] = useState('')
   const [pasteError, setPasteError] = useState<string | null>(null)
   const reads = useRef(0)
+  const guestOwners = useGuestOwners()
   // An invite opened from another app opens as a pasted one does.
   useEffect(() => {
     const found = invite ? findInvite(invite.url) : null
@@ -209,6 +204,20 @@ export function MultiplayerPage({
         ) : null}
       </div>
 
+      {/* The people this Hermes shares bots with (notifier#1751), and the owners sharing with this computer. */}
+      {capabilities.includes(GUESTS_CAPABILITY) ? (
+        <GuestsSection key={host} client={ownerClient(host, shownHostHttp(host), capabilities)} bots={bots.map(b => ({ id: b.name, name: b.title }))} owner={readLinkName() || null} />
+      ) : null}
+      {guestOwners?.length ? (
+        <section className="pset-section" data-setting="multiplayer.sharedWithYou">
+          <h2>{t('Shared with you')}</h2>
+          <p className="meta">{guestOwners.map(o => ownerLabel(o.ownerName)).join(', ')}</p>
+          <div className="link-actions">
+            <button className="secondary" onClick={() => window.dispatchEvent(new Event(OPEN_GUEST_APP_EVENT))}>{t('Open shared agents')}</button>
+          </div>
+        </section>
+      ) : null}
+
       {capabilities.includes(ROOM_SETUP_CAPABILITY) ? (
         <RoomSetupSection
           host={host}
@@ -219,7 +228,7 @@ export function MultiplayerPage({
       ) : (
         <section className="pset-section">
           <h2>{t('This Hermes')}</h2>
-          <p className="meta">{t('Update the Conduit plugin on your Hermes host to set it up for rooms from here.')}</p>
+          <p className="meta">{t('Update the CollaborativeIA plugin on your Hermes host to set it up for rooms from here.')}</p>
         </section>
       )}
 
@@ -306,6 +315,9 @@ export function MultiplayerPage({
 
       {/* What each linked person's Hermes may ask yours, on a plugin that answers asks. */}
       {capabilities.includes(LINK_ASKS_CAPABILITY) && linkedIds.length ? <LinkAsksSection host={host} linkIds={linkedIds} bots={bots} /> : null}
+
+      {/* Hermes peers in rooms this Hermes hosts, marked as yours here (notifier#1644). */}
+      {capabilities.includes(ROOM_OWN_PEERS_CAPABILITY) ? <OwnPeersSection key={host} host={host} /> : null}
 
       {list?.invites.length ? (
         <section className="pset-section">
@@ -439,7 +451,7 @@ function Sheet({ title, working, done, onClose, children }: { title: string; wor
  * they've linked.
  */
 function InviteSheet({ onClose }: { onClose: () => void }) {
-  const [name, setName] = useState(keptName)
+  const [name, setName] = useState(readLinkName)
   const [made, setMade] = useState<{ invite: InviteMade; before: Set<string> | null } | null>(null)
   const [qr, setQr] = useState<string | null>(null)
   const [working, setWorking] = useState(false)
@@ -455,7 +467,7 @@ function InviteSheet({ onClose }: { onClose: () => void }) {
     const before = await client.list().catch(() => null)
     try {
       const invite = await client.invite(trimmed)
-      keepName(trimmed)
+      keepLinkName(trimmed)
       setMade({ invite, before: before ? new Set(before.links.map(l => l.id)) : null })
     } catch (e) {
       setError(t('Could not make the invite: {error}', { error: linksMessage(e) }))
@@ -497,13 +509,13 @@ function InviteSheet({ onClose }: { onClose: () => void }) {
           {linkedWith ? <p className="success-text">{t('Linked with {name}', { name: linkedWith.name })}</p> : null}
           <h3>{t('Invite')}</h3>
           {qr ? <img className="link-qr" src={qr} alt={t("The invite's QR code")} /> : <div className="link-qr" />}
-          <p className="meta">{t("Ask them to scan this with their iPhone's camera, or send them the invite. It opens in Conduit.")}</p>
+          <p className="meta">{t("Ask them to scan this with their iPhone's camera, or send them the invite. It opens in CollaborativeIA.")}</p>
           <div className="link-invite-text">
             <code className="selectable">{made.invite.url}</code>
             <button
               className="secondary"
               onClick={() => {
-                window.conduit.copyText(`${t('Open this in Conduit to link your Hermes with mine.')}\n${made.invite.url}`)
+                window.conduit.copyText(`${t('Open this in CollaborativeIA to link your Hermes with mine.')}\n${made.invite.url}`)
                 setCopied(true)
               }}
             >
@@ -514,7 +526,7 @@ function InviteSheet({ onClose }: { onClose: () => void }) {
           <WordsCard
             title={t("Your Hermes' words")}
             words={made.invite.words}
-            caption={t('When they open the invite, their Conduit shows these four words. Check together that the words match before they link.')}
+            caption={t('When they open the invite, their CollaborativeIA shows these four words. Check together that the words match before they link.')}
           />
         </>
       ) : (
@@ -525,7 +537,7 @@ function InviteSheet({ onClose }: { onClose: () => void }) {
           }}
         >
           <h3>{t('Invite')}</h3>
-          <p className="meta">{t("Make an invite for the person you're linking with. They open it in Conduit to link your Hermes with theirs.")}</p>
+          <p className="meta">{t("Make an invite for the person you're linking with. They open it in CollaborativeIA to link your Hermes with theirs.")}</p>
           <NameField name={name} setName={setName} caption={t("The invite says it's from this name.")} />
           {error ? <p className="error-text">{error}</p> : null}
           <div className="link-actions">
@@ -548,7 +560,7 @@ function InviteSheet({ onClose }: { onClose: () => void }) {
 function OpenedSheet({ invite, onClose }: { invite: string; onClose: () => void }) {
   const [read, setRead] = useState<{ preview: InvitePreview; existing: RoomLink | null } | null>(null)
   const [readError, setReadError] = useState<string | null>(null)
-  const [name, setName] = useState(keptName)
+  const [name, setName] = useState(readLinkName)
   const [working, setWorking] = useState(false)
   const [acceptError, setAcceptError] = useState<string | null>(null)
   const [link, setLink] = useState<RoomLink | null>(null)
@@ -603,7 +615,7 @@ function OpenedSheet({ invite, onClose }: { invite: string; onClose: () => void 
     setAcceptError(null)
     try {
       const made = await client.accept(invite, trimmed)
-      keepName(trimmed)
+      keepLinkName(trimmed)
       setLink(made)
     } catch (e) {
       setAcceptError(t('Could not link: {error}', { error: linksMessage(e) }))
@@ -628,7 +640,7 @@ function OpenedSheet({ invite, onClose }: { invite: string; onClose: () => void 
           <WordsCard
             title={t("{name}'s Hermes", { name: read.preview.name })}
             words={read.preview.words}
-            caption={t("Check that these are the four words {name}'s Conduit shows for their Hermes. If they don't match, the invite isn't from them: don't link.", {
+            caption={t("Check that these are the four words {name}'s CollaborativeIA shows for their Hermes. If they don't match, the invite isn't from them: don't link.", {
               name: read.preview.name
             })}
           />

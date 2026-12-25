@@ -12,6 +12,12 @@ export interface OidcGrant {
   expires_at: number
   provider: string
   user_id?: string
+  /**
+   * A Hermes Cloud agent's id, on a grant the Nous portal minted for that agent's dashboard
+   * (hermesCloud.ts). Such a grant has no refresh handle: it renews by asking the portal again.
+   * Only a saved grant carries it; a dashboard's own answer never sets it.
+   */
+  cloud_agent?: string
 }
 
 /** HTTP status is retained so a rejected refresh is distinct from an outage. */
@@ -100,7 +106,10 @@ function parseGrant(value: unknown): OidcGrant {
 /** A stored grant as it was saved, or nothing when it no longer reads as one (a damaged file): the host asks to sign in again. */
 export function storedGrant(value: unknown): OidcGrant | undefined {
   try {
-    return parseGrant(value)
+    const grant = parseGrant(value)
+    const agent = (value as Record<string, unknown>).cloud_agent
+    if (typeof agent === 'string' && agent) grant.cloud_agent = agent
+    return grant
   } catch {
     return undefined
   }
@@ -259,14 +268,19 @@ function reply(response: ServerResponse, status: number, message: string): void 
 </style></head><body><main><div class="mark" aria-hidden="true"></div><h1>Conduit</h1><p>${safeMessage}</p></main></body></html>`)
 }
 
-/** The listener owns its deadline, browser failure, and every accepted socket. */
-function receiveCode(
+/**
+ * The listener owns its deadline, browser failure, and every accepted socket. It answers on
+ * `http://127.0.0.1:<port>/callback` (RFC 8252), the redirect the authorize URL is given, and
+ * resolves with the code and that redirect: an authorization server that binds the code to
+ * its redirect (the Nous portal, hermesCloud.ts) wants it again with the code.
+ */
+export function receiveCode(
   authorizeUrl: URL,
   state: string,
   openExternal: (url: string) => Promise<void>,
   signal?: AbortSignal
-): Promise<string> {
-  const { promise, resolve, reject } = Promise.withResolvers<string>()
+): Promise<{ code: string; redirectUri: string }> {
+  const { promise, resolve, reject } = Promise.withResolvers<{ code: string; redirectUri: string }>()
   const sockets = new Set<Socket>()
   let finished = false
   let port = 0
@@ -289,10 +303,10 @@ function receiveCode(
       // Other local processes and browser probes cannot cancel the real login.
       reply(response, 400, t('Invalid sign-in response.'))
     } else if ('rejected' in callback) {
-      reply(response, 400, t('Sign-in was not completed. You can return to Conduit.'))
+      reply(response, 400, t('Sign-in was not completed. You can return to CollaborativeIA.'))
       finish(new OidcError(t('The identity provider did not complete sign-in.')), undefined, request.socket)
     } else {
-      reply(response, 200, t('Sign-in response received. Return to Conduit to finish.'))
+      reply(response, 200, t('Sign-in response received. Return to CollaborativeIA to finish.'))
       finish(undefined, callback.code, request.socket)
     }
   })
@@ -318,7 +332,7 @@ function receiveCode(
       if (socket !== respondingSocket) socket.destroy()
     }
     if (error) reject(error)
-    else if (code !== undefined) resolve(code)
+    else if (code !== undefined) resolve({ code, redirectUri: `http://127.0.0.1:${port}/callback` })
     else reject(new OidcError(t('Could not receive the sign-in response.')))
   }
   signal?.addEventListener('abort', cancel, { once: true })
@@ -365,7 +379,7 @@ export async function oidcLogin(
   authorizeUrl.searchParams.set('code_challenge', challenge)
   authorizeUrl.searchParams.set('code_challenge_method', 'S256')
   authorizeUrl.searchParams.set('state', state)
-  const code = await receiveCode(authorizeUrl, state, openExternal, signal)
+  const { code } = await receiveCode(authorizeUrl, state, openExternal, signal)
   return (await postNative(baseUrl, '/auth/native/token', { code, code_verifier: verifier }, fetchImpl, REQUEST_TIMEOUT_MS, true))!
 }
 

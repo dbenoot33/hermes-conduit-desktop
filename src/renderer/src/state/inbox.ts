@@ -1,3 +1,4 @@
+import { includedInAll } from './profileGroups'
 /**
  * Hermes scheduled-job Inbox (`cron/inbox.py`, `gateway/session_inbox.py`):
  * profile-scoped finished (and running) cron runs delivered with `--deliver inbox`,
@@ -14,6 +15,8 @@ export interface InboxItem {
   preview: string
   unread: boolean
   running: boolean
+  /** The profile whose store listed it, when All profiles reads several (hermes-conduit issue 4615). */
+  profile?: string
 }
 
 export interface InboxListResponse {
@@ -66,9 +69,81 @@ export function initialInboxState(): InboxState {
   }
 }
 
-export function inboxScopeKey(host: string | null | undefined, profile: string | null | undefined): string {
-  const normalizedProfile = (profile ?? '').trim() || 'default'
+export function inboxScopeKey(host: string | null | undefined, profile: string | null | undefined | readonly string[]): string {
+  // Several profiles read together (All profiles, hermes-conduit issue 4615): one scope whatever their order.
+  if (Array.isArray(profile)) {
+    const names = [...new Set(profile.map(name => (name.trim() || 'default').toLowerCase()))].sort()
+    return `${host ?? ''}\u0000${names.length ? names.join('\u0001') : 'default'}`
+  }
+  const normalizedProfile = ((profile as string | null | undefined) ?? '').trim() || 'default'
   return `${host ?? ''}\u0000${normalizedProfile}`
+}
+
+/** Several profiles' lists as one: newest first, each run tagged with its profile, the unread counts added. */
+export function mergeInboxLists(lists: readonly { profile: string; response: InboxListResponse }[]): InboxListResponse {
+  const items = lists.flatMap(({ profile, response }) => response.items.map(item => ({ ...item, profile })))
+  items.sort((a, b) => b.deliveredAt - a.deliveredAt)
+  return { items, unreadCount: lists.reduce((sum, list) => sum + list.response.unreadCount, 0) }
+}
+
+/**
+ * The profiles the Inbox's scheduled jobs are read from: the Chats list's profile, or under All the main profile
+ * (as `default`, which reads the dashboard's own store) and every other profile All lists, each once whatever its
+ * case. The main profile's bot, by either name, is that `default` (hermes-conduit issue 4615).
+ */
+export function inboxProfilesFor(
+  chatProfile: string | null | undefined,
+  bots: { name: string; isDefault?: boolean }[],
+  leftOut: string[]
+): string[] {
+  if (chatProfile) return [chatProfile]
+  const main = new Set(bots.filter(bot => bot.isDefault).map(bot => bot.name.toLowerCase()))
+  const profiles = ['default']
+  for (const name of includedInAll(bots.map(bot => bot.name), leftOut)) {
+    if (main.has(name.toLowerCase()) || name.toLowerCase() === 'default') continue
+    if (!profiles.some(p => p.toLowerCase() === name.toLowerCase())) profiles.push(name)
+  }
+  return profiles
+}
+
+/**
+ * The name a run's profile tag shows under All: the bot's title, and for `default` the main profile's bot, whatever
+ * it is called (hermes-conduit issue 4615).
+ */
+export function inboxProfileLabel(profile: string, bots: { name: string; title?: string; isDefault?: boolean }[]): string {
+  const name = profile.toLowerCase()
+  const bot =
+    bots.find(bot => bot.name.toLowerCase() === name) ?? (name === 'default' ? bots.find(bot => bot.isDefault) : undefined)
+  return bot?.title || bot?.name || profile
+}
+
+/** Another profile's list failed under All: a failed refresh, not a Hermes without the Inbox. */
+export class InboxOtherProfileError extends Error {
+  constructor(readonly profile: string, readonly underlying: unknown) {
+    super('inbox.list failed for another profile', { cause: underlying })
+    this.name = 'InboxOtherProfileError'
+  }
+}
+
+/**
+ * Every profile's list, each asked whatever another answers. The first profile's failure is thrown as it came;
+ * another's as an InboxOtherProfileError.
+ */
+export async function settleInboxLists(
+  profiles: readonly string[],
+  list: (profile: string) => Promise<InboxListResponse>
+): Promise<{ profile: string; response: InboxListResponse }[]> {
+  const settled = await Promise.allSettled(profiles.map(profile => list(profile)))
+  return settled.map((result, index) => {
+    if (result.status === 'fulfilled') return { profile: profiles[index], response: result.value }
+    throw index === 0 ? result.reason : new InboxOtherProfileError(profiles[index], result.reason)
+  })
+}
+
+/** The `profile` an Inbox RPC names: none for the default profile's store. */
+export function inboxRpcProfile(profile: string | null | undefined): string | null {
+  const name = (profile ?? '').trim()
+  return name && name !== 'default' ? name : null
 }
 
 export function isMissingInboxRpc(error: unknown): boolean {

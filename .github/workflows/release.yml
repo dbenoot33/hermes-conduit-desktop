@@ -40,6 +40,8 @@ jobs:
     name: Version, typecheck, tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      plugin_version: ${{ steps.plugin.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -59,6 +61,17 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
+      # The stable plugin version every package of this release names (src/renderer/src/state/pluginChannel.ts):
+      # the one on the plugin's main now, as the iPhone app's archive records its own.
+      - name: Read the Conduit plugin's version
+        id: plugin
+        run: |
+          version=$(curl -fsSL --retry 3 --max-time 30 https://raw.githubusercontent.com/kaishi00/hermes-conduit-notifier/main/plugin.yaml | sed -nE "s/^version:[[:space:]]*[\"']?([0-9][0-9A-Za-z.+-]*)[\"']?[[:space:]]*$/\1/p")
+          if [ -z "$version" ]; then
+            echo "::error::Couldn't read the plugin's version, which Stable versions only needs."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   # One draft for the version before the packages upload: each package job
   # makes the draft itself when it finds none, so four starting together made
@@ -124,6 +137,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+        env:
+          CONDUIT_PLUGIN_VERSION: ${{ needs.check.outputs.plugin_version }}
 
       - name: Package and upload to the draft release
         shell: bash
@@ -177,6 +192,7 @@ jobs:
             release/*.zip
             release/*.exe
             release/*.AppImage
+            release/*.deb
             release/latest*.yml
           if-no-files-found: error
           retention-days: 14

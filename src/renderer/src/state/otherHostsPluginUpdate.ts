@@ -9,7 +9,7 @@
 import { useSyncExternalStore } from 'react'
 import { t } from '../../../shared/i18n'
 import { gateway, keptGateway } from '../gateway'
-import { SELF_UPDATE_PATH, outcomeAfterStall, stallLimitMs, untilQuiet, type PluginStatus, type UpdateState } from './plugin'
+import { SELF_UPDATE_PATH, heldVersion, outcomeAfterStall, stallLimitMs, untilQuiet, type PluginStatus, type UpdateState } from './plugin'
 import { dashboardHost } from './dashboardProfile'
 import { STALL_CHECK_MS, follow, readStatus, settledOutcome, type UpdateHttp } from './pluginUpdate'
 import { forgetCapabilityAnswers } from './usePredictions'
@@ -110,6 +110,7 @@ export async function runHostUpdate(host: string, acceptScan = false, latest: st
   const started = Date.now()
   let live = true
   let jobId: string | null = null
+  const version = heldVersion(hostPluginRow(host).status)
   const current = () => hostPluginRow(host).update
   const set = (next: UpdateState) => {
     if (live) setRow(host, { update: next })
@@ -118,7 +119,7 @@ export async function runHostUpdate(host: string, acceptScan = false, latest: st
   try {
     await untilQuiet(
       heard =>
-        follow(http, set, heard, acceptScan, () => live, id => (jobId = id), { current, startedAt: started }),
+        follow(http, set, heard, acceptScan, () => live, id => (jobId = id), { current, startedAt: started, version }),
       () => stallLimitMs(current()),
       STALL_CHECK_MS
     )
@@ -132,7 +133,7 @@ export async function runHostUpdate(host: string, acceptScan = false, latest: st
           await readStatus(http),
           latest,
           { startedMs: started, jobId },
-          t("The update didn't get going on the host, so Conduit stopped waiting for it. Try again.")
+          t("The update didn't get going on the host, so CollaborativeIA stopped waiting for it. Try again.")
         )
       })
     }

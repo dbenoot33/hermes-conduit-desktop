@@ -118,6 +118,12 @@ export function realInput(event: HandsInput, zoom: number, origin: { x: number; 
   return event.type === 'mouseMove' && last ? { ...placed, movementX: x - last.x, movementY: y - last.y } : placed
 }
 
+/** A requested hard reload, tied to the navigation started while it was issued. */
+export interface HandsReload {
+  document(): number | undefined
+  failed(): boolean
+}
+
 /** A page the hands can use. */
 export interface HandsPage {
   /** Runs script in the page, for its value. */
@@ -139,6 +145,16 @@ export interface HandsPage {
   who: string
   /** Files put into the page's file fields, with no file picker for anyone to answer (sharedBrowserFiles.ts); left out where a page can't take them. */
   files?: HandsFiles
+  /** One guest-only, cache-bypassing reload for a pre-input locate failure; false once used or if the guest changed. */
+  recoverUnanswered?(): boolean
+  /** The document this tab currently shows; undefined when the guest was replaced or destroyed. */
+  document?(): number | undefined
+  /** Whether this page's guest is closed or replaced: nothing in it can be read or confirmed any more. */
+  gone?(): boolean
+  /** Requests a cache-bypassing reload of the page it has (a page that came from a POST keeps its data) and keeps its navigation identity. */
+  reload?(): HandsReload
+  /** Whether that document is in and the tab has finished loading it. */
+  ready?(): boolean
 }
 
 /**
@@ -532,6 +548,9 @@ const SCROLL_REST_TURNS = 15
 
 let watch: string | null = null
 
+export const FRAME_WAIT_MS = 350
+export const FRAME_UNANSWERED = 'Preview animation frame did not answer.'
+
 /** What every script below starts with: the engine, the marks, and the helpers they share. */
 function preamble(who: string): string {
   watch ??= watchInPage.toString()
@@ -608,21 +627,34 @@ function preamble(who: string): string {
   };
   // Sits out a scroll, so the pointer is aimed at a target that has stopped moving.
   var restAfterScroll = function () {
-    return new Promise(function (resolve) {
+    return new Promise(function (resolve, reject) {
       var sc = document.scrollingElement || document.documentElement;
       var x0 = sc ? sc.scrollLeft : 0;
       var y0 = sc ? sc.scrollTop : 0;
-      requestAnimationFrame(function () {
-        if (!sc || (sc.scrollLeft === x0 && sc.scrollTop === y0)) { return resolve(); }
-        var done = false;
-        var finish = function () {
-          if (done) { return; }
-          done = true;
-          document.removeEventListener('scrollend', finish, true);
-          clearTimeout(timer);
-          resolve();
-        };
-        var timer = setTimeout(finish, 350);
+      var done = false;
+      var frameSeen = false;
+      var frame;
+      var finish = function () {
+        if (done) { return; }
+        done = true;
+        document.removeEventListener('scrollend', finish, true);
+        clearTimeout(timer);
+        if (frame !== undefined) { cancelAnimationFrame(frame); }
+        if (!frameSeen) { return reject(new Error(${JSON.stringify(FRAME_UNANSWERED)})); }
+        resolve();
+      };
+      // Arm BEFORE requesting a frame: hidden/stalled guests may never paint,
+      // even though synchronous reads and JS timers still run. Never send input
+      // using coordinates whose rendered position was not confirmed.
+      var timer = setTimeout(finish, ${FRAME_WAIT_MS});
+      frame = requestAnimationFrame(function () {
+        if (done) { return; }
+        frameSeen = true;
+        // The frame came: what's left is the scroll's own settling, given the
+        // same time from here as before the frame deadline existed.
+        clearTimeout(timer);
+        if (!sc || (sc.scrollLeft === x0 && sc.scrollTop === y0)) { return finish(); }
+        timer = setTimeout(finish, ${FRAME_WAIT_MS});
         document.addEventListener('scrollend', finish, true);
       });
     });
@@ -1094,7 +1126,15 @@ export const STILL_DRAWING = 'The page has loaded but nothing on it can be used 
 export const NOTHING_TO_PRESS = 'It shows words or pictures and nothing to press. If you expected controls here, call elements again in a moment.'
 export const HOVER_NO_CHANGE = `The pointer is resting on it and the page has it hovered (hovering: true), but nothing you can use appeared in the ${HOVER_WAIT_MS / 1000} seconds it was watched. A control that opens on a click doesn’t open on hover: click it instead. The pointer stays where it is, so anything slower to show is in your next elements.`
 export const RELOADED = 'This is the page as it is after the reload.'
-const UNANSWERED = 'The page did not answer in time, so no input was sent. Call elements to see whether it is still the same page.'
+export const UNANSWERED_AFTER_RELOAD =
+  'The page stopped answering before input was sent. A guest-only hard reload was requested once; the action was NOT retried. Wait for loading, then call elements for fresh refs before deciding what to do.'
+export const RELOAD_NOT_COMMITTED =
+  'The reload did not finish a new page (it may have been cancelled or failed), so it could not be confirmed. Call elements to see what the page shows.'
+export const RELOAD_CHANGED =
+  'The page navigated again while the reload was being checked, so it could not be confirmed. Call elements to see what the page shows.'
+export const RELOAD_NOT_PAINTING =
+  'The page reloaded but no animation frame answered, so input would not be trusted. Refresh the browser pane or reopen its URL, then call elements.'
+export const UNANSWERED = 'The page did not answer in time, so no input was sent. Call elements to see whether it is still the same page.'
 const TYPE_FAILED_CLEAR =
   'The field kept refilling while it was being cleared, so nothing was typed — typing would only append to its old value. Click it again and retype.'
 export const SECRET_FIELD =
@@ -1303,7 +1343,7 @@ async function settled(page: HandsPage, began: number): Promise<void> {
  * The action took the tab to another page: it's given a moment to come in,
  * and the answer says what's on it, so the bot needn't ask.
  */
-export async function landed(page: HandsPage, acted: string, note = 'That opened another page: this is what is on it.'): Promise<HandsResult> {
+export async function landed(page: HandsPage, acted: string, note = 'That opened another page: this is what is on it.', blocked?: () => HandsResult | null): Promise<HandsResult> {
   const until = Date.now() + LOAD_WAIT_MS
   await sleep(150)
   while (page.loading() && Date.now() < until) await sleep(100)
@@ -1315,6 +1355,8 @@ export async function landed(page: HandsPage, acted: string, note = 'That opened
   // A page that builds itself by script has loaded before it has drawn anything: an empty read is asked again
   // for a moment, so the answer isn't a blank page that fills in right after (a reload of one, Eric's bot, 2026-11-29).
   for (;;) {
+    const refused = blocked?.()
+    if (refused) return refused
     const read = await trip(page, scriptedScript(page.who, { kind: 'elements' }, 0, true))
     if (read.kind !== 'answered' || !read.result.success) return { acted, note: NAVIGATED, success: true }
     const { drawn, ...result } = read.result
@@ -1329,6 +1371,106 @@ export async function landed(page: HandsPage, acted: string, note = 'That opened
     if (Date.now() >= began + DRAW_WAIT_MS) return withPointer(page, { ...result, acted, note: verdict ?? STILL_DRAWING, success: true })
     await sleep(250)
   }
+}
+
+/**
+ * The frame-health probe after an explicit reload: a page that will not paint
+ * a frame cannot accept pointer input, even when DOM reads still work.
+ */
+export const FRAME_HEALTH_SCRIPT = `(function () {
+  return new Promise(function (resolve) {
+    var done = false;
+    var frame;
+    var timer = setTimeout(function () {
+      if (done) { return; }
+      done = true;
+      if (frame !== undefined) { cancelAnimationFrame(frame); }
+      resolve(JSON.stringify({ success: false, error: ${JSON.stringify(FRAME_UNANSWERED)} }));
+    }, ${FRAME_WAIT_MS});
+    frame = requestAnimationFrame(function () {
+      if (done) { return; }
+      done = true;
+      clearTimeout(timer);
+      resolve(JSON.stringify({ success: true }));
+    });
+  });
+})()`
+
+/**
+ * Confirms an explicit reload really committed a new, ready document, then
+ * pins the landing look and frame-health probe to that same document before
+ * reporting the reload as a working page.
+ */
+export async function reloaded(
+  page: HandsPage,
+  reload: HandsReload | undefined,
+  signal?: AbortSignal,
+  acted = 'reloaded the page',
+  note = RELOADED
+): Promise<HandsResult> {
+  const current = (): { document: number | undefined; ready: boolean; loading: boolean } => ({
+    document: page.document?.(),
+    ready: page.ready?.() === true,
+    loading: page.loading()
+  })
+  const stillOn = (target: number): boolean => {
+    const now = current()
+    return !!reload && !reload.failed() && reload.document() === target && now.document === target && now.ready && !now.loading
+  }
+  const settledDocument = async (): Promise<number | undefined> => {
+    // As long as a landing waits for the same page: a heavy page commits late.
+    const until = Date.now() + LOAD_WAIT_MS
+    for (;;) {
+      const now = current()
+      if (signal?.aborted || !reload || reload.failed() || page.gone?.() === true) return undefined
+      // Only the document committed by this requested reload, never a later load.
+      if (now.document !== undefined && now.document === reload.document() && now.ready && !now.loading) {
+        return now.document
+      }
+      if (Date.now() >= until) return undefined
+      await sleep(50)
+    }
+  }
+
+  const target = await settledDocument()
+  if (signal?.aborted) return stopped(reasonOf(signal))
+  // The guest being closed (its tab or window gone) is not a page that navigated again.
+  const gone = (): boolean => page.gone?.() === true
+  /** Why the reload could not be confirmed once the page is no longer the one it committed. */
+  const lost = (): HandsResult => (gone() ? stopped('gone') : { success: false, error: page.loading() ? RELOAD_NOT_COMMITTED : RELOAD_CHANGED })
+  if (target === undefined) return gone() ? stopped('gone') : { success: false, error: RELOAD_NOT_COMMITTED }
+  // Check frame health before landed() reads the page: that read advances the
+  // element baseline, and a failed probe must not consume refs the bot never saw.
+  const blocked = (): HandsResult | null => {
+    if (signal?.aborted) return stopped(reasonOf(signal))
+    if (!stillOn(target)) return lost()
+    return null
+  }
+  const health = await trip(page, FRAME_HEALTH_SCRIPT)
+  if (signal?.aborted) return stopped(reasonOf(signal))
+  if (!stillOn(target)) {
+    return lost()
+  }
+  if (health.kind !== 'answered' || !health.result.success) return { success: false, error: RELOAD_NOT_PAINTING }
+  const result = await landed(page, acted, note, blocked)
+  if (signal?.aborted) return stopped(reasonOf(signal))
+  if (!result.success) return result
+  if (!stillOn(target)) {
+    return lost()
+  }
+  return result
+}
+
+/** Only pre-input locate silence may recover, once; reload is never an input retry. */
+function unansweredLocate(page: HandsPage, signal: AbortSignal): HandsResult {
+  if (signal.aborted) return stopped(reasonOf(signal))
+  let reloadRequested = false
+  try {
+    reloadRequested = page.recoverUnanswered?.() === true
+  } catch {
+    // Keep the manual guidance when this guest cannot reload.
+  }
+  return { success: false, error: reloadRequested ? UNANSWERED_AFTER_RELOAD : UNANSWERED }
 }
 
 function describeDone(action: HandsAction, target: string): string {
@@ -1382,8 +1524,10 @@ async function drive(page: HandsPage, action: HandsAction, signal: AbortSignal, 
   const refusedKey = !!key && key.printable && action.allowShortcut !== true
   const locate = locateScript(page.who, action, action.kind === 'press', pressing, refusedKey)
   const located = await trip(page, locate)
-  if (located.kind === 'failed') return { success: false, error: located.error }
-  if (located.kind === 'silent') return { success: false, error: UNANSWERED }
+  if (located.kind === 'failed') {
+    return located.error.includes(FRAME_UNANSWERED) ? unansweredLocate(page, signal) : { success: false, error: located.error }
+  }
+  if (located.kind === 'silent') return unansweredLocate(page, signal)
   let found = located.result
   if (!found.success) return found
   // A key with no target is pressed where the keys are, so the pointer stays where it was.
@@ -1414,6 +1558,8 @@ async function drive(page: HandsPage, action: HandsAction, signal: AbortSignal, 
     if (ruling.waited) {
       // The page had time to change under the question: what's pressed is what was asked about, or nothing.
       const again = await trip(page, locate)
+      if (again.kind === 'failed' && again.error.includes(FRAME_UNANSWERED)) return unansweredLocate(page, signal)
+      if (again.kind === 'silent') return unansweredLocate(page, signal)
       const now = again.kind === 'answered' && again.result.success ? again.result : null
       if (!now || (walks && !now.point) || !samePress(landing, (now as { press?: unknown }).press)) return { success: false, error: GUARD_PAGE_CHANGED }
       found = now
@@ -1518,8 +1664,10 @@ async function driveUpload(page: HandsPage, action: HandsAction, signal: AbortSi
   if (!page.files) return { success: false, error: NO_FILE_FIELDS }
   const click: HandsAction = { kind: 'click', ref: action.ref, selector: action.selector }
   const located = await trip(page, locateScript(page.who, click, false, ''))
-  if (located.kind === 'failed') return { success: false, error: located.error }
-  if (located.kind === 'silent') return { success: false, error: UNANSWERED }
+  if (located.kind === 'failed') {
+    return located.error.includes(FRAME_UNANSWERED) ? unansweredLocate(page, signal) : { success: false, error: located.error }
+  }
+  if (located.kind === 'silent') return unansweredLocate(page, signal)
   const found = located.result
   if (!found.success) return found
   if (signal.aborted) return stopped(reasonOf(signal))
@@ -1551,6 +1699,8 @@ async function driveUpload(page: HandsPage, action: HandsAction, signal: AbortSi
     // The page may have changed while the user was asked: the field is found again.
     if (ruling.waited) {
       const again = await trip(page, locateScript(page.who, click, false, ''))
+      if (again.kind === 'failed' && again.error.includes(FRAME_UNANSWERED)) return unansweredLocate(page, signal)
+      if (again.kind === 'silent') return unansweredLocate(page, signal)
       const refound = again.kind === 'answered' && again.result.success ? await trip(page, fileFieldScript(page.who)) : null
       const now = refound?.kind === 'answered' ? (refound.result as { field?: boolean; same?: boolean; multiple?: boolean; disabled?: boolean }) : null
       // The same field, still taking these files: a page redrawn under the question may have put another in its place.

@@ -1,6 +1,7 @@
 /** The signed-in hosts, kept in memory and handed whole to `persist` on every change. */
 import type { ConnectionStore, SavedConnection } from './connection'
 import { cleanHostName, hostDisplayName } from '../shared/hostNames'
+import { certificateCard } from './clientCertificates'
 
 export function createHostList(persist: (hosts: SavedConnection[], active: string | null) => void, initial: { hosts: SavedConnection[]; active: string | null }) {
   let hosts = initial.hosts
@@ -8,19 +9,32 @@ export function createHostList(persist: (hosts: SavedConnection[], active: strin
   const write = () => persist(hosts, active)
   /**
    * What a host keeps through a sign-in again, a cookie refresh or a new
-   * address: its group, and its names as the list has them, since only
-   * Rename and the plugin's answer change those, and a connection's copy of
-   * the host can be older than a rename.
+   * address: its group and its names as the list has them, since only
+   * Combine Dashboards (and a group of two losing one), Rename and the
+   * plugin's answer change those, and a connection's copy of the host can
+   * be older than any of them.
    */
   const keep = (connection: SavedConnection, before: SavedConnection | undefined): SavedConnection =>
     before
       ? {
           ...connection,
-          combined: connection.combined ?? before.combined,
+          combined: before.combined,
           name: before.name,
           hermesName: before.hermesName
         }
       : connection
+  /**
+   * The list without this host. A combined group of two that loses one is
+   * no group: the one left is out of it, its switch off, rather than
+   * joining whatever is combined next (hermes-conduit#4707). A larger group
+   * keeps the rest, and a switch turned on alone stays on.
+   */
+  const without = (url: string): SavedConnection[] => {
+    const gone = hosts.find(h => h.url === url)
+    const rest = hosts.filter(h => h.url !== url)
+    if (!gone?.combined || rest.filter(h => h.combined).length !== 1) return rest
+    return rest.map(h => (h.combined ? { ...h, combined: undefined } : h))
+  }
   const store: ConnectionStore = {
     load: () => hosts.find(h => h.url === active) ?? null,
     save(connection) {
@@ -32,7 +46,7 @@ export function createHostList(persist: (hosts: SavedConnection[], active: strin
       write()
     },
     clear() {
-      hosts = hosts.filter(h => h.url !== active)
+      hosts = active ? without(active) : hosts
       active = hosts[0]?.url ?? null
       write()
     },
@@ -43,7 +57,8 @@ export function createHostList(persist: (hosts: SavedConnection[], active: strin
         username: h.username,
         ...(h.combined ? { combined: true } : {}),
         name: hostDisplayName(h),
-        ...(cleanHostName(h.name) ? { named: true } : {})
+        ...(cleanHostName(h.name) ? { named: true } : {}),
+        ...(h.certificate ? { certificate: certificateCard(h.certificate) } : {})
       })),
     get: url => hosts.find(h => h.url === url) ?? null,
     update(connection) {
@@ -87,7 +102,7 @@ export function createHostList(persist: (hosts: SavedConnection[], active: strin
       write()
     },
     remove(url) {
-      hosts = hosts.filter(h => h.url !== url)
+      hosts = without(url)
       if (active === url) active = hosts[0]?.url ?? null
       write()
     }

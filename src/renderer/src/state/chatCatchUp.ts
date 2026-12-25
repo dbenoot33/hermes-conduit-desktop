@@ -124,7 +124,7 @@ export function messageStartingTurn(rows: readonly HistoryRow[]): UserItem | nul
   const items = fromHistory(rows.map(storedRow))
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]!
-    if (item.kind === 'assistant' && !item.text.trim()) continue
+    if (item.kind === 'assistant' && (item.commentaryOf || !item.text.trim())) continue
     if (item.kind !== 'user' && item.kind !== 'assistant') continue
     return item.kind === 'user' && !item.steer && rowOf(item.key) !== null ? item : null
   }
@@ -150,7 +150,7 @@ export function drawFromElsewhere(state: TranscriptState, item: UserItem, tip: n
     }
   }
   const last = latest >= 0 ? (state.items[latest] as UserItem) : null
-  if (last && rowOf(last.key) === null && !state.items.slice(latest + 1).some(i => i.kind === 'assistant') && words(last.text) === words(item.text))
+  if (last && rowOf(last.key) === null && !state.items.slice(latest + 1).some(i => i.kind === 'assistant' && !i.commentaryOf) && words(last.text) === words(item.text))
     return 'shown'
   const at = Math.min(state.turnFrom ?? state.items.length, state.items.length)
   const turnFrom = state.turnFrom === undefined ? undefined : at + 1

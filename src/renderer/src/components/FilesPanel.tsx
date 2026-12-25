@@ -29,12 +29,15 @@ import {
 } from '../state/workspace'
 import { Icon } from './icons'
 import { Markdown } from './Markdown'
+import { DocumentEditor } from './DocumentEditor'
 import { viewerKind } from './FileViewer'
 import { useMouseBack } from '../state/mouseBack'
 import { saveHostFile, sayIfFailed } from '../state/saveMedia'
 import { usePageDialogs } from '../state/dialogs'
 import { useFittedMenu } from '../state/menuFit'
 import { NO_TABS, closeTab, closeTabsUnder, renameTabs, showTab, updateTab, type FolderTabs } from '../state/folderTabs'
+import { insertTwoSpaces, isIndentTab } from '../state/editorTab'
+import { hasUnsavedWords, readBack, saveOutcome, saveRefused, unsettledAfter } from '../state/artifactEditing'
 
 interface Props {
   /** The chat's working folder: the tree never goes above it. */
@@ -67,6 +70,8 @@ type OpenFile = {
   /** A Markdown file shown as its source rather than formatted, as the phone's Show Source (issue 1043). */
   source?: boolean
   saving?: boolean
+  /** Last save begun on this tab, even if the response carried no date. */
+  saveID?: symbol
   /** A folder's entries, for a folder a reply named (or one opened from it). */
   folder?: WorkspaceListing
   /** The folders opened before this one in the viewer, newest last: Back returns to them. */
@@ -75,6 +80,8 @@ type OpenFile = {
   stale?: boolean
   /** The file changed on the host while its changes were being typed: the editor says so, and Save asks first. */
   changedOnHost?: boolean
+  /** The text of a save that failed without a refusal, while the host may hold it (hermes-conduit#5372). */
+  unsettled?: string
 }
 
 type Menu = { entry: WorkspaceEntry; x: number; y: number }
@@ -104,10 +111,16 @@ export function FilesPanel({ root, profile, refreshKey, reveal, onInsertPath, on
   const [query, setQuery] = useState('')
   const [search, setSearch] = useState<WorkspaceSearch | 'loading' | { error: string } | null>(null)
   // The open files, a tab each (issue 454); `open` is the one shown, none while the tree shows.
-  const [files, setFiles] = useState<FolderTabs<OpenFile>>(NO_TABS)
+  const [files, setFilesState] = useState<FolderTabs<OpenFile>>(NO_TABS)
   const open = files.files.find(f => f.entry.path === files.active) ?? null
+  // Every change lands in the ref at once: a save's answer or a Replace
+  // question can arrive before React draws the tab that began it (#2246).
   const filesRef = useRef(files)
-  filesRef.current = files
+  const setFiles = useCallback((change: FolderTabs<OpenFile> | ((current: FolderTabs<OpenFile>) => FolderTabs<OpenFile>)) => {
+    const next = typeof change === 'function' ? change(filesRef.current) : change
+    filesRef.current = next
+    setFilesState(next)
+  }, [])
   const setTab = (path: string, change: (file: OpenFile) => OpenFile) => setFiles(current => updateTab(current, path, change))
   const [menu, setMenu] = useState<Menu | null>(null)
   const menuFit = useFittedMenu(menu)
@@ -192,10 +205,10 @@ export function FilesPanel({ root, profile, refreshKey, reveal, onInsertPath, on
       }
     }
     // Being edited with changes: kept, and told when the file moved on.
-    if (shown.draft !== undefined && shown.draft !== shown.preview.text) {
+    if (hasUnsavedWords(shown.draft, shown.preview.text, shown.unsettled)) {
       if (mine === generation.current && dated.mtime !== undefined && dated.mtime !== shown.entry.mtime) {
         // Saved meanwhile: the save's own date stands, and the file is the user's.
-        setTab(path, tab => (tab.draft !== undefined && tab.entry.mtime === shown.entry.mtime ? { ...tab, changedOnHost: true } : tab))
+        setTab(path, tab => (tab.draft !== undefined && tab.saveID === shown.saveID && tab.entry.mtime === shown.entry.mtime ? { ...tab, changedOnHost: true } : tab))
       }
       return
     }
@@ -203,15 +216,20 @@ export function FilesPanel({ root, profile, refreshKey, reveal, onInsertPath, on
       const preview = parsePreview(await gateway.http('GET', readTextPath(path, profile)))
       if (mine !== generation.current) return
       setTab(path, tab => {
-        // Saved, or read again, since this read began: kept, unless this read dates the file later still.
+        // A refresh started before a save cannot vouch for the saved text,
+        // even if the save kept the old date or the listing looks newer.
+        if (tab.saving || tab.saveID !== shown.saveID || !tab.preview) return tab
+        // Overlapping refreshes: one may have already adopted a newer listing
+        // while this read ran, so this read only replaces it when its own
+        // listing is newer still. Saves change saveID and stop above.
         const newer = dated.mtime !== undefined && tab.entry.mtime !== undefined && dated.mtime > tab.entry.mtime
-        if (tab.saving || !tab.preview || (tab.entry.mtime !== shown.entry.mtime && !newer)) return tab
+        if (tab.entry.mtime !== shown.entry.mtime && !newer) return tab
         // Typed into meanwhile: the changes stay, on the text they began from.
-        if (tab.draft !== undefined && tab.draft !== tab.preview.text) return tab
+        if (hasUnsavedWords(tab.draft, tab.preview.text, tab.unsettled)) return tab
         // Text and date both current again: a save no longer asks, so the notice goes.
         // Without a date read just now the save still checks the old one, and asks.
         const changedOnHost = dated.mtime === undefined ? tab.changedOnHost : undefined
-        return { ...tab, entry: dated, preview, error: undefined, stale: false, changedOnHost, draft: tab.draft === undefined ? undefined : preview.text }
+        return { ...tab, entry: dated.mtime === undefined ? tab.entry : dated, preview, error: undefined, stale: false, changedOnHost, draft: tab.draft === undefined ? undefined : preview.text }
       })
     } catch {
       // The text shown stays; a file that's gone shows its failure when opened again.
@@ -459,11 +477,32 @@ export function FilesPanel({ root, profile, refreshKey, reveal, onInsertPath, on
     }
   }
 
-  const save = async (replace = false) => {
-    if (!open || open.draft === undefined) return
-    const { entry, draft } = open
-    setTab(entry.path, current => ({ ...current, saving: true }))
+  const save = async (replace = false, retry?: { path: string; saveID: symbol }) => {
+    const target = retry ? filesRef.current.files.find(f => f.entry.path === retry.path) : open
+    if (!target || target.draft === undefined) return
+    // A Replace answer acts on the tab that asked, with the draft it shows
+    // now: not a tab closed and opened again, or another save begun since.
+    if (retry && (target.saveID !== retry.saveID || target.saving)) return
+    const { entry, draft } = target
+    const saveID = Symbol()
+    setTab(entry.path, current => ({ ...current, saving: true, saveID }))
     setNote(null)
+    const owns = () => filesRef.current.files.find(f => f.entry.path === entry.path)?.saveID === saveID
+    // Text typed while the save ran stays as changes on the saved file, as on the phone.
+    const landed = (mtime: number | undefined) => {
+      setTab(entry.path, current => current.saveID !== saveID ? current : ({
+        ...current,
+        // Never pair this text with a later listing's date: another writer
+        // may have beaten the listing. Keep the last guard until a fresh read.
+        entry: { ...entry, mtime: mtime ?? entry.mtime },
+        preview: current.preview && { ...current.preview, text: draft },
+        draft: current.draft === draft ? undefined : current.draft,
+        changedOnHost: undefined,
+        unsettled: undefined,
+        saving: false
+      }))
+      void list(parentPath(entry.path))
+    }
     try {
       const answer = (await gateway.http('POST', changePath('save', profile), {
         root,
@@ -471,21 +510,24 @@ export function FilesPanel({ root, profile, refreshKey, reveal, onInsertPath, on
         content: draft,
         ...(replace || entry.mtime === undefined ? {} : { expected_mtime: entry.mtime / 1000 })
       })) as { entry?: { mtime?: unknown } } | null
-      const mtime = typeof answer?.entry?.mtime === 'number' ? answer.entry.mtime * 1000 : undefined
-      // Text typed while the save ran stays as changes on the saved file, as on the phone.
-      setTab(entry.path, current => ({
-        ...current,
-        entry: { ...entry, mtime },
-        preview: current.preview && { ...current.preview, text: draft },
-        draft: current.draft === draft ? undefined : current.draft,
-        changedOnHost: undefined,
-        saving: false
-      }))
-      void list(parentPath(entry.path))
+      landed(typeof answer?.entry?.mtime === 'number' ? answer.entry.mtime * 1000 : undefined)
     } catch (e) {
-      setTab(entry.path, current => ({ ...current, saving: false }))
-      if ((e as { code?: unknown }).code === 409 && await ask(`${message(e)}\n\n${t('Replace it with your changes?')}`)) void save(true)
-      else setNote(message(e))
+      const refused = saveRefused(e)
+      const now = refused ? null : await readBack(gateway.http, root, entry.path, profile)
+      const outcome = refused ? 'refused' : saveOutcome(draft, target.preview?.text, now?.text)
+      if (outcome === 'landed') return landed(now?.version)
+      setTab(entry.path, current =>
+        current.saveID !== saveID
+          ? current
+          : { ...current, saving: false, unsettled: unsettledAfter(outcome, draft, target.preview?.text, current.unsettled) }
+      )
+      // A late failure for a tab that changed meanwhile (or another save) is
+      // not this tab's to ask about or write.
+      if (!owns()) return
+      const text = message(e)
+      if ((e as { code?: unknown }).code === 409 && await ask(`${text}\n\n${t('Replace it with your changes?')}`)) {
+        if (owns()) void save(true, { path: entry.path, saveID })
+      } else if (owns()) setNote(text)
     }
   }
 
@@ -524,16 +566,23 @@ export function FilesPanel({ root, profile, refreshKey, reveal, onInsertPath, on
     return listed.entries.map(entry => row(entry, depth))
   }
 
+  // Whether closing the file drops words: typed ones, or ones a save still carries to the host (or may have).
+  const dropsWords = (file: OpenFile) => hasUnsavedWords(file.draft, file.preview?.text, file.unsettled) || (!!file.saving && file.draft !== undefined)
   // Back: to the folder this was opened from, in the same tab; else to the tree, every tab kept with its changes.
   const closeViewer = async () => {
     const back = open?.back ?? []
     const previous = back.at(-1)
     if (!previous) return setFiles(current => ({ ...current, active: null }))
-    if (open?.draft !== undefined && !(await ask(t('Discard unsaved changes?')))) return
+    if (open && dropsWords(open) && !(await ask(t('Discard unsaved changes?')))) return
     void openFolder(previous, back.slice(0, -1), true)
   }
+  /** Cancel: the file as read, asking first when the words typed would go. */
+  const cancelEdit = async (file: OpenFile) => {
+    if (hasUnsavedWords(file.draft, file.preview?.text, file.unsettled) && !(await ask(t('Discard unsaved changes?')))) return
+    setTab(file.entry.path, current => ({ ...current, draft: undefined, changedOnHost: undefined, unsettled: undefined }))
+  }
   const closeFile = async (file: OpenFile) => {
-    if (file.draft !== undefined && !(await ask(t('Discard unsaved changes?')))) return
+    if (dropsWords(file) && !(await ask(t('Discard unsaved changes?')))) return
     setFiles(current => closeTab(current, file.entry.path))
   }
   const tabStrip =
@@ -588,7 +637,7 @@ export function FilesPanel({ root, profile, refreshKey, reveal, onInsertPath, on
         <span className="spacer" />
         {open.draft !== undefined ? (
           <>
-            <button className="secondary" disabled={open.saving} onClick={() => setTab(open.entry.path, current => ({ ...current, draft: undefined, changedOnHost: undefined }))}>
+            <button className="secondary" disabled={open.saving} onClick={() => void cancelEdit(open)}>
               {t('Cancel')}
             </button>
             <button className="primary" disabled={open.saving} onClick={() => void save()}>
@@ -649,6 +698,16 @@ export function FilesPanel({ root, profile, refreshKey, reveal, onInsertPath, on
               {t('This file changed on your Hermes host after you started editing. Saving asks before replacing it.')}
             </p>
           ) : null}
+          {viewerKind(open.entry.name) === 'markdown' ? (
+            // A Markdown file gets the artifact editor's formatting and preview (desktop#2066).
+            <DocumentEditor
+              key={open.entry.path}
+              name={open.entry.name}
+              draft={open.draft}
+              onChange={draft => setTab(open.entry.path, current => ({ ...current, draft }))}
+              onSave={open.saving ? undefined : () => void save()}
+            />
+          ) : (
           <textarea
             className="ws-editor"
             aria-label={open.entry.name}
@@ -663,16 +722,16 @@ export function FilesPanel({ root, profile, refreshKey, reveal, onInsertPath, on
               if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
                 e.preventDefault()
                 void save()
-              } else if (e.key === 'Tab') {
+              } else if (isIndentTab(e)) {
                 e.preventDefault()
                 const el = e.currentTarget
-                const { selectionStart, selectionEnd } = el
-                const next = `${open.draft!.slice(0, selectionStart)}  ${open.draft!.slice(selectionEnd)}`
-                setTab(open.entry.path, current => ({ ...current, draft: next }))
-                requestAnimationFrame(() => el.setSelectionRange(selectionStart + 2, selectionStart + 2))
+                const next = insertTwoSpaces(open.draft!, el.selectionStart, el.selectionEnd)
+                setTab(open.entry.path, current => ({ ...current, draft: next.draft }))
+                requestAnimationFrame(() => el.setSelectionRange(next.caret, next.caret))
               }
             }}
           />
+          )}
         </>
       ) : open.preview ? (
         open.preview.binary ? (
@@ -770,7 +829,7 @@ export function FilesPanel({ root, profile, refreshKey, reveal, onInsertPath, on
               <input value={query} onChange={e => setQuery(e.target.value)} placeholder={t('Search files')} spellCheck={false} />
             </label>
           ) : plugin === false ? (
-            <p className="meta ws-plugin-note">{t('Update the Conduit plugin on this host to search and change files here.')}</p>
+            <p className="meta ws-plugin-note">{t('Update the CollaborativeIA plugin on this host to search and change files here.')}</p>
           ) : null}
           <div className="ws-tree">{query.trim() && plugin ? searchResults : folderRows(root, 0)}</div>
         </>

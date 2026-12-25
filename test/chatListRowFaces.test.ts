@@ -2,6 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { botTitle, keptRosters, type Bot } from '../src/renderer/src/state/bots'
+import { mixedBotKey } from '../src/renderer/src/state/botOrder'
 import { markKey } from '../src/renderer/src/state/chatMarks'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -142,7 +143,7 @@ describe('the bot’s face on each row in All (desktop#1260, the phone’s badge
     act(() => root.unmount())
   })
 
-  it('leads another dashboard’s row with the face of its bot from that host’s roster, not the \"Name · \" text', async () => {
+  it('leads another dashboard’s row with the face of its bot from that host’s roster, not the "Name · " text', async () => {
     const url = 'https://other.example'
     keptRosters.set(url, { bots: [bot('default', true), bot('zed')], hidden: [], protocol: false, at: now })
     const otherRows = [
@@ -158,6 +159,58 @@ describe('the bot’s face on each row in All (desktop#1260, the phone’s badge
     const lost = rowOf(host, 'Unknown chat')
     expect(faceOf(lost)).toBeNull()
     expect(metaOf(lost)).toBe('ghost · lost words')
+    act(() => root.unmount())
+  })
+
+  it('turns on All’s row faces and Show in All when one own profile is combined with another dashboard’s', async () => {
+    const url = 'https://other.example'
+    const own = bot('atlas')
+    const far = bot('zed')
+    const tiles = [
+      { key: mixedBotKey('https://own', own.name), host: 'https://own', bot: own, own: true },
+      { key: mixedBotKey(url, far.name), host: url, bot: far, own: false }
+    ]
+    keptRosters.set(url, { bots: [far], hidden: [], protocol: false, at: now })
+    const otherRows = [
+      { id: 'o1', title: 'Remote chat', preview: 'remote words', activeAt: now - 500, pinned: false, profile: 'zed', host: url }
+    ]
+    const { host, root } = await renderList({
+      bots: [own],
+      rows: [{ ...rows[0], profile: 'atlas' }],
+      otherRows,
+      profileTiles: tiles,
+      onProfile: () => {}
+    })
+    expect(faceOf(rowOf(host, 'Alpha chat'))?.getAttribute('aria-label')).toBe('Atlas')
+    expect(faceOf(rowOf(host, 'Remote chat'))?.getAttribute('aria-label')).toBe('Zed')
+    // Show in All opens from All (it needed two profiles across the combined group).
+    act(() => (host.querySelector('.profile-column-all') as HTMLButtonElement).click())
+    expect(host.querySelector('.show-in-all')).not.toBeNull()
+    act(() => root.unmount())
+  })
+
+  it('groups All by profile when one own profile is combined with another dashboard’s', async () => {
+    localStorage.setItem('conduit.allProfiles.groupByProfile', '1')
+    const url = 'https://other.example'
+    const own = bot('atlas')
+    const far = bot('zed')
+    const tiles = [
+      { key: mixedBotKey('https://own', own.name), host: 'https://own', bot: own, own: true },
+      { key: mixedBotKey(url, far.name), host: url, bot: far, own: false }
+    ]
+    const otherRows = [
+      { id: 'o1', title: 'Remote chat', preview: 'remote words', activeAt: now - 500, pinned: false, profile: 'zed', host: url }
+    ]
+    const { host, root } = await renderList({
+      bots: [own],
+      rows: [{ ...rows[0], profile: 'atlas' }],
+      otherRows,
+      profileTiles: tiles
+    })
+    expect(host.querySelector('.row-face')).toBeNull()
+    const groups = [...host.querySelectorAll('[role="group"]')].map(group => group.getAttribute('aria-label'))
+    expect(groups).toContain('Atlas')
+    expect(groups).toContain(url)
     act(() => root.unmount())
   })
 })

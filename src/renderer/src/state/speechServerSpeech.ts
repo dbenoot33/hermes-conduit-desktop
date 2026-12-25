@@ -14,8 +14,8 @@
  *
  * A server still pointed at another model would answer the reply instead of
  * reading it, so each response's transcript is checked against the words
- * sent. The first mismatch fails the reading, and it goes to this computer's
- * voice instead.
+ * sent. The first mismatch fails the reading. Only a failure before playback
+ * can hand the whole reply to this computer’s voice.
  */
 import { t } from '../../../shared/i18n'
 import { dashboardProfileQuery } from './dashboardProfile'
@@ -27,6 +27,8 @@ export const SPEAK_SAMPLE_RATE = 24_000
 /** A sentence this long is sent without waiting for its end. */
 export const MAX_CHUNK = 280
 const IDLE_MS = 20_000
+/** How long the last queued audio may outstay its own length before playback is given up on. */
+const DRAIN_GRACE_MS = 5_000
 
 type Row = Record<string, unknown>
 
@@ -270,7 +272,7 @@ function decodePcm(base64: string): Int16Array {
  * speaks with this computer's: `done` settles when it ends, rejecting with
  * why the server couldn't; `stop` ends it at once.
  */
-export function speakWithSpeechServer(text: string, profile?: string): { done: Promise<void>; stop: () => void } {
+export function speakWithSpeechServer(text: string, profile?: string): { done: Promise<void>; stop: () => void; readonly started: boolean } {
   const ctx = new AudioContext({ sampleRate: SPEAK_SAMPLE_RATE })
   // A context can start suspended (a Live call holding the audio device is
   // one way), and then everything scheduled into it waits for the next click
@@ -280,8 +282,9 @@ export function speakWithSpeechServer(text: string, profile?: string): { done: P
     if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined)
   }
   wake()
+  let firstStart: number | undefined
   let playUntil = 0
-  let lastEnds: Promise<void> = Promise.resolve()
+  let lastEnds: Promise<void> | null = null
   let id: string | null = null
   let closing = false
   const reading = new SpeechServerReading(
@@ -304,6 +307,7 @@ export function speakWithSpeechServer(text: string, profile?: string): { done: P
       source.connect(ctx.destination)
       const at = Math.max(ctx.currentTime + 0.02, playUntil)
       source.start(at)
+      firstStart ??= at
       playUntil = at + buffer.duration
       lastEnds = new Promise(resolve => (source.onended = () => resolve()))
     }
@@ -325,26 +329,70 @@ export function speakWithSpeechServer(text: string, profile?: string): { done: P
     if (openedEarly === id) reading.opened()
   })
   let stopped = false
+  let closePromise: Promise<void> | null = null
+  let settleDrain: ((error?: Error) => void) | null = null
+  const closeContext = (): Promise<void> => {
+    // A second caller (Stop began the close, `done` awaits it) gets the same promise.
+    closePromise ??= ctx.close().catch(() => undefined)
+    return closePromise
+  }
+  /**
+   * Waits for the last queued source to end. A context that stays suspended
+   * never ends it: its clock stands still, so `onended` never fires and the
+   * reading would hang with its listener attached (desktop #2379). Wait only
+   * as long as the queued audio would take plus a margin, and let Stop settle
+   * the wait at once.
+   */
+  const drain = (): Promise<void> => {
+    const ends = lastEnds
+    if (ends === null) return Promise.resolve()
+    return new Promise<void>((resolve, reject) => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const finish = (error?: Error): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        settleDrain = null
+        if (error) reject(error)
+        else resolve()
+      }
+      const queued = Math.max(0, playUntil - ctx.currentTime) * 1000
+      timer = setTimeout(
+        () => finish(new Error(t('Couldn’t play the reply: this computer’s sound is blocked. Click anywhere to allow it.'))),
+        queued + DRAIN_GRACE_MS
+      )
+      settleDrain = finish
+      void ends.then(() => finish())
+    })
+  }
   // Spoken once the server is done and the last of its audio has played.
   const done = reading.done
-    .then(() => (stopped ? undefined : lastEnds))
+    .then(() => (stopped ? undefined : drain()))
     .finally(() => {
       stopListening()
-      void ctx.close().catch(() => undefined)
+      // Finish shutting down queued sources before another voice can take over.
+      return closeContext()
     })
   return {
     done,
+    get started() {
+      // The audio clock freezes on suspension and close. A scheduled buffer
+      // may still be waiting, and a later suspension cannot undo playback.
+      return firstStart !== undefined && ctx.currentTime >= firstStart
+    },
     stop: () => {
       stopped = true
       reading.stop()
-      void ctx.close().catch(() => undefined)
+      settleDrain?.()
+      void closeContext()
     }
   }
 }
 
 /**
  * Speaks with this computer's voice or the speech server, as the profile
- * picked. A speech server that can't speak the reply hands it to this
+ * picked. A speech server that fails before playback hands the reply to this
  * computer's voice, as the phone hands it to the iPhone's; `note` hears why.
  */
 export function speakHere(
@@ -357,18 +405,20 @@ export function speakHere(
 ): { done: Promise<void>; stop: () => void } {
   if (output === 'computer') return speakOnComputer(text, undefined, rate)
   let stopped = false
-  let current = speakWithSpeechServer(text, profile)
-  const done = current.done.catch((e: unknown) => {
-    if (stopped || !computerCanSpeak()) throw e
+  const server = speakWithSpeechServer(text, profile)
+  let stopCurrent = server.stop
+  const done = server.done.catch((e: unknown) => {
+    if (stopped || server.started || !computerCanSpeak()) throw e
     note(`Speech server failed (${e instanceof Error ? e.message : 'error'}); speaking with this computer’s voice`)
-    current = speakOnComputer(text, undefined, rate)
-    return current.done
+    const computer = speakOnComputer(text, undefined, rate)
+    stopCurrent = computer.stop
+    return computer.done
   })
   return {
     done,
     stop: () => {
       stopped = true
-      current.stop()
+      stopCurrent()
     }
   }
 }

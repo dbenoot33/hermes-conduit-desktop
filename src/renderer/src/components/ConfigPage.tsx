@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { t } from '@shared/i18n'
 import { gateway } from '../gateway'
 import { noteApprovalModeSaved } from '../state/approvalMode'
+import { noteBusyModeSaved } from '../state/busyMode'
 import {
   resolveTimeZone,
   fieldValue,
@@ -36,6 +37,8 @@ interface Props {
   bots: { name: string; title: string }[]
   profile: string
   onBack: () => void
+  /** A section kept on this computer, right under the profile's, read from the config as it stands (null until it loads, or when it can't). */
+  after?: (config: Record<string, unknown> | null) => React.ReactNode
   /** Sections kept on this computer, under the profile's. */
   children?: React.ReactNode
 }
@@ -45,7 +48,7 @@ interface Props {
  * (Approvals & safety, Advanced): each row saves as it changes, in turn with
  * every other config save, and a row Hermes' schema doesn't list isn't shown.
  */
-export function ConfigPage({ title, subtitle, sections, bots, profile: initialProfile, onBack, children }: Props) {
+export function ConfigPage({ title, subtitle, sections, after, bots, profile: initialProfile, onBack, children }: Props) {
   useMouseBack(onBack)
   const [profile, setProfile] = useState(initialProfile)
   const [config, setConfig] = useState<Record<string, unknown> | null>(null)
@@ -91,6 +94,8 @@ export function ConfigPage({ title, subtitle, sections, bots, profile: initialPr
       if (generation.current === mine) setConfig(saved)
       // Chats in this profile show YOLO held on while it's off (issue 1061).
       if (key === 'approvals.mode') noteApprovalModeSaved(profile)
+      // Open chat windows and beside panes show the queue dock's Steer and Interrupt by it.
+      if (key === 'display.busy_input_mode') noteBusyModeSaved(profile)
     } catch (e) {
       setSaveError(t('Couldn’t save that change: {error}', { error: message(e) }))
     } finally {
@@ -141,6 +146,7 @@ export function ConfigPage({ title, subtitle, sections, bots, profile: initialPr
           )
         })
       )}
+      {after?.(config)}
       {children}
     </div>
   )

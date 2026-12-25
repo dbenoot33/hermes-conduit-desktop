@@ -20,6 +20,8 @@ const IPC = {
   settings: 'conduit:studio-settings',
   show: 'conduit:studio-show'
 }
+/** The shared browser's channel for where a chat in a frame sits (src/shared/ipc.ts browserFrameAt): a film chat's browser lays its page beside it. */
+const BROWSER_FRAME_AT = 'conduit:browser-frame-at'
 
 contextBridge.exposeInMainWorld('studio', {
   list: () => ipcRenderer.invoke(IPC.list),
@@ -34,6 +36,7 @@ contextBridge.exposeInMainWorld('studio', {
   mcpConfig: () => ipcRenderer.invoke(IPC.mcpConfig),
   language: () => ipcRenderer.invoke(IPC.language),
   openSettings: () => ipcRenderer.send(IPC.settings),
+  frameAt: (frameId: number, at: unknown) => ipcRenderer.send(BROWSER_FRAME_AT, frameId, at),
   onChanged: (listener: (id: string) => void) => {
     const handler = (_e: IpcRendererEvent, id: string) => listener(id)
     ipcRenderer.on(IPC.changed, handler)

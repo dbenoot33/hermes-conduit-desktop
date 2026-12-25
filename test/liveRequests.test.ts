@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PendingRequest } from '../src/shared/ipc'
-import { answerApproval, answerQuestion, answerWords, delegatedAnswer, isApprove, isDeny, pickedChoices, questionOpen, requestUpdate, severalWaiting, unmarkedAnswer } from '../src/renderer/src/state/liveRequests'
+import { answerApproval, answerQuestion, answerWords, delegatedAnswer, isApprove, isDeny, pickedChoices, plainDecision, questionOpen, requestUpdate, severalWaiting, unmarkedAnswer, unmarkedApproval } from '../src/renderer/src/state/liveRequests'
 
 const approval = (id = 'a1'): PendingRequest => ({
   id,
@@ -263,5 +263,30 @@ describe('a delegation that marks nothing while a question waits (#602, #609)', 
     expect(unmarkedAnswer({ ...base, text: 'check the logs in the background', background: true }, [clarify()])).toBeNull()
     // The user's words mentioning the background are still an answer.
     expect(unmarkedAnswer({ ...base, said: 'the job in the background failed' }, [clarify()])).toBe('the job in the background failed')
+  })
+})
+
+describe('a GA approval answered by the user’s own words (#2057)', () => {
+  const base = { text: '', said: 'yes', held: false, answers: true, background: false }
+  it('takes a plain yes or no for the waiting approval when the delegation carries no text', () => {
+    expect(unmarkedApproval(base, [approval()])).toBe('once')
+    expect(unmarkedApproval({ ...base, said: 'No thanks.' }, [approval()])).toBe('deny')
+    expect(unmarkedApproval({ ...base, said: 'um, okay' }, [approval()])).toBe('once')
+  })
+  it('leaves other words, other waits, marked delegations, and held or Call me work alone', () => {
+    expect(unmarkedApproval({ ...base, said: 'what does it do?' }, [approval()])).toBeNull()
+    expect(unmarkedApproval({ ...base, said: 'no, delete the other one instead' }, [approval()])).toBeNull()
+    expect(unmarkedApproval(base, [clarify()])).toBeNull()
+    expect(unmarkedApproval(base, [])).toBeNull()
+    expect(unmarkedApproval({ ...base, text: 'Approve: yes' }, [approval()])).toBeNull()
+    expect(unmarkedApproval({ ...base, held: true }, [approval()])).toBeNull()
+    expect(unmarkedApproval({ ...base, answers: false }, [approval()])).toBeNull()
+    // Beside a question its unmarked answer goes first (unmarkedAnswer).
+    expect(unmarkedApproval(base, [clarify(), approval()])).toBeNull()
+  })
+  it('is the same plain yes or no Local Live answers approvals with', () => {
+    expect(plainDecision('Yes.')).toBe('once')
+    expect(plainDecision('Go ahead!')).toBe('once')
+    expect(plainDecision('no, delete the other one instead')).toBeNull()
   })
 })

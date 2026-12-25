@@ -246,6 +246,17 @@ export const CHATS: DemoChat[] = [
     ],
     { botChat: true }
   ),
+  chat('demo-hermes-w1', 'default', 'Plan the Lisbon weekend', 20 * MIN, [
+    { role: 'user', text: 'Plan a relaxed weekend in Lisbon for two. We land Friday at 6 pm.' },
+    {
+      role: 'tool',
+      name: 'conduit_work_progress',
+      context: 'Plan the Lisbon weekend',
+      args: { steps: [{ text: 'Read the trip notes', state: 'done' }, { text: 'Compare neighbourhoods to stay in', state: 'doing' }, { text: 'Draft a day-by-day plan', state: 'todo' }] },
+      text: JSON.stringify({ ok: true })
+    },
+    { role: 'assistant', text: 'On it. I have read your trip notes and I am comparing neighbourhoods for a quiet base with easy tram access. Next I will draft the day-by-day plan.' }
+  ]),
   chat('demo-garden', 'juniper', 'When to plant tomatoes', 6 * DAY, [
     { role: 'user', text: 'When should I plant tomatoes outside this year?' },
     { role: 'assistant', text: 'Once nights stay above 10°C, which for you is usually the second week of May. Start seeds indoors around late March so they are ready.' }
@@ -290,3 +301,26 @@ export const LINKS = [
   { name: 'How mid-drive e-bike motors work', url: 'https://en.wikipedia.org/wiki/Electric_bicycle', session_id: 'demo-ebikes', session_title: 'Compare e-bikes under $2,000' },
   { name: 'Hermes Agent', url: 'https://hermes-agent.nousresearch.com/', session_id: 'demo-hermes-botchat', session_title: 'Hermes' }
 ]
+
+/** The bots' workstreams for the demo's Work panel: one running, with its chat. */
+export const WORKSTREAMS: Record<string, Record<string, unknown>[]> = {
+  default: [
+    {
+      ref: 'W1',
+      kind: 'workstream',
+      status: 'running',
+      title: 'Plan the Lisbon weekend',
+      goal: 'A relaxed weekend in Lisbon for two.',
+      session_id: 'demo-hermes-w1',
+      checklist: [
+        { text: 'Read the trip notes', state: 'done' },
+        { text: 'Compare neighbourhoods to stay in', state: 'doing' },
+        { text: 'Draft a day-by-day plan', state: 'todo' }
+      ],
+      step: 'Searching stays in Baixa and Alfama',
+      actions: ['send', 'stop'],
+      manage: ['pin'],
+      updated_at: 0
+    }
+  ]
+}

@@ -178,7 +178,7 @@ export function NewGroupChat({
         {ownBots.length ? (
           <p className="meta">{t('A room can bring agents from one of your other Hermes beside at least one of your agents here, and then invites no one else. They join by themselves.')}</p>
         ) : null}
-        <p className="meta">{t('Group chats run on this gateway. The gateway drives each member’s turn — closing Conduit never stops a room.')}</p>
+        <p className="meta">{t('Group chats run on this gateway. The gateway drives each member’s turn — closing CollaborativeIA never stops a room.')}</p>
         {people.length ? (
           <>
             <h3>{t('Multiplayer')}</h3>

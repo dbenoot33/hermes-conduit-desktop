@@ -13,7 +13,7 @@ function session(browser = 'furina'): (url: string) => Promise<Response> {
   return async url => handler!({ url })
 }
 
-describe('a page Hermes drew, opened in Conduit’s browser (desktop issue 882)', () => {
+describe('a page Hermes drew, opened in CollaborativeIA’s browser (desktop issue 882)', () => {
   it('is served to the bot’s browser as it is, with no policy added', async () => {
     const ask = session()
     const url = openedPageUrl('<h1>Sales board</h1><script>fetch("https://api.example.com")</script>', 'sales-board.html', 'furina')!
@@ -81,7 +81,21 @@ describe('where a link clicked in the app opens', () => {
     return { contents, click: (url: string) => open!({ url }) }
   }
 
-  it('is Conduit’s browser when that takes it, else the computer’s', () => {
+  it('lets the card runtime’s hidden frame load, and no other page of its scheme', () => {
+    const handlers = new Map<string, (event: { url: string; isMainFrame: boolean; preventDefault: () => void }) => void>()
+    const contents = { setWindowOpenHandler: () => undefined, on: (name: string, handler: never) => handlers.set(name, handler), getURL: () => 'app://conduit/' }
+    confineNavigation(contents as never)
+    const stays = (url: string) => {
+      let stopped = false
+      handlers.get('will-frame-navigate')!({ url, isMainFrame: false, preventDefault: () => (stopped = true) })
+      return !stopped
+    }
+    expect(stays('conduit-card://runtime/frame.html')).toBe(true)
+    expect(stays('conduit-card://runtime/other.html')).toBe(false)
+    expect(stays('https://example.com/')).toBe(false)
+  })
+
+  it('is CollaborativeIA’s browser when that takes it, else the computer’s', () => {
     const took = vi.fn((_contents: unknown, url: string) => url.includes('taken'))
     openLinksInConduit(took)
     const { contents, click } = page()

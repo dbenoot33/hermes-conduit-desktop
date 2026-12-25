@@ -3,6 +3,7 @@ import { couldBecomeMarker, isSilenceMarker, silenceShown, streamShown } from '.
 import { applyEvent, emptyTranscript, fromHistory, type TranscriptState } from '../src/renderer/src/state/transcript'
 import { lastLineOf } from '../src/renderer/src/state/bots'
 import { rowsFromResponse } from '../src/renderer/src/state/chats'
+import { latestLine } from '../src/renderer/src/state/latestPreviews'
 
 const play = (events: { type: string; payload?: unknown }[]) => events.reduce<TranscriptState>(applyEvent, emptyTranscript)
 const replies = (state: TranscriptState) => state.items.flatMap(i => (i.kind === 'assistant' ? [i.text] : []))
@@ -17,6 +18,35 @@ describe("Hermes' silence marker", () => {
     expect(silenceShown('[SILENT]')).toBe('')
     expect(silenceShown('Done for today.\n\n[SILENT]\n')).toBe('Done for today.')
     expect(silenceShown('Silent night')).toBe('Silent night')
+  })
+
+  it('leaves off one a reply opens with and keeps what it says', () => {
+    expect(silenceShown('[SILENT] — waiting for the tests.')).toBe('waiting for the tests.')
+    expect(silenceShown('[SILENT] The build is running.')).toBe('The build is running.')
+    expect(silenceShown('[silent]\n\ndone')).toBe('done')
+    expect(silenceShown('[SILENT] - 5 left\n[SILENT]')).toBe('5 left')
+    expect(silenceShown('[SILENT]\n- Run tests\n- Deploy')).toBe('- Run tests\n- Deploy')
+    expect(silenceShown('[静默]：构建正在运行。')).toBe('构建正在运行。')
+    expect(silenceShown('[SILENT] NO_REPLY')).toBe('')
+    for (const twice of ['[SILENT] [SILENT] The build is running.', '[SILENT]\n[SILENT] The build is running.'])
+      expect(silenceShown(twice)).toBe('The build is running.')
+    expect(silenceShown('[SILENT] [Build log](https://a.example) is up')).toBe('[Build log](https://a.example) is up')
+    for (const held of ['[SILENT] [', '[SILENT] [SIL', '[SILENT] [Build log', '[SILENT] [Build log]']) expect(streamShown(held)).toBe('')
+    expect(streamShown('[SILENT] [Build log](')).toBe('[Build log](')
+    expect(streamShown('[SILENT] NO_')).toBe('')
+    expect(latestLine({ fromUser: false, text: '[SILENT] The build is running.' })).toBe('The build is running.')
+    expect(latestLine({ fromUser: true, text: '[SILENT] The build is running.' })).toBe('You: [SILENT] The build is running.')
+    for (const prose of ['[SILENT], not [NO_REPLY], is the token.', '[静默] 表示没有更新。', '[SILENT] [System: this is an example]', '[SILENT]: https://a.example\n\nSee [SILENT].'])
+      expect(silenceShown(prose)).toBe(prose)
+    for (const prose of ['[SILENT] is what I answer when nothing changed.', '[SILENT](https://a.example) Read it', 'It said [SILENT] Then more.'])
+      expect(silenceShown(prose)).toBe(prose)
+    // Held until what follows is known, so the marker is never drawn first.
+    const text = '[SILENT] — waiting for the tests.'
+    const drawn = [...text].map((_, i) => streamShown(text.slice(0, i + 1)))
+    expect(drawn.every(shown => 'waiting for the tests.'.startsWith(shown))).toBe(true)
+    expect(drawn['[SILENT] — wait'.length - 1]).toBe('wait')
+    expect(drawn.at(-1)).toBe('waiting for the tests.')
+    expect(silenceShown('[SILENT]\n[SILENT]')).toBe('')
   })
 
   it('holds a stream back while it could still become one', () => {

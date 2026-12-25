@@ -49,7 +49,7 @@ export function UpdatesSetting() {
     state.phase === 'checking'
       ? t('Checking for updates…')
       : state.phase === 'none'
-        ? t('Conduit is up to date')
+        ? t('CollaborativeIA is up to date')
         : state.phase === 'available'
           ? t('Version {version} is available', { version })
           : state.phase === 'downloading'
@@ -63,7 +63,7 @@ export function UpdatesSetting() {
                   : null
   return (
     <>
-      <dt data-setting="updates.app">{t('Conduit for desktop')}</dt>
+      <dt data-setting="updates.app">{t('CollaborativeIA for desktop')}</dt>
       <dd className="updates-setting">
         <dl className="updates-versions">
           <dt>{t('Installed')}</dt>
@@ -77,7 +77,7 @@ export function UpdatesSetting() {
         {state.off === 'store' ? (
           <p className="meta">{t('The Microsoft Store keeps this copy up to date.')}</p>
         ) : state.off === 'linux-package' ? (
-          <p className="meta">{t('This copy updates with the package manager it came from.')}</p>
+          <p className="meta">{t('Update this copy the way you installed it: with its package manager, or by installing the newer .deb you download.')}</p>
         ) : state.off ? null : (
           <>
             <div className="updates-actions">
@@ -106,8 +106,8 @@ export function UpdatesSetting() {
             </label>
             <p className="meta">
               {state.auto
-                ? t('Conduit checks for a new version when it opens and every few hours, then installs it the next time you quit.')
-                : t('Conduit checks for a new version when it opens and every few hours. Download it here, and it installs the next time you quit.')}
+                ? t('CollaborativeIA checks for a new version when it opens and every few hours, then installs it the next time you quit.')
+                : t('CollaborativeIA checks for a new version when it opens and every few hours. Download it here, and it installs the next time you quit.')}
             </p>
           </>
         )}

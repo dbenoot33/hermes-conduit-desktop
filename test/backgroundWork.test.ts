@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { backgroundWorkLine } from '../src/renderer/src/state/backgroundWork'
@@ -131,5 +131,93 @@ describe('a process the chat saw running', () => {
     expect(seenRunningProcesses(first, [exited])).toEqual([exited])
     const other = new Set<string>()
     expect(seenRunningProcesses(other, [exited])).toEqual([])
+  })
+})
+
+describe("an agent's Live output (issue 4544)", () => {
+  it('draws tool calls as compact rows that open to what they were given and returned', async () => {
+    const path = '../src/renderer/src/components/BackgroundWorkCards.tsx'
+    const { AgentCard } = (await import(/* @vite-ignore */ path)) as { AgentCard: unknown }
+    const box = document.createElement('div')
+    document.body.append(box)
+    const root = createRoot(box)
+    const tail = async () => ({
+      text: 'Running the tests.\n\n› terminal\n\n› memory\n\n› read_file',
+      truncated: true,
+      entries: [
+        { kind: 'said', key: 'a', text: 'Running the tests.' },
+        { kind: 'tool', key: 'b', name: 'terminal', preview: 'pytest tests/unit', result: '3 passed\n1 failed' },
+        { kind: 'tool', key: 'c', name: 'memory' },
+        { kind: 'tool', key: 'd', name: 'read_file', preview: 'a.txt' }
+      ]
+    })
+    const agent = { id: 'sa1', goal: 'Check', status: 'running', depth: 0 }
+    act(() => root.render(createElement('ul', null, createElement(AgentCard as never, { agent, now: 0, steer: async () => true, stop: async () => undefined, tail }))))
+    const button = [...box.querySelectorAll('button')].find(b => b.textContent === 'Live output') as HTMLElement
+    await act(async () => button.click())
+    expect(box.querySelector('pre.agent-output')).toBeNull()
+    expect(box.querySelector('.agent-said')?.textContent).toBe('Running the tests.')
+    const rows = [...box.querySelectorAll('.agent-tool')]
+    expect(rows.map(r => r.querySelector('.agent-tool-title')?.textContent)).toEqual(['Ran a command', 'Updated memory', 'Read a file'])
+    expect(rows[0].tagName).toBe('DETAILS')
+    expect(rows[0].querySelector('.agent-tool-about')?.textContent).toBe('pytest tests/unit')
+    expect([...rows[0].querySelectorAll('.agent-tool-result')].map(r => r.textContent)).toEqual(['pytest tests/unit', '3 passed\n1 failed'])
+    expect(rows[2].querySelector('.agent-tool-result')?.textContent).toBe('a.txt')
+    expect(rows[1].tagName).toBe('DIV')
+    expect(box.querySelector('.agent-output-rows > .meta')?.textContent).toBe('…')
+    act(() => root.unmount())
+  })
+
+  it('keeps the plain text of the live log', async () => {
+    const path = '../src/renderer/src/components/BackgroundWorkCards.tsx'
+    const { AgentCard } = (await import(/* @vite-ignore */ path)) as { AgentCard: unknown }
+    const box = document.createElement('div')
+    document.body.append(box)
+    const root = createRoot(box)
+    const tail = async () => ({ text: 'Live text from the tail', truncated: false })
+    const agent = { id: 'sa1', goal: 'Check', status: 'running', depth: 0 }
+    act(() => root.render(createElement('ul', null, createElement(AgentCard as never, { agent, now: 0, steer: async () => true, stop: async () => undefined, tail }))))
+    const button = [...box.querySelectorAll('button')].find(b => b.textContent === 'Live output') as HTMLElement
+    await act(async () => button.click())
+    expect(box.querySelector('pre.agent-output')?.textContent).toBe('Live text from the tail')
+    expect(box.querySelector('.agent-tool')).toBeNull()
+    act(() => root.unmount())
+  })
+
+  it('gives two calls with one id a key each, by what they show, so an opened one never passes to the other (hermes-conduit#5357)', async () => {
+    const path = '../src/renderer/src/components/BackgroundWorkCards.tsx'
+    const { TailRows } = (await import(/* @vite-ignore */ path)) as { TailRows: unknown }
+    const box = document.createElement('div')
+    const root = createRoot(box)
+    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const call = (preview: string) => ({ kind: 'tool', key: 'call-c1', name: 'terminal', preview })
+    const draw = (entries: unknown[]) => act(() => root.render(createElement(TailRows as never, { entries, older: false } as never)))
+    try {
+      draw([call('make a'), call('make b'), call('make b')])
+      const rows = [...box.querySelectorAll('details')]
+      expect(rows).toHaveLength(3)
+      rows[1]!.open = true
+      // The first leaves as the window moves on: the opened one is still the call it was.
+      draw([call('make b'), call('make c'), call('make b')])
+      expect([...box.querySelectorAll('details')].map(row => [row.textContent?.includes('make b'), row.open])).toEqual([
+        [true, true],
+        [false, false],
+        [true, false]
+      ])
+      expect(said.mock.calls.filter(([line]) => String(line).includes('same key'))).toEqual([])
+    } finally {
+      said.mockRestore()
+      act(() => root.unmount())
+    }
+  })
+
+  it("keys a row Hermes kept without an id by what it shows, so an opened row never passes to a neighbour", async () => {
+    const path = '../src/renderer/src/components/BackgroundWorkCards.tsx'
+    const { tailRowKey } = (await import(/* @vite-ignore */ path)) as { tailRowKey: (e: unknown) => string }
+    expect(tailRowKey({ kind: 'tool', key: 'call-c1', name: 'terminal', preview: 'x' })).toBe('call-c1')
+    const before = tailRowKey({ kind: 'tool', key: 'index-1', name: 'terminal', preview: '3 passed' })
+    const after = tailRowKey({ kind: 'tool', key: 'index-1', name: 'web_search', preview: 'results' })
+    expect(before).not.toBe(after)
+    expect(tailRowKey({ kind: 'tool', key: 'index-1', name: 'terminal', preview: '3 passed' })).toBe(before)
   })
 })

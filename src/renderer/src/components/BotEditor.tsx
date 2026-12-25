@@ -32,12 +32,14 @@ import { readPicks, savePick, subscribePicks } from '../state/glowColors'
 import { GlowContext } from './GlowColors'
 import { BotPluginRow } from './BotPluginRow'
 import { BotWorkSettings } from './BotWorkSettings'
+import { BotEvents } from './BotEvents'
 import { BotDefaultFolder } from './BotDefaultFolder'
 import { PetPicker } from './PetPicker'
 import { BotHolds } from './BotHolds'
 import { StarterFaceArt } from './StarterFaceArt'
 import { Icon } from './icons'
 import { ModelChooser } from './ModelChooser'
+import { Select } from './Select'
 import { useModelCatalog } from '../state/modelCatalog'
 import { REASONING_LEVELS } from '../state/models'
 import { readProfileReasoning, saveProfileReasoning } from '../state/profileReasoning'
@@ -431,7 +433,7 @@ export function BotEditor({ bot, among = [], host: hostProp, onClose, onSaved }:
               )
             })}
           </div>
-          <p className="meta">{t("Shown until the agent has a picture. Its color is the agent's color in Conduit.")}</p>
+          <p className="meta">{t("Shown until the agent has a picture. Its color is the agent's color in CollaborativeIA.")}</p>
         </section>
 
         <section className="pset-section">
@@ -473,15 +475,16 @@ export function BotEditor({ bot, among = [], host: hostProp, onClose, onSaved }:
             if (current && !names.some(n => sameCategory(n, current))) names.push(current)
             const value = names.find(n => sameCategory(n, current)) ?? ''
             return (
-              <select
+              <Select
                 className="pset-note"
                 value={value}
                 aria-label={t('Category')}
-                onChange={async e => {
-                  const picked = e.target.value
+                onChange={picked => {
                   if (picked !== '\u0001new') return update({ category: picked })
-                  const name = cleanName(await askText(t('New Category'), '', { confirm: t('Create'), maxLength: 40, signal: leaving.current?.signal }))
-                  if (name) update({ category: name })
+                  void askText(t('New Category'), '', { confirm: t('Create'), maxLength: 40, signal: leaving.current?.signal }).then(raw => {
+                    const name = cleanName(raw)
+                    if (name) update({ category: name })
+                  })
                 }}
               >
                 <option value="">{t('None')}</option>
@@ -491,7 +494,7 @@ export function BotEditor({ bot, among = [], host: hostProp, onClose, onSaved }:
                   </option>
                 ))}
                 <option value={'\u0001new'}>{t('New Category…')}</option>
-              </select>
+              </Select>
             )
           })()}
           <p className="meta">{t('The Agents list shows the agent under this heading.')}</p>
@@ -586,6 +589,7 @@ export function BotEditor({ bot, among = [], host: hostProp, onClose, onSaved }:
         ) : null}
         <BotDefaultFolder bot={bot.name} botName={draft.title.trim() || bot.title} host={pageHost} />
         <BotWorkSettings bot={bot.name} botName={draft.title.trim() || bot.title} providers={providers} host={pageHost} />
+        <BotEvents bot={bot.name} botName={draft.title.trim() || bot.title} host={pageHost} />
         <BotHolds bot={bot.name} botName={draft.title.trim() || bot.title} host={pageHost} />
         <BotPluginRow bot={bot.name} botName={draft.title.trim() || bot.title} host={pageHost} />
       </div>

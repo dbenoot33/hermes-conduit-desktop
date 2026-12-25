@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 /**
- * Settings > Updates (#1236): Conduit for desktop and Hermes side by side, each with what is installed and what
+ * Settings > Updates (#1236): CollaborativeIA for desktop and Hermes side by side, each with what is installed and what
  * is available; Windows & startup and Connection each keep one line that opens it; the rail's Settings button
  * carries a dot while a downloaded Conduit update waits for its restart.
  */
@@ -72,7 +72,7 @@ afterEach(() => {
   vi.resetModules()
 })
 
-describe('Settings > Updates: Conduit for desktop', () => {
+describe('Settings > Updates: CollaborativeIA for desktop', () => {
   const show = async (state: UpdateState) => {
     conduit(state)
     const { UpdatesSetting } = await load('components/UpdatesSetting.tsx')
@@ -81,7 +81,7 @@ describe('Settings > Updates: Conduit for desktop', () => {
 
   it('shows the installed version and the one available', async () => {
     const host = await show({ ...copy, phase: 'available', version: '1.1.11', auto: false })
-    expect(host.querySelector('[data-setting="updates.app"]')?.textContent).toBe('Conduit for desktop')
+    expect(host.querySelector('[data-setting="updates.app"]')?.textContent).toBe('CollaborativeIA for desktop')
     expect(rows(host)).toEqual({ Installed: '1.1.10', Available: '1.1.11' })
     expect([...host.querySelectorAll('button')].map(b => b.textContent)).toContain('Download')
   })
@@ -155,7 +155,7 @@ describe('the line that points at Updates', () => {
     expect(at('part="gateway"')).toBeGreaterThan(-1)
   })
   it('is on Windows & startup and, while a host is shown, on Connection, each opening the Updates page', () => {
-    const windows = at(notice('Conduit and Hermes updates are in one place now.'))
+    const windows = at(notice('CollaborativeIA and Hermes updates are in one place now.'))
     expect(windows).toBeGreaterThan(viewAt('windows'))
     expect(windows).toBeLessThan(viewAt('updates'))
     const connection = at(notice('Hermes updates are on the Updates page.'))

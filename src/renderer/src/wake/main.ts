@@ -8,7 +8,7 @@ import { wakeModelFolder } from '../../../shared/wakeModel'
 import { matchWakePhrase } from '../../../shared/wakePhrase'
 import { pruneWakeModelCopies } from '../state/wakeModelCopies'
 
-type Report = { kind: 'heard'; index: number } | { kind: 'listening' } | { kind: 'failed'; error: string }
+type Report = { kind: 'words'; text: string } | { kind: 'heard'; index: number } | { kind: 'listening' } | { kind: 'failed'; error: string }
 declare global {
   interface Window {
     wakeHost: {
@@ -30,6 +30,7 @@ window.wakeHost.onPhrases(next => {
 async function start() {
   // One address per download (issue 1462): the engine unpacks the model into a folder named after it, once, and
   // reads every folder it finds into memory, so any other folder goes first.
+  const classic = location.hash === '#classic'
   const url = await window.wakeHost.modelUrl()
   await pruneWakeModelCopies(wakeModelFolder(url)).catch(() => undefined)
   const model = await createModel(url, -1)
@@ -45,8 +46,21 @@ async function start() {
     recognizer.retrieveFinalResult()
     window.wakeHost.report({ kind: 'heard', index })
   }
-  recognizer.on('partialresult', message => hear((message as { result: { partial: string } }).result.partial))
-  recognizer.on('result', message => hear((message as { result: { text: string } }).result.text))
+  if (classic) {
+    // One endpointed utterance only. Never match wake phrases or send partial words.
+    let finished = false
+    recognizer.on('result', message => {
+      const text = (message as { result: { text: string } }).result.text.trim()
+      if (finished || !text) return
+      finished = true
+      stream.getTracks().forEach(track => track.stop())
+      window.wakeHost.report({ kind: 'words', text })
+    })
+    stream.getAudioTracks()[0]?.addEventListener('ended', () => window.wakeHost.report({ kind: 'failed', error: '' }))
+  } else {
+    recognizer.on('partialresult', message => hear((message as { result: { partial: string } }).result.partial))
+    recognizer.on('result', message => hear((message as { result: { text: string } }).result.text))
+  }
   const source = context.createMediaStreamSource(stream)
   // A ScriptProcessor runs only when connected to the output: through a silent gain, so nothing plays.
   const processor = context.createScriptProcessor(4096, 1, 1)

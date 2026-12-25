@@ -18,15 +18,18 @@ export const WAKE_MODEL_PRIVILEGES: Electron.CustomScheme = {
   privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
 }
 
-type Report = { kind: 'heard'; index: number } | { kind: 'listening' } | { kind: 'failed'; error: string }
+type Report = { kind: 'words'; text: string } | { kind: 'heard'; index: number } | { kind: 'listening' } | { kind: 'failed'; error: string }
 
 export function registerWake(): { isListener: (window: BrowserWindow) => boolean } {
   const models = new WakeModels(join(app.getPath('userData'), 'wake-model'), url => net.fetch(url, { cache: 'no-store' }))
   let choices: WakeModelChoice[] | null = null
   let downloading: WakeModelsState['downloading'] = null
   let error: string | undefined
-  let abort: AbortController | null = null
+  let activeDownload: { controller: AbortController; page: WebContents; callId: unknown } | null = null
   let listener: BrowserWindow | null = null
+  // The isolated Vosk window belongs to exactly one requesting page during a
+  // Classic call. Keep wake phrases suspended through playback and mute.
+  let caller: { page: WebContents; id: string; cleanup: () => void } | null = null
   /** What each window asked to wake to, in the order they asked (issue #1480). */
   const wants = new Map<number, WakeWant<WebContents>>()
   const watched = new Set<number>()
@@ -69,10 +72,12 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
     return state()
   })
 
-  ipcMain.handle(IPC.wakeDownload, async (_event, lang: unknown) => {
+  ipcMain.handle(IPC.wakeDownload, async (event, lang: unknown, callId?: unknown) => {
     const choice = choices?.find(c => c.lang === lang)
-    if (!choice || downloading) return
-    abort = new AbortController()
+    if (downloading || caller) return 'busy'
+    if (!choice) return 'failed'
+    const abort = new AbortController()
+    activeDownload = { controller: abort, page: event.sender, callId }
     downloading = { lang: choice.lang, received: 0, total: choice.bytes }
     error = undefined
     stopListener()
@@ -90,20 +95,30 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
         },
         abort.signal
       )
+      return 'installed'
     } catch (e) {
       error = abort.signal.aborted ? undefined : e instanceof Error ? e.message : String(e)
+      return 'failed'
     } finally {
       downloading = null
-      abort = null
+      activeDownload = null
       await changed()
       if (phrases) startListener()
     }
   })
 
-  ipcMain.on(IPC.wakeCancel, () => abort?.abort())
+  ipcMain.on(IPC.wakeCancel, (event, callId?: unknown) => {
+    // Settings explicitly cancels the visible global download. A closing Classic
+    // bar may still be awaiting a busy reply, so match its call before aborting.
+    if (activeDownload && (callId === undefined ||
+      (activeDownload.page === event.sender && activeDownload.callId === callId))) {
+      activeDownload.controller.abort()
+    }
+  })
 
   ipcMain.handle(IPC.wakeRemove, async () => {
     stopListener()
+    if (caller) releaseCaller(true)
     await models.remove()
     await changed()
   })
@@ -112,6 +127,7 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
   const listen = () => {
     const asking = listeningPhrases([...wants.values()])
     phrases = asking.length ? asking : null
+    if (caller) return
     if (!phrases) return stopListener()
     if (listener && !listener.isDestroyed()) listener.webContents.send(IPC.wakePhrases, phrases)
     else startListener()
@@ -162,6 +178,16 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
 
   ipcMain.on(IPC.wakeReport, (event, report: Report) => {
     if (!fromListener(event.sender)) return
+    if (caller) {
+      const { page, id } = caller
+      if (page.isDestroyed()) return releaseCaller(false)
+      if (report.kind === 'listening') page.send(IPC.guestHeard, { id, ready: true })
+      else if (report.kind === 'words' && typeof report.text === 'string' && report.text.length <= 32000) {
+        stopListener(false)
+        page.send(IPC.guestHeard, { id, text: report.text })
+      } else releaseCaller(true)
+      return
+    }
     if (report.kind === 'heard' && Number.isInteger(report.index)) {
       // The phrase goes back to the window that asked for it, with its own index (issue #1480).
       const focused = BrowserWindow.getFocusedWindow()
@@ -175,10 +201,53 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
     }
   })
 
+  function releaseCaller(failed: boolean) {
+    if (!caller) return
+    const { page, id, cleanup } = caller
+    caller = null
+    cleanup()
+    stopListener(false)
+    if (failed && !page.isDestroyed()) page.send(IPC.guestHeard, { id })
+    if (phrases) void startListener()
+  }
+
+  ipcMain.on(IPC.guestListen, ({ sender: page }, id: string, action: string) => {
+    if (typeof id !== 'string' || !id || id.length > 100 || page.isDestroyed() || fromListener(page)) return
+    if (caller && (caller.page !== page || caller.id !== id)) {
+      if (action === 'listen') page.send(IPC.guestHeard, { id })
+      return
+    }
+    if (action === 'end') return releaseCaller(false)
+    if (action === 'mute') {
+      if (caller) stopListener(false)
+      return
+    }
+    if (action !== 'listen') return
+    if (downloading) return page.send(IPC.guestHeard, { id })
+    if (!caller) {
+      stopListener()
+      const gone = () => releaseCaller(false)
+      page.once('destroyed', gone)
+      page.once('render-process-gone', gone)
+      page.once('did-start-loading', gone)
+      caller = { page, id, cleanup: () => {
+        page.off('destroyed', gone)
+        page.off('render-process-gone', gone)
+        page.off('did-start-loading', gone)
+      } }
+    }
+    stopListener(false)
+    openListener(true)
+  })
+
   async function startListener() {
-    if (listener || !phrases || downloading) return
+    if (caller || listener || !phrases || downloading) return
     if (!(await models.installed())) return listenerState({ state: 'off' })
-    if (listener || !phrases) return
+    if (caller || listener || !phrases || downloading) return
+    openListener(false)
+  }
+
+  function openListener(classic: boolean) {
     const window = new BrowserWindow({
       show: false,
       width: 200,
@@ -192,20 +261,26 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
       }
     })
     listener = window
-    listenerState({ state: 'starting' })
+    if (!classic) listenerState({ state: 'starting' })
     window.on('closed', () => {
-      if (listener === window) listener = null
+      if (listener !== window) return
+      listener = null
+      if (classic) releaseCaller(true)
     })
     window.webContents.on('render-process-gone', () => {
       if (listener !== window) return
+      if (classic) return releaseCaller(true)
       listenerState({ state: 'failed', error: 'The listener stopped.' })
       stopListener(false)
     })
     window.webContents.once('did-finish-load', () => {
-      if (phrases && !window.isDestroyed()) window.webContents.send(IPC.wakePhrases, phrases)
+      if (!classic && phrases && !window.isDestroyed()) window.webContents.send(IPC.wakePhrases, phrases)
     })
-    if (process.env.ELECTRON_RENDERER_URL) void window.loadURL(`${process.env.ELECTRON_RENDERER_URL}/wake.html`)
-    else void window.loadFile(join(__dirname, '../renderer/wake.html'))
+    const hash = classic ? 'classic' : ''
+    const load = process.env.ELECTRON_RENDERER_URL
+      ? window.loadURL(`${process.env.ELECTRON_RENDERER_URL}/wake.html#${hash}`)
+      : window.loadFile(join(__dirname, '../renderer/wake.html'), { hash })
+    void load.catch(() => { if (classic && listener === window) releaseCaller(true) })
   }
 
   function stopListener(announce = true) {

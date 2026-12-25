@@ -160,6 +160,24 @@ async function withProtocol<T>(contents: WebContents, work: (send: Send, on: (li
   }
 }
 
+/** Does a step in a page out of view, whose file picker would open over whatever the user is at: one it asks for is held back, and `held` hears of it. */
+export function withoutPicker<T>(contents: WebContents, step: () => Promise<T>, held: () => void): Promise<T> {
+  let done: Promise<T> | null = null
+  const once = () => (done ??= step())
+  return withProtocol(contents, async (send, on) => {
+    const off = on(method => method === 'Page.fileChooserOpened' && held())
+    try {
+      await send('Page.enable')
+      await send('Page.setInterceptFileChooserDialog', { enabled: true })
+      return await once()
+    } finally {
+      off()
+      await send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined)
+    }
+    // The protocol didn't take it: the step goes in all the same, once.
+  }).catch(() => once())
+}
+
 /** The file field the hands found (sharedBrowserHands.ts fileFieldScript), as the protocol names it. */
 const FIELD = 'window.__conduitActHolder && window.__conduitActHolder.uploadField'
 

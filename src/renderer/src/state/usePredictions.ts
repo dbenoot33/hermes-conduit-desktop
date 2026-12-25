@@ -31,6 +31,7 @@ import {
   repliesEnabled,
   replyCount,
   settledReply,
+  settledReplyItem,
   INSTRUCTIONS_CAPABILITY,
   INSTRUCTIONS_EVENT,
   instructions,
@@ -200,15 +201,14 @@ export function useFollowUps(store: TranscriptStore, sessionId: string | undefin
   const [tagged, setTagged] = useState<Set<string>>(() => new Set())
   // Only what changes when a reply settles or a message is sent, so a streaming reply doesn't run this hook's component.
   // The reply's key too, so a follow-up worded like the answer still counts as new.
-  const anchor = useTranscriptValue(store, state => {
-    const reply = sessionId ? settledReply(state.items, state.running) : null
-    return reply && sessionId ? `${sessionId}|${state.items[state.items.length - 1].key}|${reply}` : null
-  })
+  const reply = useTranscriptValue(store, state => (sessionId ? settledReplyItem(state.items, state.running) : null))
   const users = useTranscriptValue(store, state => state.items.filter(i => i.kind === 'user').length)
   const userKey = sessionId ? `${sessionId}|${users}` : null
+  const anchor = reply && sessionId ? `${sessionId}|${reply.key}|${followUpId(users, reply.text)}` : null
   const clock = useRef({ anchor: null as string | null, checks: 0, nextAt: 0, stopped: false, idleSince: Date.now(), replyAt: Date.now(), idle: false })
   const spent = useRef(new Set<string>())
-  const pendingTag = useRef<string | null>(null)
+  const pendingTag = useRef<{ userKey: string | null; after: string } | null>(null)
+  const running = useTranscriptValue(store, state => state.running)
   const live = useRef({ anchor, draftEmpty, onScreen, enabled, sessionId, profile, userKey })
   live.current = { anchor, draftEmpty, onScreen, enabled, sessionId, profile, userKey }
 
@@ -220,16 +220,21 @@ export function useFollowUps(store: TranscriptStore, sessionId: string | undefin
 
   // A new settled reply starts the clock over; the one after a hidden turn wears the tag.
   const c = clock.current
-  if (anchor !== c.anchor) {
-    if (anchor && pendingTag.current && anchor.startsWith(`${pendingTag.current}|`)) {
-      const items = store.get().items
-      const text = items[items.length - 1]
-      if (text?.kind === 'assistant') {
-        const id = followUpId(users, text.text)
-        pendingTag.current = null
-        queueMicrotask(() => setTagged(current => new Set(current).add(id)))
-      }
+  // A silent or stopped turn can settle back on the very answer we asked
+  // about. Never tag that answer, or carry the tag into another user turn.
+  const pending = pendingTag.current
+  if (pending && pending.userKey !== userKey) pendingTag.current = null
+  else if (pending && !running && (anchor !== c.anchor || !reply)) {
+    pendingTag.current = null
+    // A history reload can replace a live key with a persisted one. As on
+    // the phone, require the original row to still precede the new reply.
+    const items = store.get().items
+    if (reply && items.some(item => item.key === pending.after) && reply.key !== pending.after) {
+      const id = followUpId(users, reply.text)
+      queueMicrotask(() => setTagged(current => new Set(current).add(id)))
     }
+  }
+  if (anchor !== c.anchor) {
     clock.current = { anchor, checks: 0, nextAt: 0, stopped: false, idleSince: Date.now(), replyAt: Date.now(), idle: false }
   }
 
@@ -287,7 +292,7 @@ export function useFollowUps(store: TranscriptStore, sessionId: string | undefin
         if (after.userKey) spent.current.add(after.userKey)
         const params: Record<string, unknown> = { session_id: after.sessionId, text: answer.nudge, display_kind: 'hidden' }
         if (after.profile) params.profile = after.profile
-        pendingTag.current = after.sessionId
+        pendingTag.current = reply ? { userKey: after.userKey, after: reply.key } : null
         try {
           await gateway.rpc('prompt.submit', params)
         } catch (e) {

@@ -102,6 +102,8 @@ export function createDemoBridge(): ConduitApi {
     // Conduit Studio runs on a computer, not in a web page: its switch shows, and stays off
     studioOn: async () => false,
     setStudioOn: async () => false,
+    studioEncoder: async () => ({ preference: 'auto' as const, encoder: 'libx264' as const, reason: null }),
+    setStudioEncoder: async preference => ({ preference, encoder: 'libx264' as const, reason: null }),
     // The Workbench stays on, as before its switch: the demo shows Code and the bench button
     workbenchOn: async () => true,
     setWorkbenchOn: async on => on,

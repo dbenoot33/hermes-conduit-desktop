@@ -21,6 +21,7 @@ import { Icon } from './icons'
 import { SESSION_LINK, sessionInLink } from '../state/workLinks'
 import { pagedPictureAddress } from '../state/chatPictures'
 import { WorkLinks } from './WorkLinkCard'
+import { isAppLink } from '@shared/appLinks'
 import { locale, t } from '@shared/i18n'
 
 // A single newline is a line break, as replies are written for chat, not for a page.
@@ -50,12 +51,55 @@ function FileType({ path }: { path: string }) {
   ) : null
 }
 
-/** Inline code: a link when it names a file and there's a Folder to open it in; a file's name carries its type. */
+/** Drops sentence punctuation and unbalanced closing parentheses a code span carries after its address. */
+function trimTrailingPunctuation(text: string): string {
+  // Parentheses closed beyond the ones opened, counted once.
+  let unopened = (text.match(/\)/g) ?? []).length - (text.match(/\(/g) ?? []).length
+  let end = text.length
+  while (end > 0) {
+    const last = text[end - 1]!
+    if (last === ')') {
+      if (unopened <= 0) break
+      unopened -= 1
+    } else if (!'.,;:!?。！？…，、；：'.includes(last)) break
+    end -= 1
+  }
+  return text.slice(0, end)
+}
+
+/** A web address in inline code (`http://…`, `https://…`): what a click opens like any other link. */
+export function codeWebAddress(code: string): string | null {
+  const text = code.trim()
+  // A blank to fill in (`/users/{id}`, `/<path>`, `/$RESOURCE`, `/:id`) makes it an example, not an address, as on the
+  // phone. A lowercase `$filter` is a real address's.
+  if (!/^https?:\/\/[^\s<>{}]+$/i.test(text) || /\$[A-Z_]|\/:[A-Za-z]/.test(text)) return null
+  // A sentence's closing punctuation inside the code (`http://localhost:3000.`) is not the address.
+  const address = trimTrailingPunctuation(text)
+  if (!address) return null
+  try {
+    return new URL(address).hostname ? address : null
+  } catch {
+    return null
+  }
+}
+
+/** Inline code: a link when it names a file and there's a Folder to open it in, or a web address; a file's name carries its type. */
 function Code({ className, children }: { className?: string; children?: ReactNode }) {
   const links = useContext(FileLinks)
+  // Set inside a link (ReplyLink, ChatLink): a code span there stays code, never a second link inside the first.
+  const inLink = useContext(InLink)
   const text = typeof children === 'string' ? children : Array.isArray(children) && children.every(c => typeof c === 'string') ? children.join('') : null
   // A block's code ends with its newline, and carries its language.
-  const path = text && !className && !text.includes('\n') && looksLikePath(text) ? text : null
+  const inline = !!text && !className && !text.includes('\n')
+  const path = inline && looksLikePath(text) ? text : null
+  const web = inline && !path && inLink === false ? codeWebAddress(text) : null
+  if (web) {
+    return (
+      <a className="code-link" href={web} target="_blank" rel="noreferrer">
+        <code>{children}</code>
+      </a>
+    )
+  }
   if (links && path) {
     return (
       <code
@@ -387,6 +431,9 @@ function ReplyLink({ href, children, node }: { href?: string; children?: ReactNo
 
 // Links to chats stay links, a file on the host keeps its address (`file:///…`), anything else as react-markdown allows it.
 const urlTransform = (url: string) => (url.startsWith(SESSION_LINK) || replyFilePath(url) !== null ? url : defaultUrlTransform(url))
+// A reply's phone and message links, and a link to another app (`obsidian://…`), which asks before it opens
+// (desktop issue 2257): a link's address only, and never in an outside sender's text.
+const replyUrlTransform = (url: string, key: string) => (key === 'href' && (/^(tel|sms):/i.test(url) || isAppLink(url)) ? url : urlTransform(url))
 
 // Made once, so each element keeps its component across renders: a streaming
 // reply redraws its last block, and a fresh renderer would remount its Copy button.
@@ -464,7 +511,7 @@ const components: Components = {
 const sentPlugins: Options['remarkPlugins'] = [...replySyntaxPlugins, remarkHtmlTags]
 const sentLink = (href: string, children: ReactNode) => (
   <a href={href} target="_blank" rel="noreferrer">
-    {children}
+    <InLink.Provider value="picture">{children}</InLink.Provider>
   </a>
 )
 const sentComponents: Components = {
@@ -486,7 +533,7 @@ export const Markdown = memo(function Markdown({ text, sent = false }: { text: s
     <ReactMarkdown
       remarkPlugins={sent ? sentPlugins : plugins}
       rehypePlugins={rehypePlugins}
-      urlTransform={urlTransform}
+      urlTransform={sent ? urlTransform : replyUrlTransform}
       components={sent ? sentComponents : components}
     >
       {withMathMarked(withFoldsApart(text))}
@@ -495,12 +542,12 @@ export const Markdown = memo(function Markdown({ text, sent = false }: { text: s
 })
 
 /** A streaming reply's markdown: each settled block drawn once and kept, the open last one parsed per change (markdownBlocks). */
-export function StreamingMarkdown({ text }: { text: string }) {
+export function StreamingMarkdown({ text, sent = false }: { text: string; sent?: boolean }) {
   const blocks = markdownBlocks(text)
   return (
     <>
       {blocks.map((block, i) => (
-        <Markdown key={i} text={block} />
+        <Markdown key={i} text={block} sent={sent} />
       ))}
     </>
   )

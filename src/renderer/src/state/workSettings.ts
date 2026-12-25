@@ -10,6 +10,72 @@ export type Policy = 'off' | 'strict' | 'lookups' | 'open'
 export type Coordination = 'off' | 'ask' | 'auto'
 export type Approvals = 'chats' | 'ask' | 'off'
 
+/** A bot's hourly watch limits: helper model reads and Bot Chat wakeups. */
+export interface WatchBudget {
+  reads: number
+  wakeups: number
+}
+
+export type WatchBudgetPreset = 'economy' | 'standard' | 'high'
+export type WatchBudgetChoice = WatchBudgetPreset | 'custom'
+
+export const WATCH_BUDGET_LIMITS = {
+  reads: { min: 1, max: 240 },
+  wakeups: { min: 1, max: 120 }
+} as const
+
+/** Economy 10/4, Standard 30/12 (the default), High 120/48. */
+export const WATCH_BUDGET_PRESETS: Record<WatchBudgetPreset, WatchBudget> = {
+  economy: { reads: 10, wakeups: 4 },
+  standard: { reads: 30, wakeups: 12 },
+  high: { reads: 120, wakeups: 48 }
+}
+
+/** Both limits whole numbers inside their own bounds. */
+export function watchBudgetInBounds(reads: number, wakeups: number): boolean {
+  return (
+    Number.isInteger(reads) &&
+    Number.isInteger(wakeups) &&
+    reads >= WATCH_BUDGET_LIMITS.reads.min &&
+    reads <= WATCH_BUDGET_LIMITS.reads.max &&
+    wakeups >= WATCH_BUDGET_LIMITS.wakeups.min &&
+    wakeups <= WATCH_BUDGET_LIMITS.wakeups.max
+  )
+}
+
+/** A host's watch_budget: a valid full pair, or null for a missing/invalid value (a legacy host). */
+export function parseWatchBudget(raw: unknown): WatchBudget | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const o = raw as Row
+  const reads = o.reads
+  const wakeups = o.wakeups
+  if (typeof reads !== 'number' || typeof wakeups !== 'number' || !watchBudgetInBounds(reads, wakeups)) return null
+  return { reads, wakeups }
+}
+
+/** Which preset a budget matches, or Custom. */
+export function watchBudgetChoice(budget: WatchBudget): WatchBudgetChoice {
+  for (const id of ['economy', 'standard', 'high'] as const) {
+    const preset = WATCH_BUDGET_PRESETS[id]
+    if (preset.reads === budget.reads && preset.wakeups === budget.wakeups) return id
+  }
+  return 'custom'
+}
+
+/** Custom inputs: whole numbers inside both bounds, or null while the text isn't one. */
+export function watchBudgetFromInput(readsText: string, wakeupsText: string): WatchBudget | null {
+  const reads = readsText.trim()
+  const wakeups = wakeupsText.trim()
+  if (!/^\d+$/.test(reads) || !/^\d+$/.test(wakeups)) return null
+  const next = { reads: Number(reads), wakeups: Number(wakeups) }
+  return watchBudgetInBounds(next.reads, next.wakeups) ? next : null
+}
+
+/** The body that saves a watch budget: always the exact full pair. */
+export function watchBudgetBody(budget: WatchBudget): Row {
+  return { watch_budget: { reads: budget.reads, wakeups: budget.wakeups } }
+}
+
 /** A workstream model; an empty `model` with a level runs the Bot Chat's model at that level. */
 export interface WorkModel {
   model: string
@@ -17,12 +83,37 @@ export interface WorkModel {
   reasoningEffort?: string
 }
 
+/** Which request a model's endpoint takes: Jev's, OpenAI's Decisions, or an ordinary chat. */
+export type DecisionFormat = 'systemone' | 'decisions' | 'chat'
+
+/** The model that decides which workstreams should hear about a finding, as the host keeps it. Its key never comes back. */
+export interface DecisionModel {
+  on: boolean
+  provider: string
+  model: string
+  /** Set when it was entered by hand. */
+  endpoint: string
+  format?: DecisionFormat
+  hasKey: boolean
+  /** Nothing picked, so Hermes chooses the helper, as before there was a choice. False on a host that then has none. */
+  automatic: boolean
+}
+
+/** Hermes' helper slot the model is kept in. */
+export const DECISION_TASK = 'conduit_work_watch'
+
 export interface WorkSettings {
   policy: Policy
   policies: Policy[]
   quickSteps?: number
   quickStepsChoices: number[]
   coordination?: Coordination
+  /** The bot's watch limits; undefined when the host is older or sent an invalid pair. */
+  watchBudget?: WatchBudget
+  /** Undefined on a host that doesn't take one. */
+  decision?: DecisionModel
+  /** Whether the bot runs the new way of working; undefined on a plugin without the choice. */
+  managedWork?: boolean
   maxRunning: number
   maxRunningLimit: number
   afterRestart: 'continue' | 'ask'
@@ -37,6 +128,88 @@ const str = (v: unknown) => (typeof v === 'string' ? v : '')
 const int = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) ? v : undefined)
 const POLICIES: Policy[] = ['off', 'strict', 'lookups', 'open']
 
+function parseDecisionModel(o: Row): DecisionModel | undefined {
+  const slot = o.decision_model
+  if ((o.impact_route !== 'on' && o.impact_route !== 'off') || !slot || typeof slot !== 'object') return undefined
+  const row = slot as Row
+  const picked = str(row.model) && !['', 'auto'].includes(str(row.provider))
+  const format = str(row.format)
+  return {
+    on: o.impact_route === 'on',
+    provider: picked ? str(row.provider) : '',
+    model: picked ? str(row.model) : '',
+    endpoint: picked ? str(row.endpoint) : '',
+    format: picked && ['systemone', 'decisions', 'chat'].includes(format) ? (format as DecisionFormat) : undefined,
+    hasKey: row.has_key === true,
+    automatic: !picked && row.automatic === true
+  }
+}
+
+/** What a hand-entered model still needs, or '' when it can be saved. Plain http only for this computer or a private network, as the host checks again. */
+export function decisionEntryProblem(entry: { model: string; endpoint: string }): string {
+  if (!entry.model.trim() || !entry.endpoint.trim()) return t('Enter a model name and an endpoint.')
+  let url: URL
+  try {
+    url = new URL(entry.endpoint.trim())
+  } catch {
+    return t('The endpoint is a full address, such as https://api.openai.com/v1/decisions.')
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return t('The endpoint is a full address, such as https://api.openai.com/v1/decisions.')
+  if (url.username || url.password) return t('Put the key in its own field, not in the endpoint.')
+  return ''
+}
+
+/** Whether what's sent to this dashboard can be read on the way: plain http, except to this computer or over Tailscale, which encrypts by itself. As the phone's ConnectionURLPolicy.isReadableOnTheWay. */
+export function readableOnTheWay(address: string | undefined): boolean {
+  let url: URL
+  try {
+    url = new URL(address ?? '')
+  } catch {
+    return false
+  }
+  const name = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  const [a, b] = /^\d+\.\d+\.\d+\.\d+$/.test(name) ? name.split('.').map(Number) : []
+  // URL writes 127.1 out in full, and an IPv4 address inside an IPv6 one in hex.
+  const own = name === 'localhost' || a === 127 || name === '0.0.0.0' || name === '::1' || /^::ffff:7f[0-9a-f]{2}:/.test(name)
+  const tailscale = name.endsWith('.ts.net') || (a === 100 && b! >= 64 && b! <= 127) || name.startsWith('fd7a:115c:a1e0:')
+  return url.protocol === 'http:' && !own && !tailscale
+}
+
+export function decisionFormatCaption(format: DecisionFormat | undefined): string {
+  switch (format) {
+    case 'systemone':
+    case 'decisions':
+      return t('A decision model: it picks from fixed answers and says how sure it is.')
+    case 'chat':
+      return t('An ordinary model: it works as the helper, without saying how sure it is.')
+    default:
+      return ''
+  }
+}
+
+/** The Test button's answer in words, from the host's short codes. */
+export function decisionTestResult(raw: unknown): { works: boolean; text: string } {
+  const o = (raw && typeof raw === 'object' ? raw : {}) as Row
+  if (o.works === true) return { works: true, text: str(o.model) ? t('It works: {model} answered.', { model: str(o.model) }) : t('It works: the helper model answered.') }
+  const why = str(o.why)
+  const known: Record<string, string> = {
+    'no-model-picked': t('Choose a model first.'),
+    'provider-unknown': t('Hermes doesn’t know this provider.'),
+    'endpoint-not-allowed': t('That endpoint isn’t allowed. Use https, or http only on your own network.'),
+    'no-key': t('Hermes has no key for this provider.'),
+    'key-not-readable': t('The saved key can’t be read. Enter it again.'),
+    'plan-used-up': t('The OpenCode Go plan has almost nothing left for now.'),
+    'model-not-resolved': t('Hermes couldn’t set this model up.'),
+    'answer-not-understood': t('It answered, but not in a way CollaborativeIA understands. Check that the endpoint fits the model.'),
+    'timed-out': t('It took too long to answer.'),
+    'http-401': t('The provider refused the key.'),
+    'http-403': t('The provider refused the key.'),
+    'http-404': t('Nothing at that endpoint, or no model by that name.'),
+    'http-429': t('The provider is limiting requests. Try again later.')
+  }
+  return { works: false, text: known[why] ?? t('Couldn’t reach the model.') }
+}
+
 export function parseWorkSettings(raw: unknown): WorkSettings {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Row
   const policies = (Array.isArray(o.policies) ? o.policies : []).filter((p): p is Policy => POLICIES.includes(p as Policy))
@@ -48,6 +221,9 @@ export function parseWorkSettings(raw: unknown): WorkSettings {
     quickSteps: int(o.quick_steps),
     quickStepsChoices: (Array.isArray(o.quick_steps_choices) ? o.quick_steps_choices : []).filter((n): n is number => Number.isInteger(n) && (n as number) > 0),
     coordination: ['off', 'ask', 'auto'].includes(coordination) ? (coordination as Coordination) : undefined,
+    watchBudget: parseWatchBudget(o.watch_budget) ?? undefined,
+    decision: parseDecisionModel(o),
+    managedWork: o.managed_work === 'on' ? true : o.managed_work === 'off' ? false : undefined,
     maxRunning: Math.max(1, int(o.max_running) ?? 3),
     maxRunningLimit: Math.max(1, int(o.max_running_limit) ?? 8),
     afterRestart: o.after_restart === 'ask' ? 'ask' : 'continue',

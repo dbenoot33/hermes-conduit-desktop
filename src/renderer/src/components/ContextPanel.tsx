@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { gateway } from '../gateway'
 import { locale, t } from '@shared/i18n'
-import { contextBaselinePath, money, parseBreakdown, parseSessionUsage, sessionUsagePath, type ContextBreakdown, type SessionUsage } from '../state/context'
+import { cacheHitPercent, contextBaselinePath, money, parseBreakdown, parseSessionUsage, sessionUsagePath, type ContextBreakdown, type SessionUsage } from '../state/context'
+import { replySpeedLabel } from '../state/replySpeeds'
 import type { OpenChat } from '../state/useChat'
 import { Icon } from './icons'
 import { promptCacheClock } from '../state/promptCache'
@@ -46,9 +47,10 @@ export function ContextPanel({ chat, profile, running, onClose, onCompress, onAl
     let live = true
     // What another chat, model or draft read isn't this one's.
     setBreakdown(null)
+    setUsage({ kind: 'loading' })
     // A new chat before its first message: the plugin's measure of what it starts with (context.ts).
     const read = chat.liveId
-      ? gateway.rpc('session.context_breakdown', { session_id: chat.liveId })
+      ? gateway.rpc('session.context_breakdown', { session_id: chat.liveId, ...(chat.profile ? { profile: chat.profile } : {}) })
       : chat.storedId
         ? null
         : gateway.http('GET', contextBaselinePath(profile, chat.model, chat.provider))
@@ -101,6 +103,10 @@ export function ContextPanel({ chat, profile, running, onClose, onCompress, onAl
   const free = capacity > filled ? capacity - filled : 0
   const percent = Math.round(window_?.percent ?? 0)
   const used = window_?.used ?? 0
+  // The chat's prompt split, as the plugin reported it: null while nothing was cached or read.
+  const sessionCacheHit = usage.kind === 'loaded'
+    ? cacheHitPercent(usage.usage.cacheRead, usage.usage.input + usage.usage.cacheRead + usage.usage.cacheWrite)
+    : null
 
   return (
     <div className="model-picker context-panel" role="dialog" aria-label={t('Context')} ref={panel}>
@@ -168,7 +174,7 @@ export function ContextPanel({ chat, profile, running, onClose, onCompress, onAl
           <h3>{t('Usage')}</h3>
           {usage.kind === 'loading' ? <span className="meta">{t('Loading…')}</span> : null}
           {usage.kind === 'empty' ? <span className="meta">{t('Nothing has run in this chat yet.')}</span> : null}
-          {usage.kind === 'update' ? <span className="meta">{t("Update the Conduit plugin on this host to see this chat's tokens and cost.")}</span> : null}
+          {usage.kind === 'update' ? <span className="meta">{t("Update the CollaborativeIA plugin on this host to see this chat's tokens and cost.")}</span> : null}
           {usage.kind === 'failed' ? <span className="meta">{t("Couldn't load this chat's usage.")}</span> : null}
           {usage.kind === 'loaded' ? (
             <>
@@ -176,9 +182,35 @@ export function ContextPanel({ chat, profile, running, onClose, onCompress, onAl
                 <UsageTile label={t('Input')} value={count(usage.usage.input)} />
                 <UsageTile label={t('Output')} value={count(usage.usage.output)} />
                 {usage.usage.cacheRead ? <UsageTile label={t('Cache reads')} value={count(usage.usage.cacheRead)} /> : null}
+                {usage.usage.cacheWrite ? <UsageTile label={t('Cache writes')} value={count(usage.usage.cacheWrite)} /> : null}
+                {usage.usage.reasoning ? <UsageTile label={t('Reasoning')} value={count(usage.usage.reasoning)} /> : null}
+                {sessionCacheHit !== null ? (
+                  <UsageTile label={t('Cache hit')} value={`${sessionCacheHit}%`} />
+                ) : null}
                 <UsageTile label={usage.usage.costStatus === 'estimated' ? t('Estimated cost') : t('Cost')} value={costText(usage.usage)} cost />
                 <UsageTile label={t('API calls')} value={count(usage.usage.apiCalls)} />
               </div>
+              {usage.usage.lastTurn ? (
+                <details className="usage-last-turn">
+                  <summary>{t('Last reply')}</summary>
+                  <div className="usage-tiles">
+                    {usage.usage.lastTurn.tokensPerSecond !== null ? (
+                      <UsageTile label={t('Reply speed')} value={replySpeedLabel(usage.usage.lastTurn.tokensPerSecond)} />
+                    ) : null}
+                    {usage.usage.lastTurn.ttftSeconds !== null ? (
+                      <UsageTile label={t('First token')} value={secondsLabel(usage.usage.lastTurn.ttftSeconds)} />
+                    ) : null}
+                    {usage.usage.lastTurn.cacheHitPercent !== null ? (
+                      <UsageTile label={t('Cache hit')} value={`${usage.usage.lastTurn.cacheHitPercent}%`} />
+                    ) : null}
+                    {usage.usage.lastTurn.cacheRead ? <UsageTile label={t('Cache reads')} value={count(usage.usage.lastTurn.cacheRead)} /> : null}
+                    {usage.usage.lastTurn.cacheWrite ? <UsageTile label={t('Cache writes')} value={count(usage.usage.lastTurn.cacheWrite)} /> : null}
+                    {usage.usage.lastTurn.inputReported ? <UsageTile label={t('Input')} value={count(usage.usage.lastTurn.input)} /> : null}
+                    {usage.usage.lastTurn.output ? <UsageTile label={t('Output')} value={count(usage.usage.lastTurn.output)} /> : null}
+                    {usage.usage.lastTurn.reasoning ? <UsageTile label={t('Reasoning')} value={count(usage.usage.lastTurn.reasoning)} /> : null}
+                  </div>
+                </details>
+              ) : null}
               {usage.usage.compressions || usage.usage.subagentRuns ? <span className="meta">{t("Includes the chat's compressions and the agents it started.")}</span> : null}
             </>
           ) : null}
@@ -248,6 +280,17 @@ function PromptCachePill({ warmUntil }: { warmUntil?: number }) {
       {live ? t('Prompt cache live · {time} left (until {clock})', { time: timeLeft ?? '', clock: promptCacheClock(warmUntil) }) : t('Prompt cache cold')}
     </span>
   )
+}
+
+/** A wait in seconds: "0.4 s", "2.5 s", whole past ten, as Hermes timed the first chunk; a positive wait below what
+ * three decimals show reads "<0.001 s", never as zero. */
+function secondsLabel(value: number): string {
+  if (value > 0 && value < 0.0005) {
+    const floor = new Intl.NumberFormat(locale(), { minimumFractionDigits: 3, maximumFractionDigits: 3 }).format(0.001)
+    return t('{count} s', { count: `<${floor}` })
+  }
+  const amount = new Intl.NumberFormat(locale(), { minimumFractionDigits: value < 10 ? 1 : 0, maximumFractionDigits: value < 0.1 ? 3 : value < 10 ? 1 : 0 }).format(value)
+  return t('{count} s', { count: amount })
 }
 
 function costText(usage: SessionUsage): string {

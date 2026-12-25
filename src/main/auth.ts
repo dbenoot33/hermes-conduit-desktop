@@ -30,6 +30,7 @@ import type { HostProbe, SignInMethod } from '../shared/ipc'
 import { t } from '../shared/i18n'
 import { isLoopbackHost } from '../shared/browserAddress'
 import { httpsIssue, proxyFetch, type ProxyHeaders } from './proxyHeaders'
+import { askedForClientCertificate, certificateFetch, presentsCertificate, type ClientCertificate } from './clientCertificates'
 import { accessDeniedMessage, connectionFailureKind, connectionFailureMessage, troubleshootingTopic } from './connectionFailure'
 
 export type Fetch = typeof fetch
@@ -61,6 +62,19 @@ export class AuthError extends Error {
   /** The dashboard says we're signed out: the cookies or token stopped working. */
   get signedOut(): boolean {
     return this.status === 401 || this.status === 403
+  }
+}
+
+/**
+ * Whether an address typed in Connection Setup is the saved host's own host
+ * and port, over HTTPS: only then does the probe present the saved client
+ * certificate, which is never presented to another server.
+ */
+export function sameCertificateAddress(typed: string, saved: string): boolean {
+  try {
+    return presentsCertificate(normalizeBaseUrl(typed), saved)
+  } catch {
+    return false
   }
 }
 
@@ -143,6 +157,16 @@ async function errorDetail(response: Response): Promise<string> {
   return `HTTP ${response.status}`
 }
 
+/** nginx's 400 page for a missing or refused client certificate ("No required SSL certificate was sent"). */
+async function clientCertificatePage(response: Response): Promise<boolean> {
+  try {
+    const text = (await response.text()).slice(0, 4000)
+    return /No required SSL certificate was sent|SSL certificate error/i.test(text)
+  } catch {
+    return false
+  }
+}
+
 /** Fetch discovery without following a redirect off the dashboard with proxy headers. */
 async function discoveryFetch(fetchImpl: Fetch, url: string): Promise<Response> {
   let current = url
@@ -217,7 +241,8 @@ function malformedAuthFlows(body: Record<string, unknown>): boolean {
 
 /** Reads public provider discovery and status to find the dashboard's sign-in methods. */
 /** `headers`, for a proxy in front of the dashboard, go only to its own address over HTTPS. */
-export async function probeHost(input: string, fetchImpl: Fetch, headers?: ProxyHeaders): Promise<HostProbe> {
+/** `certificate`: the client certificate a proxy in front of it asks for (mTLS), presented to its host only. */
+export async function probeHost(input: string, fetchImpl: Fetch, headers?: ProxyHeaders, certificate?: ClientCertificate): Promise<HostProbe> {
   let url: string
   try {
     url = normalizeBaseUrl(input)
@@ -227,7 +252,8 @@ export async function probeHost(input: string, fetchImpl: Fetch, headers?: Proxy
   const insecure = httpsIssue(url, headers)
   if (insecure) return { ok: false, error: insecure }
   try {
-    const scopedFetch = proxyFetch(fetchImpl, url, headers)
+    if (certificate && !url.startsWith('https://')) return { ok: false, error: t('A client certificate is only presented over HTTPS. Enter an https:// server address first.') }
+    const scopedFetch = proxyFetch(certificateFetch(fetchImpl, url, certificate), url, headers)
     const discovery = await discoveryFetch(scopedFetch, endpoint(url, '/api/auth/providers'))
     if (behindCloudflareAccess(discovery)) {
       return {
@@ -251,7 +277,7 @@ export async function probeHost(input: string, fetchImpl: Fetch, headers?: Proxy
       const methods = signInMethods(status, metadata)
       return methods.length
         ? { ok: true, url, methods, version: typeof status.version === 'string' ? status.version : undefined }
-        : { ok: false, error: t('This dashboard has no sign-in method supported by Conduit.') }
+        : { ok: false, error: t('This dashboard has no sign-in method supported by CollaborativeIA.') }
     }
 
     // Status also lists session-token, which is not in the provider list. A
@@ -285,6 +311,10 @@ export async function probeHost(input: string, fetchImpl: Fetch, headers?: Proxy
     // A web page where Hermes' status should be may be a sign-in page answered in its place, so the sign-in window is offered with the error.
     if (!response.ok) {
       const page = /^text\/html\b/i.test(response.headers.get('content-type') ?? '')
+      // nginx takes the connection without a client certificate and answers 400 with a page that says so.
+      if (response.status === 400 && page && (await clientCertificatePage(response.clone()))) {
+        return { ok: false, error: connectionFailureMessage('tlsClientCertificate'), help: 'tls' }
+      }
       return { ok: false, error: t('This isn’t answering like a Hermes dashboard ({detail}).', { detail: await errorDetail(response) }), ...(page ? { browser: url } : {}) }
     }
     const body = (await response.json().catch(() => null)) as Record<string, unknown> | null
@@ -300,6 +330,11 @@ export async function probeHost(input: string, fetchImpl: Fetch, headers?: Proxy
     }
     return result(body)
   } catch (error) {
+    // A server that closed on Conduit may have wanted a client certificate (mTLS): ask it on a socket that hears its alert.
+    const failed = (error as { kind?: unknown }).kind
+    if ((failed === 'unreachable' || failed === 'tlsFailure') && (await askedForClientCertificate(url, certificate))) {
+      return { ok: false, error: connectionFailureMessage('tlsClientCertificate'), help: 'tls' }
+    }
     // A certificate this computer doesn't trust: offer to read and save its root.
     const kind = (error as { kind?: unknown }).kind
     const untrusted = kind === 'tlsUntrusted' && url.startsWith('https:')
@@ -425,7 +460,7 @@ export class WebappTokenMissing extends AuthError {
 }
 
 function webappTokenMissing(): string {
-  return t('This is Hermes’ Webapp on this computer, and Conduit couldn’t read its sign-in from your Hermes folder (webapp/session-token). Start the gateway as this user, or set HERMES_HOME to its folder, then try again.')
+  return t('This is Hermes’ Webapp on this computer, and CollaborativeIA couldn’t read its sign-in from your Hermes folder (webapp/session-token). Start the gateway as this user, or set HERMES_HOME to its folder, then try again.')
 }
 
 /**

@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { newestReplySpeed, parseReplySpeeds, replySpeedFor, replySpeedLabel, replySpeedsPath } from '../src/renderer/src/state/replySpeeds'
+import {
+  keepShown,
+  newestReplySpeed,
+  parseReplySpeeds,
+  replyProviderLabel,
+  replyProvidersFor,
+  replySpeedFor,
+  replySpeedLabel,
+  replySpeedsPath
+} from '../src/renderer/src/state/replySpeeds'
 
 describe('reply speeds', () => {
   it('keeps saved replies by row and the newest unsaved turn apart', () => {
@@ -32,6 +41,38 @@ describe('reply speeds', () => {
     expect(newestReplySpeed({ byRow: new Map([[7, 42]]), unsaved: 55 })).toBe(55)
     expect(newestReplySpeed({ byRow: new Map() })).toBeUndefined()
     expect(newestReplySpeed(undefined)).toBeUndefined()
+  })
+
+  it('names who an aggregator sent each turn to, with or without its speed', () => {
+    const speeds = parseReplySpeeds({
+      replies: [
+        { row_id: 12, tokens_per_s: 48.6, providers: ['DeepInfra'] },
+        { row_id: 13, tokens_per_s: null, providers: [' Together ', '', 'together', 4] },
+        { row_id: 14, tokens_per_s: null, providers: [] }, // neither: nothing
+        { row_id: null, tokens_per_s: null, providers: ['Groq', 'Fireworks'] }
+      ]
+    })
+    expect([...speeds.byRow]).toEqual([[12, 48.6]])
+    expect([...(speeds.providersByRow ?? [])]).toEqual([
+      [12, ['DeepInfra']],
+      [13, ['Together']]
+    ])
+    expect(speeds.unsaved).toBeUndefined()
+    expect(replyProvidersFor(speeds, { key: 'row-13', rowId: 13 }, 'live', false)).toBe('Together')
+    expect(replyProvidersFor(speeds, { key: 'live' }, 'live', false)).toBe('Groq, Fireworks')
+    expect(replyProvidersFor(speeds, { key: 'live' }, 'live', true)).toBeUndefined()
+    expect(replyProvidersFor(speeds, { key: 'row-14', rowId: 14 }, 'live', false)).toBeUndefined()
+    expect(replyProviderLabel('DeepInfra')).toContain('DeepInfra')
+  })
+
+  it('keeps only what a switch that is on shows', () => {
+    const speeds = parseReplySpeeds({ replies: [{ row_id: 12, tokens_per_s: 48.6, providers: ['DeepInfra'] }] })
+    const speedOnly = keepShown(speeds, true, false)
+    expect([...speedOnly.byRow]).toEqual([[12, 48.6]])
+    expect(replyProvidersFor(speedOnly, { key: 'row-12', rowId: 12 }, undefined, false)).toBeUndefined()
+    const providerOnly = keepShown(speeds, false, true)
+    expect(providerOnly.byRow.size).toBe(0)
+    expect(replyProvidersFor(providerOnly, { key: 'row-12', rowId: 12 }, undefined, false)).toBe('DeepInfra')
   })
 
   it('keeps a decimal only under ten', () => {

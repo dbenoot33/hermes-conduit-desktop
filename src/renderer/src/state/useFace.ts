@@ -10,6 +10,12 @@ const reducedMotion = () => {
   }
 }
 
+/** Whether a face plays its picture: a moving one, where faces move, and not with Reduce Motion. */
+export function useFacePlays(url: string | null, moving: boolean): boolean {
+  const moves = useMemo(() => !!url && isMovingDataUrl(url), [url])
+  return moving && moves && !reducedMotion()
+}
+
 /**
  * The picture a face shows: a moving one plays only where `moving` (and
  * not with Reduce Motion); elsewhere its first frame, as the phone's rows,

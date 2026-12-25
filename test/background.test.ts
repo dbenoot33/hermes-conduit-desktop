@@ -355,19 +355,19 @@ describe('a bot’s own background (desktop#1265)', () => {
     expect(sheet()).toContain('#223344')
   })
 
-  it('a bot left on Glow keeps the glow even with an Everywhere picture', () => {
+  it('a bot left on Glow keeps the glow even with an Everywhere picture', async () => {
     saveBackground(picture())
     saveBotBackground(HOST, 'atlas', DEFAULT_BACKGROUND)
     showBackgroundOf(HOST, 'atlas')
     expect(sheet()).toBe('')
     showBackgroundOf(HOST, 'nova')
-    expect(sheet()).toContain('wallpaper.png')
+    await vi.waitFor(() => expect(sheet()).toContain('wallpaper.png'))
   })
 
-  it('draws a bot’s picture from its own copy', () => {
+  it('draws a bot’s picture from its own copy', async () => {
     saveBotBackground(HOST, 'atlas', setPicture(picture(), { v: 1234 }))
     showBackgroundOf(HOST, 'atlas')
-    expect(sheet()).toContain('conduit-file://background/bot-1234.png')
+    await vi.waitFor(() => expect(sheet()).toContain('conduit-file://background/bot-1234.png'))
     expect(sheet()).not.toContain('wallpaper.png')
   })
 
@@ -411,10 +411,10 @@ describe('a bot’s own background (desktop#1265)', () => {
     expect(readBotBackground(HOST, 'atlas')).toBeNull()
   })
 
-  it('a default profile saved as Default is drawn for a chat with no profile', () => {
+  it('a default profile saved as Default is drawn for a chat with no profile', async () => {
     saveBotBackground(HOST, 'Default', setPicture(picture(), { v: 68 }))
     showBackgroundOf(HOST, 'default')
-    expect(sheet()).toContain('bot-68.png')
+    await vi.waitFor(() => expect(sheet()).toContain('bot-68.png'))
   })
 
   it('a pick kept under another case is reset and replaced, not shadowed', async () => {
@@ -435,5 +435,118 @@ describe('a bot’s own background (desktop#1265)', () => {
     saveBotBackground(HOST, 'default', null)
     expect(readBotBackground(HOST, 'Default')).toBeNull()
     expect(readBotBackground(HOST, 'toString')).toBeNull()
+  })
+})
+
+describe('switching to a bot with its own picture', () => {
+  const HOST = 'https://hermes.example'
+  const sheet = () => document.getElementById('conduit-background')!.textContent ?? ''
+  const own = (v: number) => setKind(setPicture(DEFAULT_BACKGROUND, { v, name: 'a.png', width: 10, height: 10 }), 'picture')
+  /** Pictures asked for, each landing or failing when the test says. */
+  let asked: { src: string; land: () => void; fail: () => void }[]
+  const settle = () => new Promise(done => setTimeout(done, 0))
+
+  beforeEach(() => {
+    asked = []
+    vi.stubGlobal(
+      'Image',
+      class {
+        src = ''
+        decode() {
+          return new Promise<void>((land, fail) => asked.push({ src: this.src, land, fail: () => fail(new Error('EncodingError')) }))
+        }
+      }
+    )
+    saveBotBackground(HOST, 'atlas', own(1))
+    saveBotBackground(HOST, 'nova', own(2))
+    saveBotBackground(HOST, 'forge', solid('#112233'))
+    // What a launch draws, before any bot is shown.
+    applyStoredBackground()
+  })
+  afterEach(() => {
+    showBackgroundOf(null, null)
+    delete document.documentElement.dataset.window
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps what the window shows until the picture can be drawn, so nothing goes blank in between', async () => {
+    showBackgroundOf(HOST, 'forge')
+    const before = sheet()
+    expect(before).toContain('#112233')
+    showBackgroundOf(HOST, 'atlas')
+    expect(asked.map(a => a.src)).toEqual(['conduit-file://background/bot-1.png'])
+    expect(sheet()).toBe(before)
+    asked[0]!.land()
+    await settle()
+    expect(sheet()).toContain('bot-1.png')
+    expect(sheet()).not.toContain('#112233')
+  })
+
+  it('goes from one bot’s picture to another’s the same way', async () => {
+    showBackgroundOf(HOST, 'atlas')
+    asked[0]!.land()
+    await settle()
+    showBackgroundOf(HOST, 'nova')
+    expect(sheet()).toContain('bot-1.png')
+    asked[1]!.land()
+    await settle()
+    expect(sheet()).toContain('bot-2.png')
+    expect(sheet()).not.toContain('bot-1.png')
+  })
+
+  it('a picture that lands after another bot was opened is left out', async () => {
+    showBackgroundOf(HOST, 'atlas')
+    showBackgroundOf(HOST, 'nova')
+    asked[1]!.land()
+    await settle()
+    asked[0]!.land()
+    await settle()
+    expect(sheet()).toContain('bot-2.png')
+    showBackgroundOf(HOST, 'atlas')
+    showBackgroundOf(HOST, 'forge')
+    asked[2]!.land()
+    await settle()
+    expect(sheet()).toContain('#112233')
+    expect(sheet()).not.toContain('.png')
+  })
+
+  it('solids, gradients and the glow still change at once', () => {
+    showBackgroundOf(HOST, 'forge')
+    expect(sheet()).toContain('#112233')
+    showBackgroundOf(HOST, 'orion')
+    expect(sheet()).toBe('')
+    expect(asked).toEqual([])
+  })
+
+  it('a change to the picture already drawn shows at once, and one made while it loads is in what lands', async () => {
+    showBackgroundOf(HOST, 'atlas')
+    saveBotBackground(HOST, 'atlas', setPicture(own(1), { dim: 80 }))
+    expect(asked).toHaveLength(1)
+    asked[0]!.land()
+    await settle()
+    expect(sheet()).toContain('opacity: 0.8')
+    saveBotBackground(HOST, 'atlas', setPicture(own(1), { dim: 40 }))
+    expect(sheet()).toContain('opacity: 0.4')
+    expect(asked).toHaveLength(1)
+  })
+
+  it('a picture that can’t be read doesn’t leave the last bot’s background up', async () => {
+    showBackgroundOf(HOST, 'forge')
+    showBackgroundOf(HOST, 'atlas')
+    asked[0]!.fail()
+    await settle()
+    expect(sheet()).not.toContain('#112233')
+    expect(sheet()).toContain('bot-1.png')
+  })
+
+  it('the first paint waits for nothing, nor does a window that draws no picture', () => {
+    document.head.innerHTML = ''
+    saveBackground(own(5))
+    applyStoredBackground()
+    expect(sheet()).toContain('wallpaper.png?v=5')
+    document.documentElement.dataset.window = 'quick'
+    saveBackground(own(6))
+    expect(sheet()).toContain('wallpaper.png?v=6')
+    expect(asked).toEqual([])
   })
 })

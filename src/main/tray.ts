@@ -27,11 +27,12 @@ export function trayIconPath(file: string): string {
 /** The tooltip, and the menu's first line: how many things wait on the user. */
 export function trayLabel(waiting: number): string {
   if (waiting <= 0) return 'Conduit'
-  return waiting === 1 ? t('Conduit · 1 thing needs you') : t('Conduit · {count} things need you', { count: waiting })
+  return waiting === 1 ? t('CollaborativeIA · 1 thing needs you') : t('CollaborativeIA · {count} things need you', { count: waiting })
 }
 
 /** The Windows and Linux tray icon for the app icon picked. */
-export const trayFile = (icon: AppIconChoice) => (icon === 'light' ? 'tray-light.png' : 'tray.png')
+export const trayFile = (icon: AppIconChoice) =>
+  icon === 'light' ? 'tray-light.png' : icon === 'mark' ? 'tray-mark.png' : 'tray.png'
 
 export class ConduitTray {
   private tray: Tray | null = null
@@ -44,7 +45,8 @@ export class ConduitTray {
 
   constructor(private readonly deps: TrayDeps) {}
 
-  create(icon: AppIconChoice = 'dark'): void {
+  create(icon: AppIconChoice = 'mark'): void {
+    if (this.tray) return
     const mac = process.platform === 'darwin'
     const image = nativeImage.createFromPath(trayIconPath(mac ? 'trayTemplate.png' : trayFile(icon)))
     if (mac) image.setTemplateImage(true)
@@ -99,7 +101,7 @@ export class ConduitTray {
       Menu.buildFromTemplate([
         { label, enabled: false },
         { type: 'separator' },
-        { label: t('Open Conduit'), click: () => this.deps.showWindow() },
+        { label: t('Open CollaborativeIA'), click: () => this.deps.showWindow() },
         {
           label: t('New Chat'),
           click: () => {
@@ -127,7 +129,7 @@ export class ConduitTray {
         },
         { type: 'separator' },
         ...(this.update ? [{ label: t('Restart to Update to {version}', { version: this.update }), click: () => this.deps.installUpdate() }] : []),
-        { label: t('Quit Conduit'), click: () => this.deps.quit() }
+        { label: t('Quit CollaborativeIA'), click: () => this.deps.quit() }
       ])
     )
   }

@@ -5,6 +5,7 @@
  * as well (an HTTP status, or a JSON-RPC error code), which the window reads
  * to tell a missing route from a conflict from a failure.
  */
+import { t } from '../../shared/i18n'
 import type { RpcOutcome } from '../../shared/ipc'
 
 export class GatewayError extends Error {
@@ -21,8 +22,14 @@ export class GatewayError extends Error {
   }
 }
 
+/** Hermes' bare token for a profile its gateway doesn't serve, in words that say what to do (hermes-conduit 5233). */
+function refusalText(error: string): string {
+  if (error !== 'profile_mismatch') return error
+  return t('This connection’s gateway doesn’t serve this profile. Run hermes gateway migrate --multiplex on the host to serve every profile from one gateway, or add this profile’s own dashboard.')
+}
+
 function settled<T>(outcome: RpcOutcome<T>): T {
-  if (!outcome.ok) throw new GatewayError(outcome.error, outcome.code, outcome.reason, outcome.detail)
+  if (!outcome.ok) throw new GatewayError(refusalText(outcome.error), outcome.code, outcome.reason, outcome.detail)
   return outcome.result
 }
 
@@ -39,9 +46,13 @@ export const gateway = {
     path: string,
     body?: unknown,
     timeoutMs?: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    host?: string
   ): Promise<T> {
-    if (!signal) return settled(await window.conduit.httpOutcome<T>(method, path, body, timeoutMs))
+    if (!signal) {
+      if (host) return shownHostHttp(host)<T>(method, path, body, timeoutMs)
+      return settled(await window.conduit.httpOutcome<T>(method, path, body, timeoutMs))
+    }
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
     // The ticket names this request in main, where the signal can't go. It's random, not counted: every window
     // bundles its own copy of this module, and main keys its stops by the ticket alone.
@@ -49,7 +60,7 @@ export const gateway = {
     const stop = () => window.conduit.httpCancel(ticket)
     signal.addEventListener('abort', stop, { once: true })
     try {
-      return settled(await window.conduit.httpOutcome<T>(method, path, body, timeoutMs, undefined, ticket))
+      return settled(await window.conduit.httpOutcome<T>(method, path, body, timeoutMs, host, ticket))
     } finally {
       signal.removeEventListener('abort', stop)
     }
@@ -61,15 +72,16 @@ export type DashboardHttp = <T = unknown>(method: 'GET' | 'POST' | 'PATCH' | 'PU
 
 /**
  * Another combined dashboard's calls, through its kept connection: any read, and changes only to
- * its scheduled jobs, task board and plugin update (main's KEPT_WRITE_PATHS).
+ * its scheduled jobs, task board, plugin update and a new bot's plugin turn-on (main's KEPT_WRITE_PATHS), and New Bot
+ * made there (main's keptRpcWritable).
  */
 export function keptGateway(host: string) {
   return {
     async rpc<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
       return settled(await window.conduit.keptRpc<T>(host, method, params))
     },
-    async http<T = unknown>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
-      return settled(await window.conduit.keptHttp<T>(host, path, method === 'GET' ? undefined : method, body))
+    async http<T = unknown>(method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: string, body?: unknown, timeoutMs?: number): Promise<T> {
+      return settled(await window.conduit.keptHttp<T>(host, path, method === 'GET' ? undefined : method, body, timeoutMs))
     }
   }
 }

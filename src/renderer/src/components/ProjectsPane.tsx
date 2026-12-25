@@ -8,6 +8,8 @@ import { HideListButton } from './HideListButton'
 import { ProjectForm } from './NewProjectForm'
 import { folderStart } from '../state/projectFolders'
 import { Icon } from './icons'
+import { ProjectPins } from './ProjectPins'
+import { hasPinboard } from '../state/projectPins'
 import { HeaderMenu, useHeaderMenu, type HeaderMenuItem } from './HeaderMenu'
 import { ask, askText, tell } from '../state/dialogs'
 import { includedInAll, readLeftOut } from '../state/profileGroups'
@@ -194,6 +196,7 @@ export function ProjectsPane({ host = '', profile, profiles, connected, selected
         connected={connected}
         selectedId={selectedId}
         withProfile={withProfile}
+        pinsProfile={scope}
         isUnread={isUnread}
         runningIds={runningIds}
         menuFor={menuFor}
@@ -374,6 +377,7 @@ function ProjectPage({
   connected,
   selectedId,
   withProfile,
+  pinsProfile = null,
   isUnread,
   runningIds,
   menuFor,
@@ -388,6 +392,8 @@ function ProjectPage({
   connected: boolean
   selectedId: string | null
   withProfile: (p: Record<string, unknown>) => Record<string, unknown>
+  /** The profile the page reads in, for its pinboard's host checks (the board is the folder's, every profile's). */
+  pinsProfile?: string | null
   isUnread?: (chat: ProjectChat) => boolean
   runningIds?: Set<string>
   menuFor?: (chat: ProjectChat, projectId: string) => HeaderMenuItem[]
@@ -508,6 +514,7 @@ function ProjectPage({
         ) : null}
       </div>
       <div className="chatlist-scroll">
+        {hasPinboard(project) ? <ProjectPins folder={project.path!} profile={pinsProfile} connected={connected} /> : null}
         {!detail && !error ? <div className="empty">{t('Loading chats…')}</div> : null}
         {error ? <div className="empty">{t('Couldn’t load your chats: {error}', { error })}</div> : null}
         {detail && !lanes.length ? <div className="empty">{t('This project does not have any conversations yet.')}</div> : null}

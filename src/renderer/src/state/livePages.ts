@@ -7,10 +7,17 @@
  * (capability `pages`); a reply shows one with `::page{id="…"}`.
  */
 
+import type { Card } from './boards'
 import { searchFold } from './searchFold'
 
 export const PAGES_PATH = '/api/plugins/conduit_push/pages'
 export const PAGES_CAPABILITY = 'pages'
+/** The plugin keeps a reply's card as a page (POST /pages) and asks its live values again. */
+export const CARD_PAGES_CAPABILITY = 'card-pages'
+/** Where a kept card's state is in its page's data. */
+export const CARD_STATE_KEY = 'card-state'
+/** How old a kept card's live values may be before they're asked again, as it opens and while it stays open. */
+export const CARD_FRESH_S = 300
 /** The host's limit on a page's data, which a single value can't pass. */
 export const MAX_VALUE_BYTES = 256 * 1024
 
@@ -30,6 +37,8 @@ export interface PageSummary {
   /** The version a page opens on. */
   current: number
   versionCount: number
+  /** A card kept from a reply, or published as one, in place of HTML. */
+  card: boolean
 }
 
 export interface PageVersion {
@@ -59,7 +68,8 @@ export function parseSummary(raw: unknown): PageSummary | null {
     description: text(raw.description),
     updatedAt: seconds(raw.updated_at) || seconds(raw.created_at),
     current: whole(raw.current) ?? (numbers.length ? Math.max(...numbers) : 1),
-    versionCount: whole(raw.version_count) ?? (numbers.length || 1)
+    versionCount: whole(raw.version_count) ?? (numbers.length || 1),
+    card: raw.kind === 'card'
   }
 }
 
@@ -86,8 +96,8 @@ export function parseMeta(response: unknown): PageMeta | null {
   return { ...summary, versions }
 }
 
-/** `/pages`, or a page's route under it, as `profile`; `version` for the HTML route's `v`. */
-export function pagesPath(profile?: string | null, id?: string, part?: 'html' | 'data', key?: string, version?: number | null): string {
+/** `/pages`, or a page's route under it, as `profile`; `version` for the HTML and card routes' `v`. */
+export function pagesPath(profile?: string | null, id?: string, part?: 'html' | 'data' | 'card' | 'refresh', key?: string, version?: number | null): string {
   let path = PAGES_PATH
   for (const piece of [id, part, key]) if (piece !== undefined) path += `/${encodeURIComponent(piece)}`
   const query = new URLSearchParams()
@@ -101,6 +111,33 @@ export function pagesPath(profile?: string | null, id?: string, part?: 'html' | 
 export function parseHtml(response: unknown): string | null {
   const html = typeof response === 'string' ? response : isRow(response) ? (typeof response.html === 'string' ? response.html : typeof response.value === 'string' ? response.value : null) : null
   return html && html.trim() ? html : null
+}
+
+/** A kept card's version as the plugin draws it, and which of its live values couldn't be had again. */
+export interface KeptCard {
+  card: Card
+  markdown: string
+  filled: string[]
+  version: number
+  /** Seconds since 1970. */
+  refreshedAt: number
+  problems: string[]
+}
+
+const texts = (value: unknown): string[] => (Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [])
+
+/** `GET /pages/{id}/card` and `POST /pages/{id}/refresh`; null for an answer that isn't the plugin's. */
+export function parseKeptCard(response: unknown): KeptCard | null {
+  const raw = isRow(response) && isRow(response.page) ? response.page : null
+  if (!raw || !isRow(raw.card) || raw.card.type !== 'composed') return null
+  return {
+    card: raw.card as Card,
+    markdown: typeof raw.markdown === 'string' ? raw.markdown : '',
+    filled: texts(raw.filled),
+    version: whole(raw.version) ?? 1,
+    refreshedAt: seconds(raw.refreshed_at),
+    problems: texts(raw.problems)
+  }
 }
 
 // --- A reply's `::page{id="…"}` ---------------------------------------------------
@@ -211,7 +248,7 @@ export function ownStores(profile: string | null, all: readonly string[], bots: 
 // --- A page's storage ---------------------------------------------------------------
 
 /** A dashboard call for one page's store; throws with the status as `code`, as the gateway does. */
-export type PageHttp = (method: 'GET' | 'PUT' | 'DELETE', path: string, body?: unknown) => Promise<unknown>
+export type PageHttp = (method: 'GET' | 'PUT' | 'DELETE' | 'POST', path: string, body?: unknown) => Promise<unknown>
 
 /** The codes a page's promise rejects with, as on the phone. */
 export type StorageRefusal = 'bad_request' | 'bad_key' | 'too_large' | 'read_only' | 'gone' | 'unavailable'
@@ -231,14 +268,13 @@ const refusalOf = (error: unknown): StorageRefusal => {
 }
 
 /**
- * A page's data as its views share it: read from the host once, changed on the
+ * A page's data as its views share it: read once per drawing, changed on the
  * host first, so what it holds is what the host took. A reply's card and its
  * full screen view hold the same one, so the card shows what was saved full
  * screen; a read waits for the changes still on their way.
  */
 export class PageData {
-  private data: Record<string, unknown> | null = null
-  private reading: Promise<Record<string, unknown>> | null = null
+  private data: Promise<Record<string, unknown>> | null = null
   private changes: Promise<unknown> = Promise.resolve()
 
   constructor(
@@ -246,6 +282,11 @@ export class PageData {
     private readonly profile: string | undefined,
     private readonly http: PageHttp
   ) {}
+
+  /** The next frame reads afresh, still waiting for any saves from the last one. */
+  invalidate(): void {
+    this.data = null
+  }
 
   /** The data, once every change asked before this has landed or failed. */
   async read(): Promise<Record<string, unknown>> {
@@ -273,17 +314,20 @@ export class PageData {
 
   /** Read from the host the first time it's asked for; calls that ask together share the read. */
   private loaded(): Promise<Record<string, unknown>> {
-    if (this.data) return Promise.resolve(this.data)
-    this.reading ??= this.http('GET', pagesPath(this.profile, this.pageId, 'data'))
-      .then(response => {
-        const data = isRow(response) && isRow(response.data) ? { ...response.data } : {}
-        this.data = data
-        return data
-      })
-      .finally(() => {
-        this.reading = null
-      })
-    return this.reading
+    if (this.data) return this.data
+    const read = this.http('GET', pagesPath(this.profile, this.pageId, 'data')).then(response => {
+      // A null-prototype object, so a `__proto__` key the host keeps is an ordinary key here too: assigning it on a
+      // plain object would run the prototype setter, and `get` and `keys` would never see what was saved.
+      const data: Record<string, unknown> = Object.create(null)
+      if (isRow(response) && isRow(response.data)) Object.assign(data, response.data)
+      return data
+    })
+    this.data = read
+    // A failed read can be retried. An older frame's late failure can't drop the newer read.
+    void read.catch(() => {
+      if (this.data === read) this.data = null
+    })
+    return read
   }
 }
 

@@ -603,7 +603,7 @@ export class ProviderService {
 
   async startSignIn(providerID: string): Promise<SignIn> {
     const signIn = parseSignIn(await this.request('POST', named(`/api/providers/oauth/${component(providerID)}/start`, SHARED_PROFILE), {}))
-    if (!signIn) throw new Error(t('Hermes gave an answer Conduit didn’t expect. Update Hermes and try again.'))
+    if (!signIn) throw new Error(t('Hermes gave an answer CollaborativeIA didn’t expect. Update Hermes and try again.'))
     return signIn
   }
 

@@ -55,7 +55,7 @@ export interface StepSummaries {
 }
 
 /** A chat's step summaries: the saved ones, an automatic one for each finished turn when switched on, and Explain. */
-export function useStepSummaries(state: TranscriptState, sessionId: string | undefined, profile: string | undefined): StepSummaries {
+export function useStepSummaries(state: TranscriptState, sessionId: string | undefined, profile: string | undefined, foldNotes = false): StepSummaries {
   const scope = summaryScope(useContext(SummaryHost), profile)
   const [, setVersion] = useState(0)
   const asking = useRef(new Set<string>())
@@ -145,13 +145,13 @@ export function useStepSummaries(state: TranscriptState, sessionId: string | und
     const finished = wasRunning.current && !state.running
     wasRunning.current = state.running
     if (!finished || !available || !summariesEnabled()) return
-    const run = lastRun(state.items)
+    const run = lastRun(state.items, foldNotes)
     const key = run ? runKey(run) : null
     if (!run || !key || !isAsked(run, summaryMaxSteps()) || asked.current.has(key) || savedSummary(scope, key)) return
     asked.current.add(key)
     const tools = run.filter(s => s.kind === 'tool').length
     void ask(key, question(languageName(language()), words(tools)))
-  }, [available, state.running, state.items, scope, ask])
+  }, [available, state.running, state.items, scope, ask, foldNotes])
 
   return {
     summary: steps => {

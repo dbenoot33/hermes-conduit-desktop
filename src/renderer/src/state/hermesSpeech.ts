@@ -18,7 +18,7 @@
  */
 import { t } from '../../../shared/i18n'
 import { withProfile } from './callSettings'
-import { configPath, inTurn, readConfig, withValue, valueAt, type Http } from './profileConfig'
+import { inTurn, putConfigChanges, readConfig, withValue, valueAt, type Http } from './profileConfig'
 import { isMissingRoute } from './providers'
 
 type Row = Record<string, unknown>
@@ -191,7 +191,7 @@ const TTS_VOICES: Record<string, string[]> = {
 TTS_VOICES.nous = TTS_VOICES.openai!
 
 const endpointHelp = (provider: string) =>
-  t('Optional {provider}-compatible speech endpoint Hermes should call (for example https://your-host/v1). Leave blank for the provider default. This does not change the server Conduit connects to.', { provider })
+  t('Optional {provider}-compatible speech endpoint Hermes should call (for example https://your-host/v1). Leave blank for the provider default. This does not change the server CollaborativeIA connects to.', { provider })
 
 /**
  * A provider's settings, with the keys Hermes reads (the phone's typedFields):
@@ -302,10 +302,10 @@ export function saveFields(http: Http, profile: string, fields: SpeechField[], v
       try {
         await http('POST', withProfile(CONFIG_UNSET_PATH, profile), { keys: cleared })
       } catch (e) {
-        throw isMissingRoute(e) ? new Error(t('Update the Conduit plugin on your Hermes host to clear this setting.')) : e
+        throw isMissingRoute(e) ? new Error(t('Update the CollaborativeIA plugin on your Hermes host to clear this setting.')) : e
       }
     }
-    if (fields.some(f => f.key in values && values[f.key]!.trim())) await http('PUT', configPath(profile), { config: withFields(config, fields, values), profile })
+    if (fields.some(f => f.key in values && values[f.key]!.trim())) await putConfigChanges(http, profile, config, withFields(config, fields, values))
   })
 }
 
@@ -313,7 +313,7 @@ export function saveFields(http: Http, profile: string, fields: SpeechField[], v
 export function saveProvider(http: Http, profile: string, kind: SpeechKind, id: string): Promise<void> {
   return inTurn(async () => {
     const config = await readConfig(http, profile)
-    await http('PUT', configPath(profile), { config: withProvider(config, kind, id), profile })
+    await putConfigChanges(http, profile, config, withProvider(config, kind, id))
     // After the save, so one that fails leaves the old provider with its routing. A plugin without the route leaves it, as before.
     if (valueAt(config, `${kind}.use_gateway`) !== undefined)
       await http('POST', withProfile(CONFIG_UNSET_PATH, profile), { keys: [`${kind}.use_gateway`] }).catch(e => {

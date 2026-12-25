@@ -17,7 +17,7 @@ export function reachMethods(platform: string): ReachMethod[] {
   return [
     {
       title: t('Same network as Hermes'),
-      detail: t('Use this when Conduit and the Hermes machine are on the same home or local network.'),
+      detail: t('Use this when CollaborativeIA and the Hermes machine are on the same home or local network.'),
       needs: [
         t('The Hermes dashboard is running.'),
         t('You can sign in to the Hermes dashboard.'),
@@ -28,7 +28,7 @@ export function reachMethods(platform: string): ReachMethod[] {
       ...(platform === 'darwin'
         ? {
             note: t(
-              'On a Mac, Conduit needs Local Network access: turn it on in System Settings > Privacy & Security > Local Network. If Conduit isn’t listed, add it there (macOS 27.2 or later); if it’s gone when you reopen Settings, reinstall Conduit and add it again. On older macOS only a reset clears a refusal macOS saved earlier. Tailscale or an HTTPS domain still works.'
+              'On a Mac, CollaborativeIA needs Local Network access: turn it on in System Settings > Privacy & Security > Local Network. If CollaborativeIA isn’t listed, add it there (macOS 27.2 or later); if it’s gone when you reopen Settings, reinstall CollaborativeIA and add it again. On older macOS only a reset clears a refusal macOS saved earlier. Tailscale or an HTTPS domain still works.'
             )
           }
         : {})
@@ -43,9 +43,9 @@ export function reachMethods(platform: string): ReachMethod[] {
         t('Both are signed in to the same tailnet.'),
         t('The Hermes dashboard is running.'),
         t('Hermes configures Tailscale Serve for the dashboard.'),
-        t('Hermes tells you the address to enter into Conduit.')
+        t('Hermes tells you the address to enter into CollaborativeIA.')
       ],
-      note: t('Conduit never installs or configures Tailscale, and it doesn’t assume an address or port — Hermes tells you what to use.')
+      note: t('CollaborativeIA never installs or configures Tailscale, and it doesn’t assume an address or port — Hermes tells you what to use.')
     },
     {
       title: t('Use your existing HTTPS domain'),
@@ -57,7 +57,7 @@ export function reachMethods(platform: string): ReachMethod[] {
         t('Any path prefix your proxy uses.'),
         t('A way to sign in to the dashboard.')
       ],
-      note: t('Conduit will not ask you to expose a raw public port, create firewall rules, or bypass certificate checks.')
+      note: t('CollaborativeIA will not ask you to expose a raw public port, create firewall rules, or bypass certificate checks.')
     }
   ]
 }

@@ -18,14 +18,17 @@ import { DialogHost } from './components/Dialogs'
 import './styles/theme.css'
 import './styles/app.css'
 import './styles/plugins.css'
+import './styles/press.css'
 import { setLanguage } from '@shared/i18n'
 import { applyStoredAppearance } from './state/appearance'
 import { applyStoredPluginTheme } from './plugins/themes'
 import { applyStoredBackground, dropMissingPicture } from './state/background'
+import { keepLoopsOnBeat } from './state/motionBeat'
 import { installMouseBack } from './state/mouseBack'
 import { watchScrolling } from './state/scrollbars'
 import { installTooltips } from './state/tooltips'
 import { followChatWidth } from './state/chatWidth'
+import { followVocabularyHost } from './state/dictationVocabulary'
 import { keepStorageBackedUp } from './state/storageBackup'
 import { windowButtons } from './state/windowButtons'
 import { PetWindow } from './components/PetWindow'
@@ -36,7 +39,7 @@ keepStorageBackedUp()
 setLanguage(window.conduit.language.resolved)
 document.documentElement.lang = window.conduit.language.resolved
 document.documentElement.dataset.platform = window.conduit.platform
-// macOS 27's larger traffic lights take more room above the rail (desktop issue 1576).
+// From macOS 26 the larger traffic lights take more room above the rail (desktop issue 1576).
 const buttons = windowButtons(window.conduit.platform, window.conduit.systemVersion)
 if (buttons) document.documentElement.dataset.windowButtons = buttons
 applyStoredAppearance()
@@ -48,6 +51,8 @@ void dropMissingPicture()
 watchScrolling()
 // Every control's title shows as the app's own tooltip, not the system's (state/tooltips.ts).
 installTooltips()
+// Looping animations move together, 30 times a second, so a video beside them keeps playing (state/motionBeat.ts).
+keepLoopsOnBeat()
 // The mouse's back button goes back from any page or sheet with a Back.
 installMouseBack()
 // The quick ask window follows an accent or text style picked in the main one.
@@ -95,6 +100,9 @@ window.conduit.setRailSections?.(pinnedSections(readRailLayout()))
 // Every page draws the chat at the width Settings › Chat width keeps, and follows a change another window makes:
 // the main window, a chat in its own window, a docked room or Pulse.
 followChatWidth()
+
+// Every page uses its own dashboard's dictation words and corrections (issue 4858).
+followVocabularyHost()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

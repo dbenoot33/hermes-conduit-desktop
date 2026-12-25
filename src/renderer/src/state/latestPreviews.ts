@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from 'react'
 import { t } from '../../../shared/i18n'
 import type { Bot } from './bots'
 import type { ChatRow } from './chats'
+import { silenceShown } from './silence'
 import { plainLine, previewText } from './text'
 
 export const LATEST_PREVIEW_PATH = '/api/plugins/conduit_push/sessions/latest-preview'
@@ -53,7 +54,7 @@ export function parseLatestPreviews(body: unknown): Record<string, LatestPreview
 /** An answer as the row's line: plain, one line, "You: …" for the user's own; undefined when nothing is left. */
 export function latestLine(preview: LatestPreview | null | undefined): string | undefined {
   if (!preview) return undefined
-  const text = plainLine(previewText(preview.text), 240)
+  const text = plainLine(previewText(preview.fromUser ? preview.text : silenceShown(preview.text)), 240)
   if (!text) return undefined
   return preview.fromUser ? t('You: {text}', { text }) : text
 }

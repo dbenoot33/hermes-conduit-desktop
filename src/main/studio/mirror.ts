@@ -186,6 +186,7 @@ export function actRefusal(op: string, answer: unknown): string | null {
   }
   if (answer === null && (op === 'answer' || op === 'change-edit' || op === 'decline-asset')) return 'That’s no longer in the film.'
   if (answer === null && op === 'submit') return 'Nothing was waiting to be sent.'
+  if (answer === false && op === 'approve-asset') return 'That’s no longer in the film.'
   if (answer === 0 && op === 'approve-cut') return 'Nothing in the Working Cut was left to approve.'
   return null
 }

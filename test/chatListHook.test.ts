@@ -3,6 +3,7 @@ import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderHook, settle } from './hookHarness'
 import { useChatList } from '../src/renderer/src/state/useChatList'
+import { CHANGE_READ_GAP_MS } from '../src/renderer/src/state/visibility'
 
 type Listener = (event: { type: string }) => void
 let pages: unknown[] = []
@@ -13,6 +14,8 @@ beforeEach(() => {
   pages = []
   listeners = []
   localStorage.clear()
+  // The window in front: change reads coalesce to one a gap (issue 2102).
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   ;(window as unknown as { conduit: unknown }).conduit = {
     httpOutcome: async (_method: string, path: string) =>
       path.includes('archived=only') ? { ok: true, result: { sessions: [] } } : { ok: true, result: pages.shift() ?? { sessions: [] } },
@@ -22,14 +25,17 @@ beforeEach(() => {
     }
   }
 })
-afterEach(() => vi.useRealTimers())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
 
 const page = (...titles: string[]) => ({ sessions: titles.map((title, i) => ({ id: `s${i}`, title, last_active: 100 - i, message_count: 2 })) })
 
 async function changed() {
   act(() => listeners.forEach(l => l({ type: 'sessions.changed' })))
   await act(async () => {
-    vi.advanceTimersByTime(400)
+    vi.advanceTimersByTime(CHANGE_READ_GAP_MS)
   })
   await settle()
 }

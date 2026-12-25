@@ -12,6 +12,7 @@ import { baseName } from './text'
 import { isPulseAddedLine, withoutPulseAddedAmongWords } from './pulseAdded'
 import { splitWorkLinks } from './workLinks'
 import { withoutDesktopCards } from './desktopCards'
+import { closesFence, mayHoldReplyCard, opensReplyCard, replyCardTitle } from './replyCardBlocks'
 
 export type ReplyBlock =
   | { kind: 'markdown'; text: string }
@@ -23,6 +24,8 @@ export type ReplyBlock =
   | { kind: 'board'; id: string }
   /** A Live Page the reply shows with `::page{id="…"}` (livePages.ts); `version` when it names one. */
   | { kind: 'livePage'; id: string; version: number | null }
+  /** A card the reply writes as a `ui` block (replyCards.ts); `complete` once its fence closed. */
+  | { kind: 'card'; markup: string; complete: boolean }
 
 /** The plugin's board line, after the phone's TranscriptDirectives: at a word's start, its id `cb-` and 12 hex digits. */
 const BOARD_LINE = /(?:^|(?<=\s))::conduit-board\{\s*id="(cb-[0-9a-f]{12})"\s*\}/g
@@ -197,7 +200,7 @@ export function tableLines(lines: readonly string[]): Set<number> {
  */
 export function splitReply(text: string, boards?: ReadonlySet<string>): ReplyBlock[] {
   const left = boards?.size && text.includes('::conduit-board{') ? new Set(boards) : null
-  if (!left && !/MEDIA:/i.test(text) && !text.includes('::preview') && !text.includes('::page{') && !DIRECTIVES.some(d => text.includes(d)) && !/^ {0,3}</m.test(text))
+  if (!left && !/MEDIA:/i.test(text) && !text.includes('::preview') && !text.includes('::page{') && !DIRECTIVES.some(d => text.includes(d)) && !/^ {0,3}</m.test(text) && !mayHoldReplyCard(text))
     return [{ kind: 'markdown', text }]
   const blocks: ReplyBlock[] = []
   let run: string[] = []
@@ -216,6 +219,15 @@ export function splitReply(text: string, boards?: ReadonlySet<string>): ReplyBlo
     if (fence) {
       run.push(rawLine)
       if (fenceMatch && fenceMatch[1]!.startsWith(fence)) fence = null
+      continue
+    }
+    const opened = fenceMatch ? opensReplyCard(rawLine) : null
+    if (opened) {
+      let end = index + 1
+      while (end < lines.length && !closesFence(lines[end]!, opened)) end++
+      flush()
+      blocks.push({ kind: 'card', markup: lines.slice(index + 1, end).join('\n'), complete: end < lines.length })
+      index = end
       continue
     }
     if (fenceMatch) {
@@ -375,7 +387,7 @@ export function withoutBoardLines(text: string): string {
  * stay out of a selection and a passage search (NOT_REPLY_TEXT) are left out here, each by its own rule. A board
  * line and the Pulse line go as withoutBoardLines leaves them; a work link becomes its ref, or nothing, as
  * splitWorkLinks draws it; a Desktop card directive goes as withoutDesktopCards leaves it; and a file tag, a
- * `::preview`, a reply's HTML page and its delivery directives go with splitReply's blocks, keeping only Markdown.
+ * `::preview`, a reply's HTML page, a card it writes and its delivery directives go with splitReply's blocks, keeping only Markdown.
  */
 export function withoutDrawnCards(text: string): string {
   let words = withoutBoardLines(text)
@@ -472,7 +484,9 @@ export function namingFiles(given: string): string {
           ? ''
           : block.kind === 'page' || block.kind === 'livePage'
             ? '(a page in the chat)'
-            : `${block.kind === 'media' && block.alt ? `${block.alt} ` : ''}(a file in the chat: ${fileName(block.path)})`
+            : block.kind === 'card'
+              ? `(a card in the chat${replyCardTitle(block.markup) ? `: ${replyCardTitle(block.markup)}` : ''})`
+              : `${block.kind === 'media' && block.alt ? `${block.alt} ` : ''}(a file in the chat: ${fileName(block.path)})`
     )
     .join('\n')
 }

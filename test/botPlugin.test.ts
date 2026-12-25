@@ -98,7 +98,7 @@ describe('turnOnPluginForNewBot', () => {
       throw new Error('Hermes refused to turn the plugin on: recalled')
     })
     expect(await turnOnPluginForNewBot(http, 'furina', true)).toBe(
-      "The Conduit plugin wasn't turned on for this agent: Hermes refused to turn the plugin on: recalled Edit the agent to try again."
+      "The CollaborativeIA plugin wasn't turned on for this agent: Hermes refused to turn the plugin on: recalled Edit the agent to try again."
     )
   })
   it("gives the host steps where the dashboard can't turn it on", async () => {
@@ -112,13 +112,13 @@ describe('turnOnPluginForNewBot', () => {
     const managed = host(
       false,
       () => {
-        throw new Error("The host manages the Conduit plugin, so it can't be turned on for profiles from Conduit")
+        throw new Error("The host manages the CollaborativeIA plugin, so it can't be turned on for profiles from Conduit")
       },
       false,
       true
     )
     const warning = await turnOnPluginForNewBot(managed.http, 'furina', true)
-    expect(warning).toContain('The host manages the Conduit plugin')
+    expect(warning).toContain('The host manages the CollaborativeIA plugin')
     expect(warning).not.toContain('config.yaml')
     expect(managed.calls).toContain(`POST ${BOT_PLUGIN_PATH}`)
   })

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { forgetTranscriptHosts, forgetTranscripts, hasKeptTranscript, keepReadAhead, keepTranscript, keptOlderAt, keptTranscript, TRANSCRIPT_CACHE_SIZE } from '../src/renderer/src/state/transcriptCache'
+import { forgetOlderPages, forgetTranscript, forgetTranscriptHosts, forgetTranscripts, hasKeptTranscript, keepReadAhead, keepTranscript, keptOlderAt, keptTranscript, TRANSCRIPT_CACHE_SIZE } from '../src/renderer/src/state/transcriptCache'
 import type { TranscriptState } from '../src/renderer/src/state/transcript'
 
 const state = (text: string, extra: Partial<TranscriptState> = {}): TranscriptState => ({
@@ -23,7 +23,7 @@ describe('the transcripts kept for coming back', () => {
     expect(keptTranscript('s1', 'zhongli')).toBeNull()
   })
 
-  it('forgets only the dropped dashboard’s chats, and keeps six for each', () => {
+  it('forgets only one dashboard’s chats, and keeps six for each', () => {
     const there = state('there')
     keepTranscript('s1', undefined, state('here'), A)
     keepTranscript('s1', undefined, there, B)
@@ -34,6 +34,19 @@ describe('the transcripts kept for coming back', () => {
     expect(keptTranscript('s1', undefined, B)).toBe(there)
     expect(keptTranscript('a0', undefined, A)).toBeNull()
     expect(keptTranscript('a2', undefined, A)).not.toBeNull()
+  })
+
+  it('keeps a dropped dashboard’s chats without the pages read back in them, and lets a deleted one go', () => {
+    const here = state('here')
+    keepTranscript('s1', undefined, here, A, { offset: 40, more: true })
+    keepTranscript('s1', undefined, state('there'), B, { offset: 40, more: true })
+    forgetOlderPages(A)
+    expect(keptTranscript('s1', undefined, A)).toBe(here)
+    expect(keptOlderAt('s1', undefined, A)).toBeNull()
+    expect(keptOlderAt('s1', undefined, B)).toEqual({ offset: 40, more: true })
+    forgetTranscript('s1', undefined, A)
+    expect(hasKeptTranscript('s1', undefined, A)).toBe(false)
+    expect(hasKeptTranscript('s1', undefined, B)).toBe(true)
   })
 
   it('lets a dashboard no longer saved take its chats with it', () => {

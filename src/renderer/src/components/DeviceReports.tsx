@@ -54,16 +54,16 @@ export function CrashReportBanner() {
       <span className="report-banner-text">
         <strong>
           {asked[0]!.kind === 'hang'
-            ? t('Conduit froze last time')
+            ? t('CollaborativeIA froze last time')
             : asked[0]!.process === 'window'
-              ? t('Conduit closed unexpectedly last time')
-              : t('Part of Conduit stopped unexpectedly')}
+              ? t('CollaborativeIA closed unexpectedly last time')
+              : t('Part of CollaborativeIA stopped unexpectedly')}
         </strong>{' '}
         {phase === 'sending'
           ? t('Sending the report…')
           : phase === 'failed'
             ? t('Couldn’t send the report')
-            : t('Send the report to Conduit’s developer? It shows where the app stopped, never your messages.')}
+            : t('Send the report to CollaborativeIA’s developer? It shows where the app stopped, never your messages.')}
       </span>
       <button disabled={phase === 'sending'} onClick={() => void send()}>
         {phase === 'failed' ? t('Try Again') : t('Send')}

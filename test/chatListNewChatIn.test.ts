@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { newChatProfiles } from '../src/renderer/src/state/profileGroups'
+import { mixedBotKey } from '../src/renderer/src/state/botOrder'
 
 vi.mock('../src/renderer/src/gateway', () => ({
   gateway: { http: async () => ({ ok: true }) },
@@ -100,6 +101,65 @@ describe('New Chat under All (issue 394)', () => {
     act(() => plus(host).click())
     expect(host.querySelector('.header-menu')).toBeNull()
     expect(onNewChat).toHaveBeenCalledWith('furina')
+    act(() => root.unmount())
+  })
+
+  it('offers every combined dashboard’s profiles, and starts the chat on the one picked', async () => {
+    const ownBots = [bot('default', true), bot('work')]
+    const tiles = [
+      { key: mixedBotKey('https://own', 'default'), host: 'https://own', bot: ownBots[0], own: true },
+      { key: mixedBotKey('https://own', 'work'), host: 'https://own', bot: ownBots[1], own: true },
+      { key: mixedBotKey('https://far', 'research'), host: 'https://far', bot: bot('research'), own: false }
+    ]
+    const far = { letter: 'F', color: '#123456', name: 'Far' }
+    const tileBadge = (tile: { host: string }) => (tile.host === 'https://far' ? far : null)
+    const onNewChat = vi.fn()
+    const { host, root } = await renderList({ bots: ownBots, profileTiles: tiles, tileBadge, profile: null, onNewChat })
+    act(() => plus(host).click())
+    const lines = [...host.querySelectorAll('.header-menu button[role="menuitem"]')] as HTMLButtonElement[]
+    expect(lines.map(b => b.textContent)).toEqual(['Default', 'Work', 'FResearch'])
+    expect(lines[2].title).toBe('Research · Far')
+    act(() => lines[2].click())
+    expect(onNewChat).toHaveBeenCalledWith('research', 'https://far')
+    act(() => root.unmount())
+  })
+
+  it('starts a chat in another dashboard’s profile picked in the column', async () => {
+    const ownBots = [bot('default', true), bot('work')]
+    const tiles = [
+      { key: mixedBotKey('https://own', 'default'), host: 'https://own', bot: ownBots[0], own: true },
+      { key: mixedBotKey('https://own', 'work'), host: 'https://own', bot: ownBots[1], own: true },
+      { key: mixedBotKey('https://far', 'research'), host: 'https://far', bot: bot('research'), own: false }
+    ]
+    const onNewChat = vi.fn()
+    const { host, root } = await renderList({
+      bots: ownBots,
+      profileTiles: tiles,
+      profile: null,
+      otherProfile: { host: 'https://far', name: 'research' },
+      onNewChat
+    })
+    act(() => plus(host).click())
+    expect(host.querySelector('.header-menu')).toBeNull()
+    expect(onNewChat).toHaveBeenCalledWith('research', 'https://far')
+    act(() => root.unmount())
+  })
+
+  it('keeps another dashboard’s profile when Show in All leaves out this dashboard’s same-named one', async () => {
+    localStorage.setItem('conduit.allProfiles.leftOut', JSON.stringify(['default']))
+    const ownBots = [bot('default', true), bot('work')]
+    const tiles = [
+      { key: mixedBotKey('https://own', 'default'), host: 'https://own', bot: ownBots[0], own: true },
+      { key: mixedBotKey('https://own', 'work'), host: 'https://own', bot: ownBots[1], own: true },
+      { key: mixedBotKey('https://far', 'default'), host: 'https://far', bot: bot('default', true), own: false }
+    ]
+    const onNewChat = vi.fn()
+    const { host, root } = await renderList({ bots: ownBots, profileTiles: tiles, profile: null, onNewChat })
+    act(() => plus(host).click())
+    const lines = [...host.querySelectorAll('.header-menu button[role="menuitem"]')] as HTMLButtonElement[]
+    expect(lines.map(b => b.textContent)).toEqual(['Default', 'Work'])
+    act(() => lines[0].click())
+    expect(onNewChat).toHaveBeenCalledWith('default', 'https://far')
     act(() => root.unmount())
   })
 })

@@ -12,6 +12,16 @@ export interface ModelProviderRow {
   is_current?: boolean | null
   unavailable_models?: string[] | null
   aliases?: string[] | null
+  /** What Hermes says of each model, by id. */
+  capabilities?: Record<string, ModelCapabilities | null> | null
+}
+
+/** What narrows a model's reasoning levels; Hermes leaves both out for one that takes the full ladder. */
+export interface ModelCapabilities {
+  /** The levels the model declares it takes, by config.yaml or Hermes' own list of local models, "none" for Off among them. */
+  reasoning_efforts?: string[] | null
+  /** False on a route that refuses Off. */
+  can_disable_reasoning?: boolean | null
 }
 
 /** Lowest first; Hermes turns reasoning off with "none". */
@@ -37,6 +47,35 @@ export function shownLevels(levels: readonly string[], value: string): readonly 
   const known = REASONING_LEVELS as readonly string[]
   if (!known.includes(value)) return [...levels, value]
   return known.filter(level => level === value || levels.includes(level)).concat(levels.filter(level => !known.includes(level)))
+}
+
+/**
+ * The levels of `levels` a model takes on its provider's route, in their
+ * order: the ones it declares, less Off where the route refuses it. Where it
+ * declares none, or none that a setting offers, the rest of them, never an Off
+ * the route refuses (the phone's ProviderInfo.reasoningLevels).
+ */
+export function offeredLevels(levels: readonly string[], row: ModelProviderRow | undefined, model: string | null | undefined): readonly string[] {
+  const id = model?.trim() ?? ''
+  const all = row?.capabilities ?? {}
+  const caps = all[id] ?? Object.entries(all).find(([name]) => name.toLowerCase() === id.toLowerCase())?.[1]
+  const efforts = (caps?.reasoning_efforts ?? []).map(effort => effort.toLowerCase())
+  const allowed = caps?.can_disable_reasoning === false ? levels.filter(level => level !== 'none') : levels
+  const declared = allowed.filter(level => efforts.includes(level))
+  return declared.length ? declared : allowed
+}
+
+/**
+ * Where one step up or down from `value` lands among `levels`, by index and
+ * unclamped: from a level that isn't offered, the nearest offered one on that
+ * side.
+ */
+export function steppedIndex(levels: readonly string[], value: string, by: 1 | -1): number {
+  const index = levels.indexOf(value)
+  if (index >= 0) return index + by
+  const known = REASONING_LEVELS as readonly string[]
+  const under = levels.filter(level => known.indexOf(level) < known.indexOf(value)).length
+  return by > 0 ? under : under - 1
 }
 
 export function reasoningTitle(level: string): string {
@@ -136,12 +175,17 @@ export function providersIncludingCurrent(
 
 /**
  * The listed row for a provider the session names by its slug, display name
- * or an alias, in any case. Rows are keyed by slug, so a session's provider
- * is read through this before it is compared with one.
+ * or an alias, in any case: the one with that slug before one it's an alias
+ * of (the phone's row(named:)). Rows are keyed by slug, so a session's
+ * provider is read through this before it is compared with one.
  */
 export function listedProviderRow(providers: ModelProviderRow[], provider: string | null | undefined): ModelProviderRow | undefined {
   const wanted = provider?.trim().toLowerCase()
-  return wanted ? providers.find(row => [row.slug, row.name, ...(row.aliases ?? [])].some(name => name.toLowerCase() === wanted)) : undefined
+  if (!wanted) return undefined
+  return (
+    providers.find(row => row.slug.toLowerCase() === wanted) ??
+    providers.find(row => [row.name, ...(row.aliases ?? [])].some(name => name.toLowerCase() === wanted))
+  )
 }
 
 /** A provider's models less the ones Hermes lists as unavailable: the only ones any list shows. */

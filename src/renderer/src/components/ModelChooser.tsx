@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { t } from '@shared/i18n'
-import { groupModels, reasoningLabel, reasoningWord, shownLevels, typedModelId, typedModelProviders, type ModelProviderRow } from '../state/models'
+import { groupModels, listedProviderRow, offeredLevels, reasoningLabel, reasoningWord, shownLevels, typedModelId, typedModelProviders, type ModelProviderRow } from '../state/models'
 import { ModelCard, PickRow, ProviderHeader, QuickPickTiles, ReasoningSteps, TypedIdRow } from './ModelSheet'
 import { isPinned, pinnedRows, recentRows } from '../state/modelQuickPicks'
 import { chooserLines, chooserListed, chooserPick, chooserValue, providerStartsOpen } from '../state/modelChooser'
@@ -211,7 +211,7 @@ function ModelChooserPage({
                 </>
               }
             >
-              {reasoning ? <ReasoningChoice reasoning={reasoning} /> : null}
+              {reasoning ? <ReasoningChoice reasoning={reasoning} row={listedProviderRow(providers ?? [], current?.provider)} model={current?.model} /> : null}
             </ModelCard>
             <label className="model-search-field">
               <Icon name="search" />
@@ -299,14 +299,16 @@ function ModelChooserPage({
  * its inherit choice, where it has one, under them. A saved level the page
  * doesn't list stays, in its place among the levels (Off before Min, not
  * after Ultra), so the step's place line reads true; one Conduit doesn't know
- * goes last.
+ * goes last. Of those, only the ones the pick takes are steps; a saved level
+ * it doesn't take is named above them. The setting's default choice keeps them
+ * all: which model that runs on isn't the page's to know.
  */
-function ReasoningChoice({ reasoning }: { reasoning: ChooserReasoning }) {
+function ReasoningChoice({ reasoning, row, model }: { reasoning: ChooserReasoning; row?: ModelProviderRow; model?: string }) {
   const value = reasoningWord(reasoning.value)
-  const levels = shownLevels(reasoning.levels, value)
+  const levels = offeredLevels(shownLevels(reasoning.levels, value), row, model)
   return (
     <>
-      <ReasoningSteps levels={levels} value={value} disabled={reasoning.disabled} unsetTitle={reasoning.inheritLabel} onPick={reasoning.onChange} />
+      <ReasoningSteps levels={levels} value={value} disabled={reasoning.disabled} unsetTitle={value ? undefined : reasoning.inheritLabel} onPick={reasoning.onChange} />
       {reasoning.inheritLabel ? (
         <button
           className={`model-inherit${!reasoning.value ? ' on' : ''}`}

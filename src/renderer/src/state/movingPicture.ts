@@ -89,7 +89,10 @@ async function videoFrames(file: Blob): Promise<Frame[]> {
 }
 
 /** An animated picture's frames up to 3 s, through the browser's decoder; one frame for a still. */
-async function pictureFrames(file: Blob): Promise<Frame[]> {
+const pictureFrames = (file: Blob): Promise<Frame[]> => decoded(file, MAX_SECONDS * 1000, image => createImageBitmap(image))
+
+/** Each frame of a picture up to `limit` ms, as `keep` keeps it; none where the browser can't decode them. */
+async function decoded(file: Blob, limit: number, keep: (image: VideoFrame) => Promise<ImageBitmap>): Promise<Frame[]> {
   const Decoder = (globalThis as { ImageDecoder?: new (init: { data: ReadableStream; type: string }) => ImageDecoderLike }).ImageDecoder
   if (!Decoder) return []
   const decoder = new Decoder({ data: file.stream(), type: file.type || 'image/gif' })
@@ -98,11 +101,11 @@ async function pictureFrames(file: Blob): Promise<Frame[]> {
     const count = decoder.tracks.selectedTrack?.frameCount ?? 1
     const frames: Frame[] = []
     let elapsed = 0
-    for (let i = 0; i < count && elapsed < MAX_SECONDS * 1000; i++) {
+    for (let i = 0; i < count && elapsed < limit; i++) {
       const { image } = await decoder.decode({ frameIndex: i })
       // A frame with no delay of its own shows for 0.1 s, as browsers and the phone play it.
       const ms = image.duration ? Math.max(20, image.duration / 1000) : 100
-      frames.push({ image: await createImageBitmap(image), width: image.displayWidth, height: image.displayHeight, ms })
+      frames.push({ image: await keep(image), width: image.displayWidth, height: image.displayHeight, ms })
       image.close()
       elapsed += ms
     }
@@ -110,6 +113,53 @@ async function pictureFrames(file: Blob): Promise<Frame[]> {
   } finally {
     decoder.close()
   }
+}
+
+/** A moving face's frames at `edge` px square, and when each ends in its loop, in ms. */
+export interface FaceFrames {
+  images: ImageBitmap[]
+  ends: number[]
+}
+
+/** The frame of a loop showing at `now`. */
+export function frameShowing(ends: readonly number[], now: number): number {
+  const at = now % ends[ends.length - 1]!
+  return ends.findIndex(end => at < end)
+}
+
+/** The most of a picture a face keeps: one made here is 3 s, a GIF set from elsewhere can be any length. */
+const FACE_SECONDS = 10
+
+const faces = new Map<string, Promise<FaceFrames | null>>()
+
+/** A moving picture's frames for a face to draw itself (MovingFace); null when the browser can't take it apart. */
+export function faceFrames(url: string, edge: number): Promise<FaceFrames | null> {
+  const key = `${edge} ${url}`
+  let face = faces.get(key)
+  if (!face) {
+    face = (async () => {
+      const file = blobOf(url)
+      if (!file) return null
+      const frames = await decoded(file, FACE_SECONDS * 1000, image => {
+        const { displayWidth: w, displayHeight: h } = image
+        const side = Math.min(w, h)
+        return createImageBitmap(image, (w - side) / 2, (h - side) / 2, side, side, { resizeWidth: edge, resizeHeight: edge, resizeQuality: 'high' })
+      })
+      if (frames.length < 2) return null
+      let end = 0
+      return { images: frames.map(f => f.image as ImageBitmap), ends: frames.map(f => (end += f.ms)) }
+    })().catch(() => null)
+    faces.set(key, face)
+    // As many as the stills: a face still drawing an old one holds on to it.
+    if (faces.size > 32) faces.delete(faces.keys().next().value!)
+  }
+  return face
+}
+
+/** A picture's data URL as its file. */
+function blobOf(url: string): Blob | null {
+  const match = /^data:([^;,]+);base64,(.*)$/.exec(url)
+  return match && new Blob([Uint8Array.from(atob(match[2]!), c => c.charCodeAt(0))], { type: match[1] })
 }
 
 interface ImageDecoderLike {
@@ -185,10 +235,9 @@ export function stillOf(url: string): Promise<string> {
   let still = stills.get(url)
   if (!still) {
     still = (async () => {
-      const match = /^data:([^;,]+);base64,(.*)$/.exec(url)
-      if (!match) return url
-      const binary = atob(match[2]!)
-      const bitmap = await createImageBitmap(new Blob([Uint8Array.from(binary, c => c.charCodeAt(0))], { type: match[1] }))
+      const file = blobOf(url)
+      if (!file) return url
+      const bitmap = await createImageBitmap(file)
       try {
         const canvas = document.createElement('canvas')
         canvas.width = bitmap.width

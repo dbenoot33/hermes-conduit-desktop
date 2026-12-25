@@ -18,7 +18,8 @@ import { gateway, GatewayError, pinnedHttp, pinnedRpc } from '../gateway'
 import { isFallbackStatus, readFallbackRoute } from './fallbackRoute'
 import { approvalsOff, noteApprovalModeSaved, onApprovalModeSaved, readApprovalMode, readAuthorityApprovalMode, type ApprovalMode } from './approvalMode'
 import { updateConfig, withValue } from './profileConfig'
-import { forgetTranscripts, keepTranscript, keptOlderAt, keptTranscript, keyOf } from './transcriptCache'
+import { SAVE_AFTER_MS, forgetSavedTranscript, saveTranscript, savedTranscript } from './savedTranscripts'
+import { forgetOlderPages, keepTranscript, keptOlderAt, keptTranscript, keyOf, settled, standIn } from './transcriptCache'
 import { addChatNote, chatNotes, forgetChatNote, rememberChatNotes, withChatNotes, withoutChatNote, withoutResetReceipts } from './chatNotes'
 import { TranscriptStore } from './transcriptStore'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -36,6 +37,7 @@ import {
   dropHeld,
   holdSent,
   releaseHeld,
+  joinBatched,
   startQueuedWords,
   reholdEdited,
   attachBoards,
@@ -66,26 +68,28 @@ import {
   sideAgentAnswer
 } from './transcript'
 import type { GatewayEventMessage } from '../../../shared/ipc'
-import { promptText, releaseHeldImages, titlePreview, uploadAttachments, type StagedAttachment } from './attachments'
+import { promptText, releaseHeldImages, titlePreview, uploadAttachments, type StagedAttachment, type UploadOutcome } from './attachments'
 import { voicePromptText, type SendExtras } from './voice'
+import { VOICE_MESSAGES_CAPABILITY, sendOnArrival, tookWordsAlone, wordsOf } from './voiceArrival'
 import type { Attachment } from './text'
 import { mcpReloadFailure, reloadAsked, reloadMcp, reloadSkills } from './reload'
-import { undoChat, undoCount, undoTarget } from './undo'
+import { rewindChat, undoChat, undoCount, undoTarget } from './undo'
 import { catalogChanged } from './useCommands'
 import { applyQueuePlan } from './queueSlash'
 import { composerSlash, helpText, parseSlashCommand, parseSlashResult, wantsDispatch, type SlashCommand, type SlashResult } from './slash'
 import { t } from '../../../shared/i18n'
 import { lostRows, queueFrom, refusalMeansSettled, resendWords, type QueuedPrompt } from './chatQueue'
 import { forwardedRow, type LiveWork } from './liveWork'
-import { discardTurnSurface, reportTurnSurface, turnSurfaceNotSent, turnSurfaceSent, type TurnSend } from './turnSurface'
+import { discardTurnSurface, pluginServes, reportTurnSurface, stillShown, turnSurfaceNotSent, turnSurfaceSent, turnSurfaceToHandOver, type TurnSend } from './turnSurface'
 import { readsRepliesAloud } from './readAloud'
 import { dashboardProfilePath } from './dashboardProfile'
 import { authorityModelPick, moveChat } from './chatActions'
 import { beginCompressing, compactionEdge, compressChat, compressionAlreadyRunning, compressionNote, hermesCompressed, hermesCompressedSession, hermesCompressing, isCompressing, useCompressing } from './compress'
 import { isMissingMethod } from './missingMethod'
+import { nextBeat } from './motionBeat'
 import { isResumeTooLong, LONG_CHAT_PAGE, LONG_CHAT_PAGES, mergedOlderAt, newestPageItems, newestPages, olderRows, rowsSince, rowsStandIn, settleRunning } from './longChat'
 import { knownChatLength, noteChatLength } from './chatLength'
-import { sendIntoRunningTurn } from './busyMode'
+import { profileBusyMode, sendIntoRunningTurn } from './busyMode'
 import { turnControl } from './turnControl'
 import { refusesUnknownParam } from './unknownParam'
 import {
@@ -110,13 +114,14 @@ type Action =
   | { type: 'event'; event: { type: string; payload?: unknown } }
   | { type: 'pending'; text: string; attachments?: Attachment[]; key?: string }
   /** A pending message's words, known now: a voice message's transcript. */
-  | { type: 'retext'; key: string; text: string }
+  | { type: 'retext'; key: string; text: string; attachments?: Attachment[] }
   /** The queue took a send behind the running turn, or a dock action settled one. */
   | { type: 'held'; key: string; admission: string }
   | { type: 'liveIdle' }
   | { type: 'queueRead'; rows: { admission: string; sequence: number }[] }
   | { type: 'queuedStarted'; admission: string; text: string }
   | { type: 'released' | 'dropped' | 'started'; admission: string }
+  | { type: 'batched'; rows: QueuedPrompt[] }
   | { type: 'edited'; admission: string; edited: string; text: string }
   | { type: 'failed'; error: string; key?: string }
   | { type: 'withdrawn'; key?: string }
@@ -181,18 +186,25 @@ async function loadBoards(
 /** Hermes' "session no longer live; retry resume" and "session disconnect interrupt settling". */
 const RESUME_UNSETTLED = [4007, 4009]
 const RESUME_RETRY_MS = [400, 1_200]
+/** The session authority's word for a chat it hasn't got (a 4001). It can be wrong for a moment, so it is asked once more (hermes-conduit 5227). */
+const RESUME_NOT_FOUND = 'not_found'
 
 /**
  * `session.resume`, asked again when Hermes says the chat's live session is
  * between two states (a socket that dropped mid-turn and came straight
- * back can land there): the refusal asks for exactly that.
+ * back can land there): the refusal asks for exactly that. A chat the session
+ * authority says it hasn't got is asked for once more, then the refusal stands.
  */
 async function resumeSettled(params: Record<string, unknown>): Promise<ResumeResult> {
+  let missing = false
   for (const wait of RESUME_RETRY_MS) {
     try {
       return await gateway.rpc<ResumeResult>('session.resume', params)
     } catch (e) {
-      if (!(e instanceof GatewayError) || !RESUME_UNSETTLED.includes(e.code as number)) throw e
+      if (!(e instanceof GatewayError)) throw e
+      const notFound = e.reason === RESUME_NOT_FOUND
+      if (notFound ? missing : !RESUME_UNSETTLED.includes(e.code as number)) throw e
+      missing ||= notFound
       await new Promise(resolve => setTimeout(resolve, wait))
     }
   }
@@ -320,7 +332,7 @@ function reducer(state: TranscriptState, action: Action): TranscriptState {
     case 'pending':
       return addPendingUser(state, action.text, action.attachments, action.key)
     case 'retext':
-      return retextPendingUser(state, action.key, action.text)
+      return retextPendingUser(state, action.key, action.text, action.attachments)
     case 'held':
       return holdSent(state, action.key, action.admission)
     case 'released':
@@ -341,6 +353,8 @@ function reducer(state: TranscriptState, action: Action): TranscriptState {
     }
     case 'queueRead':
       return { ...state, ahead: action.rows }
+    case 'batched':
+      return joinBatched(state, action.rows)
     case 'liveIdle':
       // No turn runs there: no unnamed start is still to come.
       return state.readStarted || state.otherStarts ? { ...state, readStarted: undefined, otherStarts: undefined } : state
@@ -508,20 +522,26 @@ const usageOf = (frame: unknown): { usage?: unknown } => {
 /** A new chat's session came back after another chat opened (the phone's "A new chat that something waits on"). */
 class ChatMovedOn extends Error {}
 
-/** The longest a delta waits when no frame comes (a hidden window). */
+/** The longest a delta waits when no beat comes (a hidden window). */
 const DELTA_FLUSH_MS = 100
+
+/** How long a chat with nothing saved waits for the connection before it says there is none. */
+const NOTHING_SAVED_MS = 1500
+
+/** Whether Hermes itself refused the open (its error has a code), rather than never answering or failing at the server. */
+const refusedByHermes = (e: unknown) => isRuntimeGone(e) || (e instanceof GatewayError && e.code !== undefined && !(e.code >= 500 && e.code < 600))
 
 /** `host`: the dashboard this window shows, which keeps its own transcripts. */
 /** `title`: a new chat's title from a `conduit://new` link, given to Hermes as the chat is made. */
 /** How long a failed approval mode read waits before its one retry. */
 const APPROVAL_MODE_RETRY_MS = 2000
 
-export function useChat(storedId: string | null, profile: string | undefined, sessionAuthority: boolean, connected: boolean, botChat = false, folder?: string, host = '', draft?: number, title?: string, draftOpen?: (draft: number) => boolean) {
+export function useChat(storedId: string | null, profile: string | undefined, sessionAuthority: boolean, connected: boolean, botChat = false, folder?: string, host = '', draft?: number, title?: string, draftOpen?: (draft: number) => boolean, draftProfile?: string) {
   const newChatTitle = useRef(title)
   newChatTitle.current = title
   // A chat this window opens on, kept from before (a dashboard switch remounts it), draws on the first frame.
   // Held outside React state, so only what reads it runs as a reply streams (transcriptStore.ts).
-  const [transcriptStore] = useState(() => new TranscriptStore((storedId && connected ? keptTranscript(storedId, profile, host) : null) ?? emptyTranscript))
+  const [transcriptStore] = useState(() => new TranscriptStore((storedId ? keptTranscript(storedId, profile, host) : null) ?? emptyTranscript))
   /** The open chat's notes are kept under this (chatNotes.ts): its dashboard, profile and stored id. */
   const notesKey = useRef<string | null>(null)
   const dispatchNow = useCallback(
@@ -536,15 +556,15 @@ export function useChat(storedId: string | null, profile: string | undefined, se
   /** The transcript as it is now, for a callback or a cleanup. */
   const [transcriptRef] = useState(() => ({ get current() { return transcriptStore.get() } }))
   /**
-   * A reply's deltas wait for the next frame and go as one (coalesceDeltas),
-   * so a fast stream changes the transcript once a frame rather than per
-   * chunk (desktop#197). Anything else this hook does goes after them.
+   * A reply's deltas wait for the next beat (motionBeat.ts) and go as one
+   * (coalesceDeltas), so a fast stream changes the transcript in the frames the
+   * orbs beside it draw in rather than per chunk (desktop#197). Anything else this hook does goes after them.
    */
   const deltas = useRef<GatewayEventMessage[]>([])
-  const frame = useRef<{ raf: number; timer: ReturnType<typeof setTimeout> } | null>(null)
+  const frame = useRef<{ off: () => void; timer: ReturnType<typeof setTimeout> } | null>(null)
   const cancelFrame = () => {
     if (!frame.current) return
-    cancelAnimationFrame(frame.current.raf)
+    frame.current.off()
     clearTimeout(frame.current.timer)
     frame.current = null
   }
@@ -661,16 +681,37 @@ export function useChat(storedId: string | null, profile: string | undefined, se
   /** Leaving a chat keeps its transcript for coming back, and its notes for every read after (chatNotes.ts). */
   const leaveChat = (id: string) => {
     rememberChatNotes(keyOf(id, profile, host), transcriptRef.current)
-    keepTranscript(id, profile, withoutResetReceipts(transcriptRef.current), host, olderNow.current)
+    const state = withoutResetReceipts(transcriptRef.current)
+    keepTranscript(id, profile, state, host, olderNow.current)
+    void saveTranscript(id, profile, state, host)
   }
+
+  // The open chat is saved as it comes to rest too: an app that quits never leaves it.
+  useEffect(() => {
+    if (!storedId || !connected) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const later = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        const state = transcriptStore.get()
+        // Only once Hermes has given this chat: what's drawn before that is the copy itself.
+        if (drawn.current === storedId && liveId.current && settled(state)) void saveTranscript(storedId, profile, withoutResetReceipts(state), host)
+      }, SAVE_AFTER_MS)
+    }
+    const off = transcriptStore.subscribe(later)
+    return () => {
+      off()
+      clearTimeout(timer)
+    }
+  }, [storedId, profile, host, connected, transcriptStore])
 
   // Resume when the chat (or the connection) changes.
   useEffect(() => {
     // From here on `loading` says whether this chat is opening (a chat made here opens nothing).
     openedFor.current = `${storedId ?? ''}\n${profile ?? ''}\n${connected}`
-    // A dropped connection clears what was kept, whatever is open, before any return below
-    // (desktop#201). It also drops what this re-run's cleanup just kept: React runs that first.
-    if (!connected) forgetTranscripts(host)
+    // What was kept stays through a dropped connection, so any chat still opens on it, but not the older
+    // pages it holds (desktop#201), those of the chat this re-run's cleanup just kept included.
+    if (!connected) forgetOlderPages(host)
     // A chat just created here: its first turn is already drawn, so no resume, but leaving it keeps it.
     // Only while the socket that made it lasts: after a drop the new socket hears nothing of the chat
     // until it resumes it, so a turn running through the drop would never show its reply (desktop#471).
@@ -683,7 +724,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     shownChat.current++
     // A new chat whose folder alone changed (its Project chip, desktop#605) is the same draft: its model,
     // reasoning, speed and approval picks stay with it. Another New Chat names another `draft` and starts clean.
-    const draftKey = storedId ? null : `${draft ?? ''}\n${botChat}\n${profile ?? ''}\n${host}\n${connected}\n${sessionAuthority}`
+    const draftKey = storedId ? null : `${draft ?? ''}\n${botChat}\n${draftProfile ?? profile ?? ''}\n${host}\n${connected}\n${sessionAuthority}`
     const sameDraft = draftKey !== null && openedDraft.current === draftKey
     if (!sameDraft) keepDraft(keptDrafts.current, openedDraft.current, draftOverrides.current, draftOpen)
     openedDraft.current = draftKey
@@ -717,19 +758,35 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       return
     }
     if (!connected) {
-      // The chat that was open stays drawn through a drop; another one picked meanwhile starts blank.
-      if (drawn.current !== storedId) dispatch({ type: 'reset', state: emptyTranscript })
+      // The chat that was open stays drawn through a drop; another one picked meanwhile draws what was
+      // kept of it here, or else saved on this computer. The resume once connected replaces it.
+      if (drawn.current !== storedId || !transcriptRef.current.items.length) {
+        const kept = keptTranscript(storedId, profile, host)
+        dispatch({ type: 'reset', state: kept ? withChatNotes(kept, chatNotes(keyOf(storedId, profile, host))) : emptyTranscript })
+      }
       drawn.current = storedId
       dropped.current = storedId
-      return
+      if (transcriptRef.current.items.length) return
+      let nothingSaved: ReturnType<typeof setTimeout> | undefined
+      void savedTranscript(storedId, profile, host).then(saved => {
+        if (ticket !== request.current || transcriptRef.current.items.length) return
+        if (saved) dispatch({ type: 'reset', state: withChatNotes(saved, chatNotes(keyOf(storedId, profile, host))) })
+        // Said after a moment, so the first connection of a launch doesn't flash it.
+        else
+          nothingSaved = setTimeout(() => {
+            if (ticket === request.current) setError(t('Not connected to Hermes.'))
+          }, NOTHING_SAVED_MS)
+      })
+      return () => clearTimeout(nothingSaved)
     }
     setLoading(true)
     // A chat left a moment ago draws as it was while its resume runs, which replaces it (desktop#201).
     // So does the chat a drop left on screen: it isn't blanked while it's read again.
+    const onScreen = dropped.current === storedId && drawn.current === storedId && transcriptRef.current.items.length ? transcriptRef.current : null
     const keptCopy = keptTranscript(storedId, profile, host)
     // The pages a reader scrolled up through before leaving: kept over the resume, not read again (desktop#540).
     const keptOlder = keptCopy ? keptOlderAt(storedId, profile, host) : null
-    const cached = keptCopy ?? (dropped.current === storedId && drawn.current === storedId ? transcriptRef.current : null)
+    const cached = onScreen ?? keptCopy
     dropped.current = null
     drawn.current = storedId
     dispatch({ type: 'reset', state: cached ?? emptyTranscript })
@@ -794,13 +851,15 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           const key = result.stored_session_id ?? storedId
           void loadBoards(state, key, profile, () => ticket === request.current, dispatch, skippedIds(key), ids => rememberRead(key, ids))
         }
-        // How full the window is, before the first reply ticks it.
+        // How full the window is, before the first reply ticks it. Both reads name the profile
+        // that opened the session, as message.react does, so Hermes finds a non-default chat.
+        const scoped = { session_id: result.session_id, ...(profile ? { profile } : {}) }
         gateway
-          .rpc('session.usage', { session_id: result.session_id })
+          .rpc('session.usage', scoped)
           .then(usage => contextFromUsage(usage))
           .catch(() => null)
           // Before the first call Hermes may not know the window yet; its breakdown does.
-          .then(async context => context ?? parseBreakdown(await gateway.rpc('session.context_breakdown', { session_id: result.session_id })).window)
+          .then(async context => context ?? parseBreakdown(await gateway.rpc('session.context_breakdown', scoped)).window)
           .then(context => {
             if (context && ticket === request.current) setChat(c => ({ ...c, context }))
           })
@@ -808,7 +867,9 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       })
       .catch(e => {
         if (ticket !== request.current) return
-        dispatch({ type: 'reset', state: emptyTranscript })
+        // Only Hermes' own refusal takes the chat off screen: a read the connection lost leaves the copy up.
+        const copy = cached ?? pageCopy
+        dispatch({ type: 'reset', state: (copy && !refusedByHermes(e) ? standIn(copy) : null) ?? emptyTranscript })
         // A Kanban worker reached anyway (a link, a kept row): only the board may run it.
         if (e instanceof GatewayError && e.code === 4132)
           setError(t("This chat is a Kanban task's worker, so only the board can run it. Open the task on the Kanban board and check its Worker Log."))
@@ -816,6 +877,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           // No chat to open: an approval listed for it can't be answered, so it leaves Needs you.
           setError(chatGoneLine())
           setChatGone(true)
+          void forgetSavedTranscript(storedId, profile, host)
           // The main window passes its own address as `host`, while its own Needs you rows carry none: mark both.
           const goneAt = Date.now()
           noteChatGone([storedId], goneAt)
@@ -830,6 +892,11 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       })
     // Leaving the chat keeps its transcript for coming back.
     return () => leaveChat(storedId)
+    // `profile` is a dependency so a switch re-runs the open; the draft key
+    // meanwhile uses the stored `draftProfile`, so a roster resolving a renamed
+    // profile to its current name keeps this New Chat's picks instead of
+    // taking them from the new key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storedId, profile, sessionAuthority, connected, folder, host, draft])
 
   // Live events for this chat.
@@ -860,7 +927,11 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           setChat(c => ({ ...c, ...settings, ...usageOf(event.payload), ...(context ? { context } : {}), cacheWarmUntil: applyPromptCache(c.cacheWarmUntil, cache) }))
           const info = event.payload as { pending?: unknown; running?: unknown; queue_held?: unknown } | undefined
           const rows = queueFrom(info?.pending, info)
-          if (rows) setQueue(rows)
+          if (rows) {
+            setQueue(rows)
+            // Messages Hermes runs in the turn that just started, with the one it named (Hermes 1.0.7).
+            dispatch({ type: 'batched', rows })
+          }
           return
         }
         if (event.type === 'session.usage' || event.type === 'message.complete') {
@@ -889,7 +960,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           const sid = event.session_id
           // A pick (or Hermes' own info) that lands while this read is out is newer: it stands.
           const asked = { model: chatRef.current.model, provider: chatRef.current.provider }
-          void readFallbackRoute(gateway.rpc, sid).then(route => {
+          void readFallbackRoute(gateway.rpc, sid, chatRef.current.profile).then(route => {
             if (!route || liveId.current !== sid) return
             const now = chatRef.current
             if (now.model !== asked.model || now.provider !== asked.provider) return
@@ -910,7 +981,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
         if (STREAMING_DELTAS.has(event.type)) {
           deltas.current.push(event)
           // A hidden or minimized window gets no frames: a timer flushes there instead, so deltas never pile up.
-          if (!frame.current) frame.current = { raf: requestAnimationFrame(flushDeltas), timer: setTimeout(flushDeltas, DELTA_FLUSH_MS) }
+          if (!frame.current) frame.current = { off: nextBeat(flushDeltas), timer: setTimeout(flushDeltas, DELTA_FLUSH_MS) }
           return
         }
         dispatch({ type: 'event', event })
@@ -1069,11 +1140,12 @@ export function useChat(storedId: string | null, profile: string | undefined, se
    * on a gateway without it.
    */
   const readContext = useCallback((sid: string) => {
+    const scoped = { session_id: sid, ...(chatRef.current.profile ? { profile: chatRef.current.profile } : {}) }
     gateway
-      .rpc('session.context_breakdown', { session_id: sid })
+      .rpc('session.context_breakdown', scoped)
       .then(raw => parseBreakdown(raw).window)
       .catch(() => null)
-      .then(async context => context ?? contextFromUsage(await gateway.rpc('session.usage', { session_id: sid })))
+      .then(async context => context ?? contextFromUsage(await gateway.rpc('session.usage', scoped)))
       .then(context => {
         if (context && liveId.current === sid) setChat(c => ({ ...c, context }))
       })
@@ -1396,8 +1468,14 @@ export function useChat(storedId: string | null, profile: string | undefined, se
         if (!(e instanceof ChatMovedOn)) dispatch({ type: 'notice', text: e instanceof Error ? e.message : String(e), tone: 'error' })
         return false
       }
+      // A prior send still waiting for its `message.start` (or already running/starting in the queue) may
+      // already be running on Hermes when a second message arrives before `message.start` reaches this window.
+      const hadInFlightTurn =
+        transcriptRef.current.running ||
+        transcriptRef.current.items.some(item => item.kind === 'user' && item.pending) ||
+        queueRef.current.some(row => row.status === 'started' || row.starting)
       // Hermes' receipt says `queued` for every send; only one into a running turn, or behind a turn a restart cut off, waits.
-      let joinsRunningTurn = transcriptRef.current.running || lostRows(queueRef.current).length > 0
+      let joinsRunningTurn = hadInFlightTurn || lostRows(queueRef.current).length > 0
       dispatch({ type: 'pending', text: trimmed, attachments: shown, key })
       let sid = liveId.current
       let held: string[] = []
@@ -1410,11 +1488,83 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           sid = made.sid
           createdStoredId = made.storedId
         }
-        const uploaded = attachments.length
-          ? await uploadAttachments(sendRpc, sid, profile, sessionAuthority, attachments, !options.voiceWords).catch(e => {
-              throw new Error(t('Attachment failed: {reason}', { reason: e instanceof Error ? e.message : String(e) }))
-            })
-          : null
+        // A message sent while a connection card waits continues it first, as in Hermes Desktop, so the message doesn't wait behind it.
+        const continueConnection = async (into: string) => {
+          const waiting = openConnection(transcriptRef.current)
+          if (waiting && waiting.sessionId === into) await respondConnection(waiting, [], true).catch(() => undefined)
+        }
+        const upload = () =>
+          uploadAttachments(sendRpc, sid!, profile, sessionAuthority, attachments, !options.voiceWords).catch(e => {
+            throw new Error(t('Attachment failed: {reason}', { reason: e instanceof Error ? e.message : String(e) }))
+          })
+        let uploaded: UploadOutcome | null = null
+        const turnAhead = () =>
+          transcriptRef.current.running ||
+          transcriptRef.current.items.some(item => item.kind === 'user' && item.pending && item.key !== key) ||
+          queueRef.current.some(row => row.status === 'started' || row.starting) ||
+          lostRows(queueRef.current).length > 0
+        // A voice message goes up once, and Hermes writes its words and sends it (voiceArrival.ts): this computer may
+        // sleep, or show another chat, by then. Words Hermes heard live are here already and go as they are. A
+        // dashboard that can't, and a message Hermes didn't send, get it as before, the recording already there.
+        const arrival = options.voiceWords?.arrival
+        if (options.voiceWords && arrival) {
+          const onArrival = !options.takeOver && !lostRows(queueRef.current).length && (await pluginServes(VOICE_MESSAGES_CAPABILITY, host))
+          if (onArrival && !(await arrival.live)) {
+            const mode = options.busyMode ?? profileBusyMode(path => sendHttp('GET', path), profile)
+            uploaded = await upload()
+            const [ref, path] = [uploaded.references[0], uploaded.paths[0]]
+            if (ref && path) {
+              await continueConnection(sid)
+              const id = `voice-${uuid()}`
+              const { surface, send: marks } = await turnSurfaceToHandOver(sid, id, 'typed', readsRepliesAloud(), host)
+              const arrived = await sendOnArrival(
+                { id, sessionId: sid, path, ref, seconds: options.voiceWords.seconds, busy: await mode, surface },
+                { http: sendHttp, profile, reachable: () => stillShown(host) }
+              ).catch(e => {
+                turnSurfaceNotSent(sid!, id, marks)
+                throw e
+              })
+              if (arrived) {
+                turnSurfaceSent(sid, id, marks)
+                setTakeover(null)
+                if (arrived === 'left') return createdStoredId
+                arrival.wrote(wordsOf(arrived))
+                if (tookWordsAlone(arrived)) {
+                  dispatch({ type: 'retext', key, text: arrived.text, attachments: [] })
+                  dispatch({ type: 'corrected', key, steer: arrived.status === 'steered' })
+                  return createdStoredId
+                }
+                const ahead = sessionAuthority && turnAhead()
+                dispatch({ type: 'retext', key, text: arrived.text })
+                if (ahead && arrived.admission) dispatch({ type: 'held', key, admission: arrived.admission })
+                return createdStoredId
+              }
+              turnSurfaceNotSent(sid, id, marks)
+            }
+          }
+          arrival.hear()
+        }
+        // A voice message into a running reply goes by During a response, as typed words do (hermes-conduit 5246):
+        // Steer and Interrupt take text alone, so the words go without the audio. With Queue, with nothing heard, or
+        // where the reply can't take it, the recording goes as a turn of its own below.
+        let replyEnded = false
+        if (options.voiceWords && hadInFlightTurn && !createdStoredId && !lostRows(queueRef.current).length) {
+          const read = (path: string) => sendHttp('GET', path)
+          const mode = options.busyMode ?? (await profileBusyMode(read, profile))
+          const heard = mode === 'queue' ? '' : (await options.voiceWords.words.catch(() => '')).trim()
+          if (heard) {
+            await continueConnection(sid)
+            const taken = await sendIntoRunningTurn(sendRpc, read, sid, heard, profile, mode, sessionAuthority)
+            if (taken === 'steer' || taken === 'redirect' || taken === 'stopped') {
+              dispatch({ type: 'retext', key, text: heard, attachments: [] })
+              dispatch({ type: 'corrected', key, steer: taken === 'steer' })
+              setTakeover(null)
+              return null
+            }
+            replyEnded = taken === 'interrupted' || taken === 'idle'
+          }
+        }
+        if (attachments.length) uploaded ??= await upload()
         held = uploaded?.heldImagePaths ?? []
         // A voice message is bound to this chat's session from here, so the words still being transcribed follow it here
         // whichever chat is shown when they come (a voice message once landed in the chat switched to meanwhile).
@@ -1424,23 +1574,40 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           words = voicePromptText(options.voiceWords.seconds, heard)
           dispatch({ type: 'retext', key, text: words })
           // A turn may have started there while Hermes transcribed it: Hermes queues it behind that turn.
-          joinsRunningTurn = transcriptRef.current.running || lostRows(queueRef.current).length > 0
+          joinsRunningTurn = !replyEnded && turnAhead()
         }
         const params: Record<string, unknown> = { session_id: sid, text: promptText(words, uploaded?.references ?? []) }
         if (profile) params.profile = profile
         if (sessionAuthority) params.submission_id = uuid()
         if (uploaded?.images.length) params.attachments = uploaded.images
-        // A message sent while a connection card waits continues it first, as in Hermes Desktop, so the message doesn't wait behind it.
-        const waiting = openConnection(transcriptRef.current)
-        if (waiting && waiting.sessionId === sid) await respondConnection(waiting, [], true).catch(() => undefined)
+        await continueConnection(sid)
         // Into a running turn on the Webapp, the chat's busy mode decides (busyMode.ts): the Webapp queues every
-        // send, and `hermes dashboard` applies the mode to the send itself. Files always wait their turn.
-        if (sessionAuthority && !createdStoredId && !attachments.length && transcriptRef.current.running && !lostRows(queueRef.current).length) {
-          const taken = await sendIntoRunningTurn(sendRpc, path => sendHttp('GET', path), sid, params.text as string, profile, options.busyMode)
-          if (taken) {
+        // send, and `hermes dashboard` applies the mode to the send itself (except explicit /steer or /queue overrides).
+        // Files always wait their turn.
+        // A call's ordinary request is the NEXT turn. A turn that started while the mic was open
+        // must not inherit a typed composer's steer/interrupt setting. Explicit job controls are separate.
+        const sendMode = options.busyMode ?? (options.spoken ? 'queue' : undefined)
+        const busyCandidate = transcriptRef.current.running || hadInFlightTurn
+        // The TUI gateway itself applies busy mode, including when its start event is still in flight.
+        if (!sessionAuthority && options.spoken && sendMode === 'queue') params.queued = true
+        if (sessionAuthority && !createdStoredId && !attachments.length && busyCandidate && !lostRows(queueRef.current).length) {
+          const taken = await sendIntoRunningTurn(sendRpc, path => sendHttp('GET', path), sid, params.text as string, profile, sendMode)
+          if (taken === 'steer' || taken === 'redirect' || taken === 'stopped') {
             dispatch({ type: 'corrected', key, steer: taken === 'steer' })
             setTakeover(null)
             return null
+          }
+          if (taken === 'interrupted' || taken === 'idle') joinsRunningTurn = false
+        } else if (!sessionAuthority && !createdStoredId && !attachments.length && busyCandidate) {
+          if (sendMode === 'queue') {
+            params.queued = true
+          } else if (sendMode === 'steer' || sendMode === 'interrupt') {
+            const taken = await sendIntoRunningTurn(sendRpc, path => sendHttp('GET', path), sid, params.text as string, profile, sendMode, false)
+            if (taken === 'steer' || taken === 'redirect' || taken === 'stopped') {
+              dispatch({ type: 'corrected', key, steer: taken === 'steer' })
+              setTakeover(null)
+              return null
+            }
           }
         }
         const preview = titlePreview(attachments)
@@ -1456,10 +1623,18 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           try {
             receipt = await sendRpc('prompt.submit', params)
           } catch (e) {
-            // A Hermes that doesn't know the title preview gets the message without it.
-            if (!preview || !String(e instanceof Error ? e.message : e).includes('title_preview')) throw e
-            delete params.title_preview
-            receipt = await sendRpc('prompt.submit', params)
+            // An older Hermes that doesn't know `title_preview` or `queued` gets the message without the refused key.
+            if (preview && 'title_preview' in params && String(e instanceof Error ? e.message : e).includes('title_preview')) {
+              delete params.title_preview
+              receipt = await sendRpc('prompt.submit', params)
+            } else if ('queued' in params && refusesUnknownParam(e, 'queued')) {
+              // A legacy host may otherwise turn an ordinary call request into an interrupt.
+              if (options.spoken && (busyCandidate || transcriptRef.current.running)) throw e
+              delete params.queued
+              receipt = await sendRpc('prompt.submit', params)
+            } else {
+              throw e
+            }
           }
           // A bare stop phrase ended the chat's Local Live voice chat: nothing was admitted, so no turn settles the row.
           if (receipt?.voice_stopped === true) {
@@ -1471,6 +1646,11 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           }
           // Hermes has the message: the marks that went with it come down (turnSurface.ts).
           turnSurfaceSent(reportedFor, reportedText, surfaceSend)
+          // On `hermes dashboard`, a mid-turn send Hermes steered or redirected in place settles its bubble now.
+          if (!sessionAuthority && (receipt?.status === 'steered' || receipt?.status === 'redirected')) {
+            dispatch({ type: 'corrected', key, steer: receipt.status === 'steered' })
+            return
+          }
           // The Webapp's queue took it behind the running turn: it waits in the dock until its turn starts.
           // `hermes dashboard` forwards a send into a turn the gateway runs to the gateway's queue: it waits
           // there too, where the plugin's reads keep it (liveWork.ts).
@@ -1752,7 +1932,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       const reload = reloadAsked(name, arg)
       if (reload) {
         try {
-          if (reload.verb === 'mcp') output(await reloadMcp(gateway.rpc, sid, profile, sessionAuthority, reload.arg))
+          if (reload.verb === 'mcp') output(await reloadMcp(gateway.rpc, sid, reload.arg))
           else {
             output(await reloadSkills(gateway.rpc, sid, profile))
             // New skill commands show in the suggestions.
@@ -1771,15 +1951,28 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       }
 
       // `/undo [N]` (Edit and resend, and a typed one) and `/retry`: never through slash.exec, which the
-      // session authority refuses for an app's chat (`unsupported_command`, issue 1619), but through its
-      // own `session.undo` — one user turn per call, as Hermes' clients run both.
+      // session authority refuses for an app's chat (`unsupported_command`, issue 1619). The authority
+      // takes them back with its `session.mutate` rewind (issue 1947: `session.undo` is `-32601` there);
+      // an older gateway keeps `session.undo` — one user turn per call, as Hermes' clients run both.
       if (name === 'undo' || name === 'retry') {
         const retry = name === 'retry'
         const turns = retry ? (arg.trim() ? null : 1) : undoCount(arg)
         const back = turns === null ? null : undoTarget(transcriptRef.current.items, turns)
-        if (turns !== null && back) {
+        if (turns !== null && (back || sessionAuthority)) {
           try {
-            const answer = await undoChat(gateway.rpc, sid, profile, turns, back.text, retry ? 'retry' : 'undo')
+            const answer = sessionAuthority
+              ? await rewindChat(
+                  gateway.rpc,
+                  gateway.http,
+                  owner ?? sid,
+                  profile,
+                  turns,
+                  back?.text ?? '',
+                  back ? (back.rowId ?? null) : undefined,
+                  resumeSettled,
+                  retry
+                )
+              : await undoChat(gateway.rpc, sid, profile, turns, back!.text, retry ? 'retry' : 'undo')
             await reloadHistory()
             if (!answer.removed) {
               output(retry ? t('Nothing to retry.') : t('Nothing to undo.'))
@@ -2071,6 +2264,49 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     [queueVerb]
   )
 
+  /**
+   * A queued message's words sent now with `busyMode`, in place of its queue slot: the row leaves the
+   * queue in the chat it waits in, then its words go (without the files it named, which Hermes discarded
+   * with the row, as Resend does). Returns the words when they didn't go, for the composer: the send
+   * failed, or the open chat changed while the row was leaving, so they never land in another chat.
+   */
+  const sendQueuedAs = useCallback(
+    async (row: QueuedPrompt, busyMode: 'steer' | 'interrupt'): Promise<string | null> => {
+      const words = resendWords(row.text)
+      // The dock offers this only for a row with words; one without stays queued rather than vanish.
+      if (!words) return null
+      const sid = liveId.current
+      await cancelQueued(row, sid)
+      if (liveId.current !== sid) return words
+      const sent = await send(words, [], undefined, { busyMode })
+      return sent === false ? words : null
+    },
+    [cancelQueued, send]
+  )
+
+  /**
+   * Steer a queued message into the running reply now, the alternate of the Queue setting. Hermes' own
+   * `prompt.steer_queued` where it offers it; a row it refuses `steer` for (a chat it doesn't call
+   * interactive, or one that named files) leaves the queue instead, and its words go as a steer send.
+   * Returns the words when they didn't go, for the composer.
+   */
+  const steerQueued = useCallback(
+    async (row: QueuedPrompt): Promise<string | null> => {
+      if (row.canSendNow) {
+        await sendQueuedNow(row)
+        return null
+      }
+      return sendQueuedAs(row, 'steer')
+    },
+    [sendQueuedNow, sendQueuedAs]
+  )
+
+  /**
+   * Interrupt the running reply with a queued message now: it leaves the queue and its words go as an
+   * interrupt send. Returns the words when they didn't go, for the composer.
+   */
+  const interruptQueued = useCallback((row: QueuedPrompt) => sendQueuedAs(row, 'interrupt'), [sendQueuedAs])
+
   /** Discard a turn a restart cut off: Hermes settles it as interrupted and the messages behind it go on. */
   const discardLost = useCallback(
     async (row: QueuedPrompt) => {
@@ -2117,7 +2353,9 @@ export function useChat(storedId: string | null, profile: string | undefined, se
    */
   const reactingTo = useRef(new Map<string, number>())
   const react = useCallback(async (key: string, emoji: string | null) => {
-    const sid = liveId.current
+    let sid = liveId.current
+    const ticket = request.current
+    const { storedId: stored, profile } = chatRef.current
     const state = transcriptRef.current
     const target = reactionTarget(state, key)
     const item = state.items.find(i => i.key === key)
@@ -2128,9 +2366,45 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     const attempt = (reactingTo.current.get(key) ?? 0) + 1
     reactingTo.current.set(key, attempt)
     dispatch({ type: 'reactions', key, reactions: applyingReaction(previous, pick) })
+    const current = () => !gone.current && ticket === request.current && reactingTo.current.get(key) === attempt
+    const scope = profile ? { profile } : {}
+    const save = () => sendRpc<{ row_id?: unknown; reactions?: unknown }>('message.react', {
+      session_id: sid, ...scope, author: 'user', emoji: pick, ...target
+    })
+    // Only an explicit refusal proves the toggle didn't land. A lost answer is not safe to replay.
+    const missing = (e: unknown) => e instanceof GatewayError && e.code === 4001 && (
+      (e.reason ?? e.message) === 'not_found' || (e.reason == null && e.message.toLowerCase() === 'session not found')
+    )
+    let retried = false
     try {
-      const result = (await gateway.rpc('message.react', { session_id: sid, author: 'user', emoji: pick, ...target })) as { row_id?: unknown; reactions?: unknown }
-      if (liveId.current !== sid || reactingTo.current.get(key) !== attempt) return
+      const result = await save().catch(async error => {
+        if (!missing(error) || !current() || liveId.current !== sid || !stored || transcriptRef.current.running) throw error
+        const resumed = await sendRpc<ResumeResult>('session.resume', {
+          session_id: stored, ...scope, cols: 96, source: 'desktop', omit_messages: true
+        }).catch(() => null)
+        if (!current() || liveId.current !== sid || transcriptRef.current.running || !resumed?.session_id?.trim() ||
+            (resumed.stored_session_id != null && resumed.stored_session_id !== stored)) throw error
+        sid = resumed.session_id
+        liveId.current = sid
+        noteChatSession(stored, sid)
+        // Another device may have started a turn on the refreshed runtime.
+        // Include its prefix now and read back the whole exchange on completion.
+        followedLive.current = resumed.running === true
+        if (resumed.running === true) {
+          gapPending.current = true
+          // Even a turn with no delta yet owns its final row, never an earlier reply.
+          const drawn = transcriptRef.current
+          const joined = { ...drawn, running: true, turnFrom: drawn.items.length }
+          dispatch({ type: 'reset', state: withInflight(joined, resumed) })
+        }
+        setChat(c => ({ ...c, liveId: resumed.session_id }))
+        // A reset can hide the old row. Never substitute matching text or a moving newest reply.
+        const now = reactionTarget(transcriptRef.current, key)
+        if (!('row_id' in target) || !now || !('row_id' in now) || now.row_id !== target.row_id) throw error
+        retried = true
+        return save()
+      })
+      if (!current()) return
       const rowId = typeof result?.row_id === 'number' ? result.row_id : undefined
       // "The newest reply" is named when Hermes takes the call: keep the answer only for the reply it still is.
       if ('newest_role' in target && rowId) {
@@ -2143,13 +2417,16 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       }
       dispatch({ type: 'reactions', key, reactions: reactionsFrom(result?.reactions), rowId })
     } catch (e) {
-      if (liveId.current !== sid || reactingTo.current.get(key) !== attempt) return
+      if (!current()) return
       const now = transcriptRef.current.items.find(i => i.key === key)
       const others = (now?.kind === 'assistant' ? (now.reactions ?? []) : []).filter(r => r.author !== 'user')
       dispatch({ type: 'reactions', key, reactions: mine ? [...others, mine] : others })
-      dispatch({ type: 'notice', text: t("Your reaction wasn't saved. {error}", { error: e instanceof Error ? e.message : String(e) }), tone: 'error' })
+      const reason = missing(e)
+        ? retried ? t('Hermes can’t find this reply. Try a newer reply.') : t('Reopen this chat and try again.')
+        : e instanceof Error ? e.message : String(e)
+      dispatch({ type: 'notice', text: t("Your reaction wasn't saved. {error}", { error: reason }), tone: 'error' })
     }
-  }, [])
+  }, [sendRpc])
 
   /**
    * The stored page before the chat's drawn rows, drawn above them: the reader
@@ -2312,6 +2589,11 @@ export function useChat(storedId: string | null, profile: string | undefined, se
      */
     chatOpening: connected && !!storedId && storedId !== created.current && (loading || openedFor.current !== `${storedId}\n${profile ?? ''}\n${connected}`),
     liveSession,
+    /**
+     * The live session of the chat asked for. In the render that moves to another chat `chat` is still the last one's,
+     * whose session would be taken for the next bot's (its browser, desktop issue 2007): none until the open has begun.
+     */
+    shownSession: (storedId && storedId === created.current) || openedFor.current === `${storedId ?? ''}\n${profile ?? ''}\n${connected}` ? chat.liveId : null,
     removeNote,
     /** The chat compresses now (compress.ts): the composer says so, and Compress Now waits. */
     compressing,
@@ -2350,6 +2632,8 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     cancelQueued,
     editQueued,
     sendQueuedNow,
+    steerQueued,
+    interruptQueued,
     discardLost,
     resendLost,
     loadOlder,

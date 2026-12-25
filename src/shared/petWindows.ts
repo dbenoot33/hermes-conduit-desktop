@@ -21,6 +21,8 @@ export interface PetSaid {
   tone?: 'info' | 'wait' | 'error' | 'success'
   /** When it stops showing, on this computer's clock (ms since 1970). */
   until: number
+  /** A bot's reply (petReplies.ts): the chat it's in, opened by a click on the line. */
+  chat?: { id: string; profile: string }
 }
 
 /** One popped-out pet, as the main window tells it. */
@@ -28,9 +30,13 @@ export interface PetOut {
   /** The bot's profile on the dashboard on screen. */
   profile: string
   botTitle: string
+  /** The dashboard on screen (its URL): a pet window knows another Hermes is shown and forgets the old pets. */
+  host: string
   activity: PetOutActivity
   /** How many things of this bot's wait on you. */
   needs: number
+  /** Whether this computer lets pets wander (Settings › Appearance › Pets): off, a pet out stays where it was dropped. */
+  roams: boolean
   /** What the bot is saying through its pet now. */
   said?: PetSaid
   /** Where it was dropped (screen px, the pointer), for one just popped out. */
@@ -43,6 +49,8 @@ export type PetOutAction =
   | { profile: string; what: 'needs' }
   /** Dropped back over the main window: `at` is where in it (window px), to sit there again. */
   | { profile: string; what: 'dock'; at?: { x: number; y: number } }
+  /** Its reply line was clicked: the chat the reply is in. */
+  | { profile: string; what: 'open'; host: string; chat: string }
 
 /** A pet window's key: one per bot, whatever the case of its profile's name. */
 export const petOutKey = (profile: string) => (profile || 'default').toLowerCase()

@@ -28,7 +28,22 @@ export interface FileLinkActions {
   open: (path: string) => void
   /** The link's right-click menu; `at`, the link's corner, for one opened from the keyboard. */
   menu: (path: string, at?: { x: number; y: number }) => void
+  /** The chat's folder, which a sent message can name its files from. */
+  folder: string
+  /** Where a file a sent message names is on the host. */
+  locate: (path: string) => Promise<string>
 }
+
+const ROOTED = /^([\\/]|[A-Za-z]:[\\/]|~\/)/
+
+/**
+ * Whether a sent message names its file from the chat's folder (hermes-conduit 5111). Hermes names one it staged
+ * that way when its own folder is inside the chat's, as it is in a chat that runs in the home folder.
+ */
+export const namedFromChatFolder = (path: string) => !ROOTED.test(path.trim())
+
+/** Without a chat folder to join it to, a path into Hermes' own folder is in the home folder. */
+export const sentFileWithoutFolder = (path: string) => (/^\.hermes[\\/]/.test(path.trim()) ? `~/${path.trim()}` : path)
 
 /**
  * Whether a plugin's answer about the folder lookup still holds: a yes for the window's life, a no for a minute, so a
@@ -119,6 +134,14 @@ export function useLinkOpener({ cwd, dashboard, profile, sessionIds, reveal, not
           else if (choice === 'computer') showOnComputer(path)
           else if (choice === 'copy') void navigator.clipboard.writeText(path).catch(() => undefined)
         })
-    return { open, menu }
-  }, [cwd, look])
+    // Not a click on a link: it leaves an open still looking alone.
+    const locate = async (path: string) => {
+      if (!namedFromChatFolder(path)) return path
+      const found = await lookUpLink(path, { sessionIds: idsKey ? idsKey.split('\n') : [], profile, serves: servesFolders, get: route => gateway.http('GET', route) })
+      if ('path' in found) return found.path
+      const home = 'missing' in found ? sentFileWithoutFolder(path) : path
+      return absolutePath(home, cwd)
+    }
+    return { open, menu, locate, folder: cwd }
+  }, [cwd, look, idsKey, profile, servesFolders])
 }

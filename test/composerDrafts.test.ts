@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DraftStore, chatDraft, claimedDraftKey, draftStoreKey, isEmptyDraft, joinDrafts } from '../src/renderer/src/state/composerDrafts'
+import type { DraftChange } from '../src/shared/composerDrafts'
 import type { WorkspaceReference } from '../src/renderer/src/state/workspaceReferences'
 
 const words = (text: string) => ({ text, attachments: [], quotes: [] })
@@ -47,6 +48,37 @@ describe('composer drafts', () => {
     expect(store.peek('k3')).toBeNull()
   })
 
+  it('evicts the draft left longest ago, not the one whose words changed longest ago', () => {
+    let now = 100
+    const store = new DraftStore(2, null, () => now)
+    store.save('a', words('a words'))
+    now = 200
+    store.save('b', words('b words'))
+    now = 300
+    // Leaving a again with the same words keeps its time but makes it the newest draft here.
+    store.save('a', words('a words'))
+    now = 400
+    store.save('c', words('c words'))
+    expect(store.peek('b')).toBeNull()
+    expect(store.peek('a')?.text).toBe('a words')
+    expect(store.peek('c')?.text).toBe('c words')
+  })
+
+  it('evicts by the words’ time when a host record needs the room', () => {
+    let now = 500
+    const store = new DraftStore(2, null, () => now)
+    store.save('a', words('old words'))
+    now = 600
+    store.save('b', words('new words'))
+    now = 700
+    store.save('a', words('old words'))
+    // A host record from 650 fits between the two: 'a' (words from 500) is the weakest, though 'b' was left first.
+    expect(store.applyRemote('c', { text: 'host words', quotes: [], updatedAt: 650 })).toBe(true)
+    expect(store.peek('a')).toBeNull()
+    expect(store.peek('b')?.text).toBe('new words')
+    expect(store.peek('c')?.text).toBe('host words')
+  })
+
   it("drops a signed-out host's drafts and keeps the others", () => {
     const store = new DraftStore()
     store.save(draftStoreKey('https://one', 'room'), words('one'))
@@ -61,6 +93,24 @@ describe('composer drafts', () => {
   it('counts a quoted reply or a file as a draft', () => {
     expect(isEmptyDraft(words(''))).toBe(true)
     expect(isEmptyDraft({ text: '', attachments: [], quotes: [{ text: 'quoted' } as never] })).toBe(false)
+  })
+
+  it('keeps a room quote’s thread as part of the draft the disk hears (desktop#2259)', () => {
+    const sent: DraftChange[][] = []
+    const store = new DraftStore(12, {
+      read: () => [],
+      send: changes => {
+        sent.push(changes)
+      }
+    })
+    const quote = { author: 'Ada', text: 'in the thread' }
+    store.save('room', { text: '', attachments: [], quotes: [quote] })
+    store.flush()
+    store.save('room', { text: '', attachments: [], quotes: [{ ...quote, threadId: 't1' }] })
+    store.flush()
+    expect(store.peek('room')?.quotes[0]?.threadId).toBe('t1')
+    expect(sent).toHaveLength(2)
+    expect((sent[1]![0] as Extract<DraftChange, { kind: 'set' }>).draft.quotes).toEqual([{ ...quote, threadId: 't1' }])
   })
 })
 

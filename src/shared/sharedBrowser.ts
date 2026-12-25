@@ -44,6 +44,8 @@ export interface BrowserTab {
   canGoForward: boolean
   /** Why the page didn't open, when it didn't. */
   error?: string
+  /** The site whose certificate stopped it, when the user can open it anyway (desktop issue 1967). */
+  untrusted?: string
   /** The bot opened this tab. */
   byBot?: boolean
   /** Mark is on in this tab's page: a click pins a mark for the bot instead of pressing. */
@@ -61,6 +63,8 @@ export interface BrowserState {
   inWindow: boolean
   /** The bot is acting in it now (its working line). */
   working: boolean
+  /** The tab the bot is using this turn, while the turn holds it, pauses between steps included (desktop issue 1928): its tab in the strip says so, whichever is on screen. */
+  botTabId?: string
   /** The bot's actions are paused by the user. */
   paused: boolean
   /** The bot is held at a press, waiting for the user's OK on the card in the chat. */
@@ -133,7 +137,8 @@ export type BrowserCommand =
   | { kind: 'close'; tabId: string }
   | { kind: 'activate'; tabId: string }
   | { kind: 'go'; tabId: string; address: string }
-  | { kind: 'back' | 'forward' | 'reload' | 'stop'; tabId: string }
+  | { kind: 'back' | 'forward' | 'stop'; tabId: string }
+  | { kind: 'reload'; tabId: string; ignoreCache?: boolean }
   | { kind: 'move'; tabId: string; before: string | null }
   | { kind: 'pause'; paused: boolean }
   /** Mark on or off in a tab's page. */
@@ -144,6 +149,8 @@ export type BrowserCommand =
   | { kind: 'marks-sent'; tabId: string; marks: string }
   /** The tab's page opens in the user's own browser (the passkey note's Open in Browser). */
   | { kind: 'outside'; tabId: string }
+  /** The user's Open Anyway past the certificate of this site, the one the tab says. */
+  | { kind: 'trust'; tabId: string; host: string }
   /** The browser's pages fit the width again, go back to their own size, or one size up or down (desktop issue 1154). */
   | { kind: 'zoom'; to: 'fit' | 'actual' | 'in' | 'out' }
 
@@ -348,6 +355,13 @@ export interface BrowserClosed {
   matched: number
 }
 
+export const BROWSER_CLOSED_PATH = '/api/plugins/conduit_push/browser/closed'
+
+/** The plugin's body for what a bot's close did (`BrowserClosed`). */
+export function closedBody(closed: BrowserClosed): Record<string, unknown> {
+  return { session_id: closed.sessionId, url: closed.asked, closed: closed.closed, open: closed.open, open_total: closed.openTotal, matched: closed.matched }
+}
+
 /** What the user picked on a page to ask the bot about (the page menu's Ask). */
 export interface BrowserAsk {
   key: string
@@ -415,8 +429,9 @@ export interface BrowserNote {
   /**
    * Mark's "still loading": over once the page is in or marking starts, where other notes stay (#899).
    * A passkey the page asked for where none can open: the note offers Open in Browser (desktop#1143).
+   * The recovery reload before a locate: stays once the page is back, but gives way to an error line.
    */
-  kind?: 'loading' | 'passkey'
+  kind?: 'loading' | 'passkey' | 'recovery'
 }
 
 /** A browser on this computer whose sign-ins can be copied into a bot's: Firefox, Chrome, Edge, Brave or Chromium. */
@@ -445,6 +460,26 @@ export interface BrowserChat {
   key: string | null
   /** The chat's plugin takes the user's marks with a message. */
   marks?: boolean
+  /** How the chat is opened again: its stored id, its title and whether it's the bot's Bot Chat. */
+  open?: BrowserChatRef
+}
+
+/** A chat as it's opened again: where a browser task whose chat is off screen leads back to. */
+export interface BrowserChatRef {
+  storedId: string
+  title?: string
+  botChat?: boolean
+}
+
+/**
+ * A bot's browser task that goes on while its chat is off screen (desktop issue 2007), as the window it was left in
+ * says so: at work, between two steps of it, paused by the user, held for their OK, or waiting for another bot that is
+ * using its browser.
+ */
+export interface BrowserAwayTask {
+  key: string
+  botName: string
+  state: 'working' | 'between' | 'paused' | 'asking' | 'waiting'
 }
 
 /** The shared browser, as a window's page reaches it. */
@@ -473,6 +508,11 @@ export interface SharedBrowserApi {
   /** The bot closed tabs, or named some and none closed: what happened, for the plugin to tell it. */
   onClosed(listener: (closed: BrowserClosed) => void): () => void
   noteChat(chat: BrowserChat): void
+  /** The browser tasks that go on with their chat off screen, left in this window, now and as they change (desktop issue 2007). */
+  away(): Promise<BrowserAwayTask[]>
+  onAway(listener: (tasks: BrowserAwayTask[]) => void): () => void
+  /** Opens the chat such a task is in, with the page the bot is using beside it. */
+  showAway(key: string): void
   /** The page on screen, with what's selected on it, for a message sent with it. */
   viewing(key: string): Promise<BrowserViewing | null>
   /**

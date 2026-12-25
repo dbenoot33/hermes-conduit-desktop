@@ -1,25 +1,45 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { t } from '@shared/i18n'
 import { useRecorder } from '../state/useRecorder'
 import { stopReading } from '../state/readAloud'
-import { blobToBase64, speak, spokenText, transcribe } from '../state/voice'
+import { blobToBase64, heardWords, speak, spokenText, transcribe } from '../state/voice'
+import { SummaryHost } from '../state/useStepSummaries'
 import { MAX_TURN_S, callStep, type CallPhase } from '../state/call'
 import { CallLevelBars } from './CallLevelBars'
 import { speechOutput } from '../state/speechOutput'
 import { speakHere } from '../state/speechServerSpeech'
-import { afterReply, continuousConversation, pushToTalk } from '../state/classicVoice'
+import { afterReply, continuousConversation, isClassicEndCommand, pushToTalk, turnPauseMs } from '../state/classicVoice'
+import { spokenBrief, type CallBrief } from '../state/callBrief'
+import { SelfStartedTurns } from '../state/selfStartedTurns'
+import type { TranscriptItem, TurnEnd } from '../state/transcript'
 import { Icon } from './icons'
+
+/** A chat whose turns the call follows. */
+export interface CallTurns {
+  items: readonly TranscriptItem[]
+  running: boolean
+  /** Counts its finished turns. */
+  turnsDone: number
+  turnEnd?: TurnEnd
+  /** Its history is still opening. */
+  loading?: boolean
+}
 
 interface Props {
   profile?: string
   /** Sends what was said as the chat's next message. */
-  onSay: (text: string) => void
+  /** Sends the words to the chat; a Classic call's workstream send answers with a line to say instead of a chat reply. */
+  onSay: (text: string) => void | string | null | Promise<void | string | null>
   /** A reply is running in the chat. */
   running: boolean
   /** Counts the chat's finished turns: the next one after a send is the answer to speak. */
   turnsDone: number
   /** The chat's newest reply, spoken when its turn ends. */
   lastReply: string | null
+  /** The call's chat: a turn there nobody asked for is said at the next quiet moment. */
+  home?: CallTurns
+  /** The side chat of it the call talks in instead, if any: its own such turns are said too. */
+  side?: CallTurns
   /** The turn's error notice when it wrote no reply: shown on the call, since a side chat's isn't drawn. */
   lastFailure?: string | null
   /** Stops the running reply. */
@@ -29,6 +49,44 @@ interface Props {
   modeMenu?: ReactNode
   /** Show a picture: the button on the call's row, and the waiting picture's chip. */
   pictureControls?: ReactNode
+  /** Why Hermes called, for a call answered from its ring: said before the call listens (issue 2040). */
+  brief?: CallBrief | null
+}
+
+/** Self-started replies kept for a quiet moment, as the phone keeps them (maximumPendingChatContext). */
+const MAX_WAITING_REPLIES = 3
+
+/**
+ * Calls `onEnd` as each turn Hermes started itself in `chat` ends, with its reply (null when it was stopped, failed or
+ * said nothing) and the chat's count of finished turns. Keep it above any effect that takes a turn's end for the
+ * answer to a request: effects run in order.
+ */
+function useSelfStartedTurns(chat: CallTurns | undefined, onEnd: (reply: string | null, count: number) => void) {
+  const turns = useRef<SelfStartedTurns | null>(null)
+  const counted = useRef(0)
+  /** A turn's end shows before it's counted: until then its rows aren't idle ones. */
+  const open = useRef(false)
+  useEffect(() => {
+    if (!chat || chat.loading) {
+      turns.current = null
+      return
+    }
+    if (!turns.current) {
+      turns.current = new SelfStartedTurns(chat.items, chat.running)
+      counted.current = chat.turnsDone
+      open.current = chat.running
+      return
+    }
+    if (counted.current !== chat.turnsDone) {
+      counted.current = chat.turnsDone
+      open.current = chat.running
+      const ended = turns.current.end(chat.items, chat.turnEnd)
+      if (ended.self) onEnd(ended.reply, chat.turnsDone)
+      return
+    }
+    if (chat.running) open.current = true
+    else if (!open.current) turns.current.idle(chat.items)
+  }, [chat?.items, chat?.running, chat?.turnsDone, chat?.loading])
 }
 
 /**
@@ -39,8 +97,9 @@ interface Props {
  * microphone button held down; with Continuous Conversation off, the call
  * waits after each reply for you to start the next turn (classicVoice.ts).
  */
-export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, lastFailure, onStop, onEnd, modeMenu, pictureControls }: Props) {
+export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, home, side, lastFailure, onStop, onEnd, modeMenu, pictureControls, brief = null }: Props) {
   const recorder = useRecorder()
+  const host = useContext(SummaryHost)
   const [phase, setPhase] = useState<CallPhase>('starting')
   const [muted, setMuted] = useState(false)
   const mutedNow = useRef(false)
@@ -48,23 +107,46 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, lastF
   const [heard, setHeard] = useState('')
   // A sent turn that never started (Hermes dropped it): after a while, Listen goes on without it.
   const [stalled, setStalled] = useState(false)
+  const speechGeneration = useRef(0)
   const audio = useRef<HTMLAudioElement | null>(null)
   /** Stops this computer's voice while it speaks a reply. */
   const stopComputer = useRef<(() => void) | null>(null)
   const ended = useRef(false)
+  // All finish paths (mic opening after release, release itself and the
+  // length cap) must claim the same recording before awaiting stop().
+  const capture = useRef<{ claimed: boolean } | null>(null)
   const waitingFrom = useRef<number | null>(null)
   const voice = useRef({ heard: false, loudAt: 0, quietSince: 0 })
   // Read as the call starts: a change in Settings applies to the next call.
   const [holdToTalk] = useState(pushToTalk)
+  const [pauseMs] = useState(turnPauseMs)
   const [continuous] = useState(continuousConversation)
   /** The microphone button is held down (push to talk). */
   const holding = useRef(false)
+  /** Why Hermes called is still to be said, before the reply that was running as the call opened. */
+  const briefOwed = useRef(false)
+  /** Replies of turns Hermes started itself, waiting for a quiet moment. */
+  const waitingReplies = useRef<string[]>([])
+  const [repliesQueued, setRepliesQueued] = useState(0)
+  /** The chat's count of finished turns as one of those ended: it never answers the call's request. */
+  const selfStarted = useRef<number | null>(null)
+  const sayWaitingNow = useRef<() => void>(() => undefined)
 
   const listen = async () => {
-    if (ended.current) return
+    if (ended.current || (capture.current && !capture.current.claimed)) return
+    const turn = { claimed: false }
+    capture.current = turn
     voice.current = { heard: false, loudAt: 0, quietSince: performance.now() }
     setPhase('listening')
-    if (!(await recorder.start())) return setPhase('failed')
+    // Each turn streams to Hermes as it's said, its words shown as they come; the recording goes up when they don't.
+    const opened = await recorder.start({ live: { host, profile, onPartial: words => {
+      if (capture.current === turn && !turn.claimed) setHeard(words)
+    } } })
+    if (capture.current !== turn || turn.claimed) return
+    if (!opened) {
+      capture.current = null
+      return setPhase('failed')
+    }
     // Let go before the microphone opened: that's the whole turn.
     if (holdToTalk && !holding.current && !ended.current) void finishTurn()
   }
@@ -86,19 +168,22 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, lastF
     if (running) {
       waitingFrom.current = turnsDone
       setPhase('thinking')
-    } else if (holdToTalk) setPhase('ready')
+      // Why Hermes called goes first once the reply running now ends (its run writing its report, say).
+      briefOwed.current = !!brief
+    } else if (brief) sayLine(spokenBrief(brief))
+    else if (holdToTalk) setPhase('ready')
     else void listen()
     return () => {
       ended.current = true
+      capture.current = null
       recorder.cancel()
-      audio.current?.pause()
-      stopComputer.current?.()
+      stopSpeech()
     }
   }, [])
 
   useEffect(() => {
     if (recorder.error === 'denied')
-      setProblem(t("Conduit can't use the microphone. Allow it for Conduit in your computer's privacy settings, then try again."))
+      setProblem(t("CollaborativeIA can't use the microphone. Allow it for CollaborativeIA in your computer's privacy settings, then try again."))
     else if (recorder.error === 'missing') setProblem(t('No microphone found.'))
     else if (recorder.error) setProblem(recorder.error)
   }, [recorder.error])
@@ -112,17 +197,17 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, lastF
   finishNow.current = finishTurn
   useEffect(() => {
     if (phase !== 'listening' || !recorder.recording) return
-    let finished = false
+    const turn = capture.current
+    if (!turn) return
     const unsubscribe = recorder.onLevel(level => {
+      if (capture.current !== turn || turn.claimed) return
       micLevel.current = level
-      if (finished) return
-      const step = callStep(voice.current, level, performance.now(), elapsedNow.current)
+      const step = callStep(voice.current, level, performance.now(), elapsedNow.current, pauseMs)
       voice.current = step.state
       // Held down, a pause never ends the turn; letting go does (or the longest turn).
       if (step.done && (!holdToTalk || elapsedNow.current >= MAX_TURN_S)) {
-        finished = true
         void finishNow.current()
-      }
+      } else if (waitingReplies.current.length) sayWaitingNow.current()
     })
     return () => {
       unsubscribe()
@@ -131,37 +216,80 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, lastF
   }, [phase, recorder.recording, recorder.onLevel])
 
   async function finishTurn() {
+    const turn = capture.current
+    if (!turn || turn.claimed || ended.current) return
+    turn.claimed = true
+    const capped = elapsedNow.current >= MAX_TURN_S
     setPhase('hearing')
     const recording = await recorder.stop()
-    if (ended.current) return
+    if (capture.current !== turn) return
     if (!recording) return next()
     try {
-      const words = await transcribe(await blobToBase64(recording.blob), recording.mime, profile)
-      if (ended.current) return
+      // A vocabulary correction alone must never authorize a hang-up.
+      let askedToEnd = false
+      const checkFinal = (raw: string) => { askedToEnd = isClassicEndCommand(raw) }
+      const words = await heardWords(recording.live, async () =>
+        transcribe(await blobToBase64(recording.blob), recording.mime, profile, undefined, checkFinal), checkFinal)
+      if (capture.current !== turn) return
+      if (!capped && recording.duration < MAX_TURN_S && askedToEnd && isClassicEndCommand(words)) {
+        endCall()
+        return
+      }
       // Quiet audio, or Hermes heard nothing: listen again, or wait (push to talk, Continuous Conversation off).
       if (!words) return next()
       setHeard(words)
       setProblem(null)
-      waitingFrom.current = turnsDone
+      const from = turnsDone
+      const outcome = onSay(words)
+      if (outcome && typeof (outcome as Promise<string | null | void>).then === 'function') {
+        // A workstream's send may wait on the plugin: thinking shows its Stop controls; no chat reply is awaited
+        // until the promise says the send took the ordinary chat path.
+        waitingFrom.current = null
+        setPhase('thinking')
+        void (outcome as Promise<string | null | void>)
+          .then(line => {
+            if (capture.current !== turn) return
+            if (typeof line === 'string' && line) {
+              sayLine(line)
+              return
+            }
+            waitingFrom.current = from
+            setPhase('thinking')
+          })
+          .catch(e => {
+            if (capture.current !== turn) return
+            setProblem(e instanceof Error ? e.message : String(e))
+            setPhase('failed')
+          })
+        return
+      }
+      if (typeof outcome === 'string' && outcome) {
+        sayLine(outcome)
+        return
+      }
+      waitingFrom.current = from
       setPhase('thinking')
-      onSay(words)
     } catch (e) {
-      if (ended.current) return
+      if (capture.current !== turn) return
       setProblem(t("Hermes couldn't transcribe that: {error}", { error: e instanceof Error ? e.message : String(e) }))
       setPhase('failed')
     }
   }
 
-  // The reply's turn ended: speak it, then listen.
-  useEffect(() => {
-    if (phase !== 'thinking' || waitingFrom.current === null || turnsDone === waitingFrom.current || running) return
-    waitingFrom.current = null
-    const words = spokenText(lastReply ?? '')
-    if (!words) {
-      // The request failed (Hermes refused it, or the provider erred): say why on the call, then listen.
-      if (lastFailure?.trim()) setProblem(lastFailure.trim())
-      return next()
-    }
+  function stopSpeech() {
+    speechGeneration.current++
+    audio.current?.pause()
+    audio.current = null
+    const stop = stopComputer.current
+    stopComputer.current = null
+    stop?.()
+  }
+
+  /** Says `words` with the call's voice (a reply, or why Hermes called), then listens again or waits. */
+  function sayLine(words: string) {
+    stopSpeech()
+    const generation = speechGeneration.current
+    const stale = () => ended.current || generation !== speechGeneration.current
     setPhase('speaking')
     const output = speechOutput(profile)
     if (output !== 'hermes') {
@@ -169,13 +297,14 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, lastF
       stopComputer.current = spoken.stop
       spoken.done
         .catch(e => {
-          if (ended.current) return
+          if (stale()) return
           const error = e instanceof Error ? e.message : String(e)
           setProblem(output === 'server' ? t("Your speech server couldn't read this aloud: {error}", { error }) : t("This computer couldn't read this aloud: {error}", { error }))
         })
         .finally(() => {
-          // Interrupted: the interrupt already moved on.
-          if (stopComputer.current !== spoken.stop) return
+          // Interrupted, held to talk, hung up or replaced by a newer line: whatever stopped it already
+          // moved on, and a newer line's stop stays in stopComputer.
+          if (stale()) return
           stopComputer.current = null
           next()
         })
@@ -183,20 +312,69 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, lastF
     }
     speak(words, profile)
       .then(url => {
-        if (ended.current) return
+        if (stale()) return
         const player = new Audio(url)
         audio.current = player
         player.onended = () => {
+          if (stale()) return
           audio.current = null
           next()
         }
         return player.play()
       })
       .catch(e => {
-        if (ended.current) return
+        if (stale()) return
         setProblem(t("Hermes couldn't read this aloud: {error}", { error: e instanceof Error ? e.message : String(e) }))
         next()
       })
+  }
+
+  const keepReply = (reply: string) => {
+    waitingReplies.current = [...waitingReplies.current, reply].slice(-MAX_WAITING_REPLIES)
+    setRepliesQueued(n => n + 1)
+  }
+  useSelfStartedTurns(home, (reply, count) => {
+    if (!side) selfStarted.current = count
+    if (reply) keepReply(reply)
+  })
+  useSelfStartedTurns(side, (reply, count) => {
+    selfStarted.current = count
+    if (reply) keepReply(reply)
+  })
+
+  // A turn Hermes started itself (a background agent finished) is said once nobody talks: never over the user, whose
+  // words go first, nor over another reply (hermes-conduit issue 5271). Any sound counts as talking until it has
+  // passed, since speech is only told from a noise after a moment.
+  const sayWaiting = () => {
+    const quiet = phase === 'listening' ? !voice.current.heard && !voice.current.loudAt && !capture.current?.claimed : phase === 'ready'
+    if (!quiet || holding.current || ended.current) return
+    let words = ''
+    while (!words && waitingReplies.current.length) words = spokenText(waitingReplies.current.shift()!)
+    if (!words) return
+    capture.current = null
+    recorder.cancel()
+    sayLine(words)
+  }
+  sayWaitingNow.current = sayWaiting
+  useEffect(sayWaiting, [phase, repliesQueued])
+
+  // The reply's turn ended: speak it, then listen.
+  useEffect(() => {
+    if (phase !== 'thinking' || waitingFrom.current === null || turnsDone === waitingFrom.current || running) return
+    // That turn was Hermes' own, its reply (if any) said later: the request's is still to come.
+    if (selfStarted.current === turnsDone) {
+      waitingFrom.current = turnsDone
+      return
+    }
+    waitingFrom.current = null
+    const owed = briefOwed.current && brief ? spokenBrief(brief) : ''
+    briefOwed.current = false
+    const reply = spokenText(lastReply ?? '')
+    const words = owed && reply ? `${owed}\n\n${reply}` : owed || reply
+    // The request failed (Hermes refused it, or the provider erred): say why on the call, then listen.
+    if (!reply && lastFailure?.trim()) setProblem(lastFailure.trim())
+    if (!words) return next()
+    sayLine(words)
   }, [turnsDone, running, phase])
 
   useEffect(() => {
@@ -208,11 +386,7 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, lastF
 
   const interrupt = () => {
     if (phase === 'speaking') {
-      audio.current?.pause()
-      audio.current = null
-      const stop = stopComputer.current
-      stopComputer.current = null
-      stop?.()
+      stopSpeech()
       // Interrupting means you want to talk: listen now, unless muted or holding to talk.
       if (mutedNow.current) setPhase('muted')
       else if (holdToTalk) setPhase('ready')
@@ -220,6 +394,13 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, lastF
     } else if (phase === 'thinking') {
       onStop()
     }
+  }
+
+  const endCall = () => {
+    if (ended.current) return
+    ended.current = true
+    capture.current = null
+    onEnd()
   }
 
   const toggleMute = () => {
@@ -232,6 +413,7 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, lastF
     setMuted(true)
     mutedNow.current = true
     if (phase === 'listening' || phase === 'ready') {
+      capture.current = null
       recorder.cancel()
       setPhase('muted')
     }
@@ -241,11 +423,7 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, lastF
   const press = () => {
     if (muted) return
     if (phase === 'speaking') {
-      audio.current?.pause()
-      audio.current = null
-      const stop = stopComputer.current
-      stopComputer.current = null
-      stop?.()
+      stopSpeech()
     } else if (phase !== 'ready' && phase !== 'failed') return
     holding.current = true
     setProblem(null)
@@ -260,6 +438,7 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, lastF
     if (!holding.current) return
     holding.current = false
     if (phase === 'listening') {
+      capture.current = null
       recorder.cancel()
       setPhase('ready')
     }
@@ -271,7 +450,7 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, lastF
       : phase === 'listening'
         ? t('Listening')
         : phase === 'hearing' || phase === 'thinking'
-          ? t('Thinking')
+          ? t('Thinking…')
           : phase === 'speaking'
             ? t('Speaking')
             : phase === 'muted'
@@ -368,7 +547,7 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, lastF
         >
           <Icon name={muted ? 'micOff' : 'mic'} />
         </button>
-        <button className="voice-call-round end" aria-label={t('End call')} title={t('End call')} onClick={onEnd}>
+        <button className="voice-call-round end" aria-label={t('End call')} title={t('End call')} onClick={endCall}>
           <Icon name="phoneDown" />
         </button>
       </div>

@@ -1,13 +1,14 @@
 /**
  * Every picture a chat draws, in the order it draws them (oldest first): a
  * message's attached pictures, a reply's `MEDIA:` pictures and its Markdown
- * pictures, a scheduled report's. The picture viewer pages through them all,
+ * pictures, a scheduled report's, one a tool step looked at. The picture viewer pages through them all,
  * as the phone's does (ChatImageGallery), whichever picture opened it
  * (desktop#1161, Eric 2026-12-03: "scroll through everything, ordered
  * chronologically"). Read when a picture is clicked, never while drawing.
  */
 import type { TranscriptItem } from './transcript'
 import { cronReportMediaTags, mediaKind, splitReply } from './media'
+import { isWebPicture, lookFailed } from './lookedAt'
 import { baseName } from './text'
 import { replyMarkdown, type MarkdownNode } from './replyMarkdown'
 import { t } from '../../../shared/i18n'
@@ -86,8 +87,12 @@ export function chatPictures(items: readonly TranscriptItem[]): ChatPicture[] {
         if (a.kind !== 'image') continue
         pictures.push(a.preview ? { kind: 'here', src: a.preview, name: baseName(a.value) } : { kind: 'host', path: a.value, name: baseName(a.value) })
       }
-    } else if (item.kind === 'assistant') pictures.push(...replyPictures(item.text))
+    } else if (item.kind === 'assistant' && !item.commentaryOf) pictures.push(...replyPictures(item.text))
     else if (item.kind === 'cron') pictures.push(...replyPictures(cronReportMediaTags(item.report)))
+    else if (item.kind === 'tool' && item.picture && !isWebPicture(item.picture) && !lookFailed(item.result))
+      pictures.push({ kind: 'host', path: item.picture, name: baseName(item.picture) })
+    else if (item.kind === 'handoff') pictures.push(...replyPictures(cronReportMediaTags(item.body)))
+    else if (item.kind === 'result') pictures.push(...replyPictures(item.body))
   }
   return pictures
 }

@@ -79,6 +79,57 @@ await check('the bots and the Bot Chat draw', async () => {
   for (const bot of ['Hermes', 'Atlas', 'Forge', 'Juniper']) await see(bot)
   await see('Good morning! Three things')
 })
+await check('a workstream in the Work panel keeps the chat screen, its tasks line above the composer', async () => {
+  await rail('Bots')
+  await page.locator('button[aria-label^="Show side panel"]').first().click()
+  await page.getByRole('button', { name: /^W1/ }).first().click()
+  const pane = page.locator('aside.beside-chat')
+  await pane.getByText('Conduit work progress', { exact: false }).first().waitFor({ timeout: 8000 })
+  const dock = pane.locator('.plan-dock')
+  await dock.waitFor()
+  await dock.getByText('1 of 3', { exact: false }).first().waitFor()
+  const composer = pane.locator('.composer-wrap')
+  await composer.waitFor()
+  // The tasks line sits above the pane's composer, as in the chat column.
+  const above = await dock.evaluate((el, other) => !!(el.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING), await composer.elementHandle())
+  if (!above) throw new Error('the tasks line is not above the composer')
+  // Back returns to the work list.
+  await pane.getByRole('button', { name: 'Back' }).click()
+  await page.getByRole('button', { name: /^W1/ }).first().waitFor()
+  await page.locator('button[aria-label^="Hide side panel"]').first().click()
+})
+await check('coming back to a bot with a workstream open beside its chat leaves the window where it is', async () => {
+  const bot = name => page.locator('.bot-side-bot', { hasText: name }).first()
+  const pane = page.locator('aside.beside-chat')
+  await page.locator('button[aria-label^="Show side panel"]').first().click()
+  await page.getByRole('button', { name: /^W1/ }).first().click()
+  await pane.locator('textarea').waitFor()
+  // Every frame's place of the rail: its panel slides in, with its message box focused, and nothing else moves.
+  await page.evaluate(() => {
+    const rail = document.querySelector('nav')
+    window.__railAt = new Set()
+    const look = () => {
+      window.__railAt.add(Math.round(rail.getBoundingClientRect().x))
+      window.__railLook = requestAnimationFrame(look)
+    }
+    look()
+  })
+  for (let i = 0; i < 3; i++) {
+    await bot('Atlas').click()
+    await pane.waitFor({ state: 'detached' })
+    await page.waitForTimeout(400)
+    await bot('Hermes').click()
+    await pane.locator('textarea').waitFor()
+    await page.waitForTimeout(400)
+  }
+  const places = await page.evaluate(() => {
+    cancelAnimationFrame(window.__railLook)
+    return [...window.__railAt]
+  })
+  if (places.length !== 1) throw new Error(`the rail moved with the side panel: x was ${places.join(', ')}`)
+  await pane.getByRole('button', { name: 'Back' }).click()
+  await page.locator('button[aria-label^="Hide side panel"]').first().click()
+})
 await check('a typed message streams its reply and card', async () => {
   await page.locator('textarea').first().click()
   await page.keyboard.type('Plan a day trip for Saturday')

@@ -141,6 +141,8 @@ describe('a finished outcome a later report settles (hermes-conduit#3477)', () =
     expect(await settledOutcome({ phase: 'needsDashboardRestart', detail: null }, reported, '0.2.0', none)).toEqual({ phase: 'updated', version: '0.2.0' })
     expect(await settledOutcome({ phase: 'needsDashboardRestart', detail: null }, { ...reported, restartNeeded: true } as PluginStatus, '0.2.0', none)).toBeNull()
     expect(await settledOutcome({ phase: 'runningOnHost' }, reported, '0.2.0', none)).toEqual({ phase: 'updated', version: '0.2.0' })
+    // A restart-needed row that said the pull stashed the plugin's edits keeps saying so once settled (notifier issue 1628).
+    expect(await settledOutcome({ phase: 'needsDashboardRestart', detail: 'x', stashedEdits: true }, reported, '0.2.0', none)).toEqual({ phase: 'updated', version: '0.2.0', stashedEdits: true })
     expect(await settledOutcome({ phase: 'runningOnHost' }, reported, '0.3.0', none)).toBeNull()
     // Nothing settles a host's outcome before the release is read (desktop#776 review); a restart done still does.
     expect(await settledOutcome({ phase: 'runningOnHost' }, reported, null, none)).toBeNull()

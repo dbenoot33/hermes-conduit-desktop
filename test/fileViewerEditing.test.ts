@@ -7,11 +7,18 @@ const state = vi.hoisted(() => ({
   capabilities: ['workspace-files'] as string[],
   texts: new Map<string, string>(),
   saves: [] as { path: string; content: string; expected_mtime?: number }[],
+  pendingRead: null as Promise<void> | null,
+  listings: 0,
   saveCode: 0,
+  /** The failing save writes the file all the same, as a host that answers too late does. */
+  landsAnyway: false,
   hold: false,
   release: null as null | (() => void),
   asked: [] as string[],
-  answer: true
+  answer: true,
+  hostMtime: 1,
+  saveWithoutDate: false,
+  listFails: false
 }))
 
 vi.mock('../src/renderer/src/gateway', () => ({
@@ -20,21 +27,40 @@ vi.mock('../src/renderer/src/gateway', () => ({
       const url = new URL(path, 'http://x')
       if (url.pathname === '/api/plugins/conduit_push/capabilities')
         return { version: '0.9.0', loaded_version: '0.9.0', restart_needed: false, capabilities: state.capabilities, managed_by: null, degraded: [] }
-      if (url.pathname === '/api/plugins/conduit_push/workspace/list') return { entries: [{ name: 'notes.txt', path: '/r/notes.txt', mtime: 1 }] }
+      if (url.pathname === '/api/plugins/conduit_push/workspace/list') {
+        state.listings++
+        if (state.listFails) throw new Error('Could not list the folder.')
+        const profile = url.searchParams.get('profile')
+        return { entries: [{ name: 'notes.txt', path: '/r/notes.txt', mtime: profile === 'two' ? 2 : state.hostMtime }] }
+      }
       if (url.pathname === '/api/fs/read-text') {
         const file = url.searchParams.get('path')!
-        return { path: file, text: state.texts.get(file) ?? '' }
+        const text = state.texts.get(file) ?? ''
+        const pending = state.pendingRead
+        state.pendingRead = null
+        if (pending) await pending
+        return { path: file, text }
       }
       if (method === 'POST' && url.pathname === '/api/plugins/conduit_push/workspace/save') {
         if (state.saveCode) {
           const code = state.saveCode
           state.saveCode = 0
-          throw Object.assign(new Error('This file changed on your Hermes host.'), { code })
+          if (state.hold) await new Promise<void>(resolve => (state.release = resolve))
+          if (state.landsAnyway) {
+            state.texts.set('/r/notes.txt', (body as { content: string }).content)
+            state.hostMtime += 1
+          }
+          throw Object.assign(new Error(code === 504 ? 'The host took too long to answer.' : 'This file changed on your Hermes host.'), { code })
         }
         const saved = body as { path: string; content: string; expected_mtime?: number }
+        const profile = url.searchParams.get('profile')
+        const mtime = profile === 'two' ? 2 : state.hostMtime
+        if (saved.expected_mtime !== undefined && saved.expected_mtime !== mtime)
+          throw Object.assign(new Error('This file changed on your Hermes host.'), { code: 409 })
         state.saves.push(saved)
         if (state.hold) await new Promise<void>(resolve => (state.release = resolve))
-        return { entry: { mtime: 2 } }
+        if (profile !== 'two') state.hostMtime += 1
+        return state.saveWithoutDate ? {} : { entry: { mtime: profile === 'two' ? 2 : state.hostMtime } }
       }
       return {}
     }
@@ -55,12 +81,18 @@ vi.mock('../src/renderer/src/state/dialogs', () => {
 beforeEach(() => {
   state.capabilities = ['workspace-files']
   state.texts = new Map([['/r/notes.txt', 'first line']])
+  state.pendingRead = null
+  state.listings = 0
   state.saves = []
   state.saveCode = 0
+  state.landsAnyway = false
   state.hold = false
   state.release = null
   state.asked = []
   state.answer = true
+  state.hostMtime = 1
+  state.saveWithoutDate = false
+  state.listFails = false
   document.body.innerHTML = ''
   localStorage.clear()
   ;(window as unknown as { conduit: unknown }).conduit = new Proxy(
@@ -127,6 +159,135 @@ describe('a text file the card opens, edited in the viewer (issue 1627)', () => 
     expect(document.body.textContent).toContain('first line, corrected')
   })
 
+  const delayRead = () => {
+    let release!: () => void
+    state.pendingRead = new Promise<void>(resolve => (release = resolve))
+    return async () => { release(); await settle() }
+  }
+
+  const type = (text: string) => {
+    const editor = document.body.querySelector('.ws-editor')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, text)
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+
+  it('opens one edit even when pressed again before the text arrives, and allows a fresh edit after Cancel', async () => {
+    const { button } = await mount({ path: '/r/notes.txt' })
+    const finish = delayRead()
+    act(() => button('Edit')!.click())
+    await settle()
+    act(() => button('Edit')!.click())
+    await settle()
+    expect(state.listings).toBe(1)
+    await finish()
+    act(() => button('Cancel')!.click())
+    act(() => button('Edit')!.click())
+    await settle()
+    expect(state.listings).toBe(2)
+    expect(button('Save')).toBeTruthy()
+  })
+
+  it('keeps the words typed when both presses came before the button could turn off, whichever read answers first', async () => {
+    const { button } = await mount({ path: '/r/notes.txt' })
+    const finish = delayRead()
+    act(() => {
+      button('Edit')!.click()
+      button('Edit')!.click()
+    })
+    await settle()
+    // One read is held. A second press that got through has its own, answered by now, and opens the editor first.
+    if (!document.body.querySelector('.ws-editor')) await finish()
+    type('words typed here')
+    await finish()
+    expect(document.body.querySelector<HTMLTextAreaElement>('.ws-editor')?.value).toBe('words typed here')
+    act(() => button('Save')!.click())
+    await settle()
+    expect(state.saves).toEqual([{ root: '/r', path: '/r/notes.txt', content: 'words typed here', expected_mtime: 1 }])
+  })
+
+  it('keeps a draft when the same default profile becomes explicit', async () => {
+    const { button, draw } = await mount({ path: '/r/notes.txt' })
+    act(() => button('Edit')!.click())
+    await settle()
+    type('still here')
+    await draw('default')
+    expect(document.body.querySelector<HTMLTextAreaElement>('.ws-editor')?.value).toBe('still here')
+    act(() => button('Save')!.click())
+    await settle()
+    expect(state.saves).toEqual([{ root: '/r', path: '/r/notes.txt', content: 'still here', expected_mtime: 1 }])
+  })
+
+  it('keeps the new profile’s draft and version when the old edit read lands late at the same path', async () => {
+    const { button, draw } = await mount({ path: '/r/notes.txt', profile: 'one' })
+    const finish = delayRead()
+    act(() => button('Edit')!.click())
+    await settle()
+    state.texts.set('/r/notes.txt', 'second profile')
+    await draw('two')
+    act(() => button('Edit')!.click())
+    await settle()
+    type('second draft')
+    await finish()
+    act(() => button('Save')!.click())
+    await settle()
+    expect(state.saves).toEqual([{ root: '/r', path: '/r/notes.txt', content: 'second draft', expected_mtime: 2 }])
+  })
+
+  it('never lets the initial preview replace a newer saved edit', async () => {
+    const finish = delayRead()
+    const { button } = await mount({ path: '/r/notes.txt' })
+    act(() => button('Edit')!.click())
+    await settle()
+    type('saved correction')
+    act(() => button('Save')!.click())
+    await settle()
+    expect(document.body.textContent).toContain('saved correction')
+    await finish()
+    expect(document.body.textContent).toContain('saved correction')
+  })
+
+  it('lets a failed edit read retry without losing the preview', async () => {
+    const { button } = await mount({ path: '/r/notes.txt' })
+    let fail!: () => void
+    state.pendingRead = new Promise<void>((_, reject) => (fail = () => reject(new Error('Read interrupted'))))
+    act(() => button('Edit')!.click())
+    await settle()
+    fail()
+    await settle()
+    expect(document.body.textContent).toContain('Read interrupted')
+    expect(document.body.textContent).toContain('first line')
+    act(() => button('Edit')!.click())
+    await settle()
+    expect(button('Save')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('Read interrupted')
+  })
+
+  it('indents two spaces on a bare Tab and leaves Shift+Tab to the window, as the Markdown editor does (desktop#2098)', async () => {
+    const { button } = await mount({ path: '/r/notes.txt' })
+    act(() => button('Edit')!.click())
+    await settle()
+    const editor = document.body.querySelector('.ws-editor') as HTMLTextAreaElement
+    editor.setSelectionRange(0, 0)
+    let tabCanceled = false
+    act(() => {
+      tabCanceled = !editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    })
+    await settle()
+    expect(tabCanceled).toBe(true)
+    expect((document.body.querySelector('.ws-editor') as HTMLTextAreaElement).value).toBe('  first line')
+
+    const shifted = document.body.querySelector('.ws-editor') as HTMLTextAreaElement
+    let shiftCanceled = true
+    act(() => {
+      shiftCanceled = !shifted.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+    })
+    await settle()
+    expect(shiftCanceled).toBe(false)
+    expect((document.body.querySelector('.ws-editor') as HTMLTextAreaElement).value).toBe('  first line')
+  })
+
   it('asks before replacing a file that changed on the host meanwhile, then saves over it', async () => {
     const { button } = await mount({ path: '/r/notes.txt' })
     state.saveCode = 409
@@ -164,6 +325,130 @@ describe('a text file the card opens, edited in the viewer (issue 1627)', () => 
     const editor = document.body.querySelector('.ws-editor') as HTMLTextAreaElement | null
     expect(editor).not.toBeNull()
     expect(editor!.value).toBe('first line, corrected while saving')
+  })
+
+  it('keeps an undo back to the original text while a different save is pending', async () => {
+    const { button, closed } = await mount({ path: '/r/notes.txt' })
+    act(() => button('Edit')!.click())
+    await settle()
+    state.hold = true
+    type('')
+    act(() => button('Save')!.click())
+    await settle()
+    type('first line')
+    state.answer = false
+    act(() => button('Done')!.click())
+    await settle()
+    expect(state.asked).toEqual(['Discard unsaved changes?'])
+    expect(closed).not.toHaveBeenCalled()
+    expect(state.saves.map(s => s.content)).toEqual([''])
+    state.hold = false
+    act(() => state.release!())
+    await settle()
+    expect(document.querySelector<HTMLTextAreaElement>('.ws-editor')?.value).toBe('first line')
+    act(() => button('Save')!.click())
+    await settle()
+    expect(state.saves.map(s => [s.content, s.expected_mtime])).toEqual([['', 1], ['first line', 2]])
+  })
+
+  /** Saves `edited`, undoes it to the original while the save runs, and lets the host answer `code`. */
+  const saveThenUndo = async (code: number, landsAnyway: boolean) => {
+    const viewer = await mount({ path: '/r/notes.txt' })
+    act(() => viewer.button('Edit')!.click())
+    await settle()
+    type('edited')
+    state.hold = true
+    state.saveCode = code
+    state.landsAnyway = landsAnyway
+    act(() => viewer.button('Save')!.click())
+    await settle()
+    type('first line')
+    state.hold = false
+    return { ...viewer, answer: async () => { act(() => state.release!()); await settle() } }
+  }
+
+  it('keeps an undo unsaved when the save timed out but landed, and saves it over what landed (hermes-conduit#5372)', async () => {
+    const { button, closed, answer } = await saveThenUndo(504, true)
+    await answer()
+    state.answer = false
+    act(() => button('Cancel')!.click())
+    await settle()
+    act(() => button('Done')!.click())
+    await settle()
+    expect(state.asked).toEqual(['Discard unsaved changes?', 'Discard unsaved changes?'])
+    expect(closed).not.toHaveBeenCalled()
+    act(() => button('Save')!.click())
+    await settle()
+    expect(state.saves.map(s => [s.content, s.expected_mtime])).toEqual([['first line', 2]])
+  })
+
+  it('asks nothing about an undo once the host shows the timed-out save never landed', async () => {
+    const { button, closed, answer } = await saveThenUndo(504, false)
+    await answer()
+    act(() => button('Done')!.click())
+    await settle()
+    expect(state.asked).toEqual([])
+    expect(closed).toHaveBeenCalledOnce()
+  })
+
+  it('still asks about an undo when the file can’t be read again after a timed-out save', async () => {
+    const { button, closed, answer } = await saveThenUndo(504, true)
+    state.listFails = true
+    await answer()
+    expect(document.body.textContent).toContain('The host took too long to answer.')
+    state.answer = false
+    act(() => button('Cancel')!.click())
+    await settle()
+    act(() => button('Done')!.click())
+    await settle()
+    expect(state.asked).toEqual(['Discard unsaved changes?', 'Discard unsaved changes?'])
+    expect(closed).not.toHaveBeenCalled()
+    expect(document.querySelector<HTMLTextAreaElement>('.ws-editor')?.value).toBe('first line')
+  })
+
+  it('asks nothing about an undo after a save the host refused', async () => {
+    const { button, answer } = await saveThenUndo(403, false)
+    const listed = state.listings
+    await answer()
+    act(() => button('Cancel')!.click())
+    await settle()
+    expect(state.asked).toEqual([])
+    expect(document.querySelector('.ws-editor')).toBeNull()
+    expect(state.listings).toBe(listed)
+  })
+
+  it('counts a timed-out save that landed as saved when nothing was typed since', async () => {
+    const { button } = await mount({ path: '/r/notes.txt' })
+    act(() => button('Edit')!.click())
+    await settle()
+    type('edited')
+    state.saveCode = 504
+    state.landsAnyway = true
+    act(() => button('Save')!.click())
+    await settle()
+    expect(document.querySelector('.ws-editor')).toBeNull()
+    expect(document.body.textContent).toContain('edited')
+    expect(document.body.textContent).not.toContain('The host took too long to answer.')
+    act(() => button('Edit')!.click())
+    await settle()
+    act(() => button('Save')!.click())
+    await settle()
+    expect(state.saves.map(s => s.expected_mtime)).toEqual([2])
+  })
+
+  it('closes without a discard question when the pending save and draft both match the original', async () => {
+    const { button, closed } = await mount({ path: '/r/notes.txt' })
+    act(() => button('Edit')!.click())
+    await settle()
+    state.hold = true
+    act(() => button('Save')!.click())
+    await settle()
+    act(() => button('Done')!.click())
+    await settle()
+    expect(state.asked).toEqual([])
+    expect(closed).toHaveBeenCalledOnce()
+    act(() => state.release!())
+    await settle()
   })
 
   it('asks before Done while a save is still running, since the words typed after it began are not in it', async () => {
@@ -213,6 +498,33 @@ describe('a text file the card opens, edited in the viewer (issue 1627)', () => 
     expect(closed).toHaveBeenCalledTimes(1)
   })
 
+  it('asks before Cancel throws away the words typed here, and leaves at once with none (issue 2524)', async () => {
+    const { button, closed } = await mount({ path: '/r/notes.txt' })
+    act(() => button('Edit')!.click())
+    await settle()
+    act(() => button('Cancel')!.click())
+    await settle()
+    expect(state.asked).toEqual([])
+    expect(document.body.querySelector('.ws-editor')).toBeNull()
+
+    act(() => button('Edit')!.click())
+    await settle()
+    type('half a thought')
+    state.answer = false
+    act(() => button('Cancel')!.click())
+    await settle()
+    expect(state.asked).toEqual(['Discard unsaved changes?'])
+    expect(document.body.querySelector<HTMLTextAreaElement>('.ws-editor')?.value).toBe('half a thought')
+
+    state.answer = true
+    act(() => button('Cancel')!.click())
+    await settle()
+    expect(document.body.querySelector('.ws-editor')).toBeNull()
+    expect(document.body.textContent).toContain('first line')
+    expect(state.saves).toEqual([])
+    expect(closed).not.toHaveBeenCalled()
+  })
+
   it('leaves the editor for a profile change, as the text is read again for that profile', async () => {
     const { button, draw } = await mount({ path: '/r/notes.txt', profile: 'one' })
     act(() => button('Edit')!.click())
@@ -232,5 +544,57 @@ describe('a text file the card opens, edited in the viewer (issue 1627)', () => 
     state.capabilities = ['workspace-files']
     const config = await mount({ path: '/r/notes.json' })
     expect(config.button('Edit')).toBeUndefined()
+  })
+
+  it('lists the folder again when a save is answered without a date, so the next save does not ask (issue 2524)', async () => {
+    state.hold = true
+    state.saveWithoutDate = true
+    const { button } = await mount({ path: '/r/notes.txt' })
+    act(() => button('Edit')!.click())
+    await settle()
+    expect(state.listings).toBe(1)
+    type('first words')
+    act(() => button('Save')!.click())
+    await settle()
+    // Kept in the editor so the next save reuses the version the answerless save left behind.
+    type('more words typed while saving')
+    state.hold = false
+    act(() => state.release!())
+    await settle()
+    expect(state.listings).toBe(2)
+    expect(state.saves.map(save => save.expected_mtime)).toEqual([1])
+    expect(state.asked).toEqual([])
+
+    act(() => button('Save')!.click())
+    await settle()
+    expect(state.asked).toEqual([])
+    expect(state.saves.map(save => save.expected_mtime)).toEqual([1, 2])
+    expect(document.body.querySelector('.ws-editor')).toBeNull()
+    expect(document.body.textContent).toContain('more words typed while saving')
+  })
+
+  it('keeps the old date when the folder cannot be listed after a date-less save, so the next save still asks (issue 2524)', async () => {
+    state.hold = true
+    state.saveWithoutDate = true
+    const { button } = await mount({ path: '/r/notes.txt' })
+    act(() => button('Edit')!.click())
+    await settle()
+    type('first words')
+    act(() => button('Save')!.click())
+    await settle()
+    type('more words typed while saving')
+    state.listFails = true
+    state.hold = false
+    act(() => state.release!())
+    await settle()
+    expect(state.saves.map(save => save.expected_mtime)).toEqual([1])
+
+    act(() => button('Save')!.click())
+    await settle()
+    expect(state.asked[0]).toContain('This file changed on your Hermes host.')
+    expect(state.asked[0]).toContain('Replace it with your changes?')
+    expect(state.saves.map(save => save.expected_mtime)).toEqual([1, undefined])
+    expect(document.body.querySelector('.ws-editor')).toBeNull()
+    expect(document.body.textContent).toContain('more words typed while saving')
   })
 })

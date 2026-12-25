@@ -14,6 +14,7 @@ import {
   isOut,
   petPoint,
   petStateFor,
+  petWalk,
   placeOf,
   popOutPet,
   savePetPlace,
@@ -23,7 +24,8 @@ import {
   type PetActivity
 } from '../state/pets'
 import { popsOut, type PetSaid } from '@shared/petWindows'
-import { $petsRoam, restMs, stepToward, strollTarget, strolls } from '../state/petRoam'
+import { $petsRoam } from '../state/petRoam'
+import { usePetRoam } from './usePetRoam'
 import { PetSprite } from './PetSprite'
 import { RequestCard } from './RequestCard'
 
@@ -35,6 +37,8 @@ const DRAG_SLOP = 4
 interface Props {
   /** The bot whose chat is on screen: its pet is the one shown. */
   profile: string | null | undefined
+  /** Another combined dashboard's bot (its chat docked in the pane): its pet is read from that dashboard. It doesn't pop out. */
+  host?: string
   botTitle: string
   activity: PetActivity
   /** The on-screen chat's approvals and questions: the first is answered right in the bubble. */
@@ -69,11 +73,14 @@ interface Props {
  * Files dropped on it attach to its bot's chat; with wandering on, it strolls
  * the window now and then while its bot rests (state/petRoam.ts) (stage 3).
  */
-export function FloatingPet({ profile, botTitle, activity, requests, needsCount, onOpenNeeds, chatTitle, chatId, onFiles, said }: Props) {
+export function FloatingPet({ profile, host, botTitle, activity, requests, needsCount, onOpenNeeds, chatTitle, chatId, onFiles, said }: Props) {
   const shown = useStore($petsShown)
   // Only the main window's pets pop out: a dashboard window's bots are another Hermes'.
-  const out = isOut(useStore($petsOut), profile) && canPopOut()
-  const pet = usePet(profile, undefined, shown)
+  // A popped-out pet's window reads the dashboard on screen, so another dashboard's bot's pet stays in the window,
+  // even while a pet of the same name is popped out ($petsOut names the screen's bots).
+  const popsHere = !host && canPopOut()
+  const out = isOut(useStore($petsOut), profile) && popsHere
+  const pet = usePet(profile, host, shown)
   const info = out ? null : pet
   const size = useStore($petSize)
   const lines = useStore($petLines)
@@ -88,8 +95,6 @@ export function FloatingPet({ profile, botTitle, activity, requests, needsCount,
   // Wandering: the stroll's x while it walks (null at rest) and which way it faces.
   const roams = useStore($petsRoam)
   const bubbleLook = useStore($petBubble)
-  const [roamX, setRoamX] = useState<number | null>(null)
-  const [roamDir, setRoamDir] = useState(0)
   const geometry = useRef<{ x: number; y: number; width: number; height: number; view: { width: number; height: number } } | null>(null)
 
   useEffect(() => {
@@ -128,62 +133,33 @@ export function FloatingPet({ profile, botTitle, activity, requests, needsCount,
       window.removeEventListener('drop', done)
     }
   }, [dropping])
-  useEffect(() => {
-    if (!wanders) return
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let frame = 0
-    let x: number | null = null
-    // Where a stroll ends (or is cut short) is kept, as a drag's drop is.
-    const settle = () => {
+
+  const height = info ? Math.round((info.frameH ?? DEFAULT_FRAME_H) * (info.scale ?? DEFAULT_PET_SCALE) * size) : 0
+  const width = info ? Math.round((height * (info.frameW ?? DEFAULT_FRAME_W)) / (info.frameH ?? DEFAULT_FRAME_H)) : 0
+  // Wandering: a little platformer over the window's surfaces (usePetRoam.ts); where it rests is kept, as a drop is.
+  const roam = usePetRoam({
+    enabled: wanders && width > 0,
+    from: () => geometry.current,
+    width,
+    height,
+    loopMs: Math.max(200, info?.loopMs ?? 1100),
+    settle: point => {
       const g = geometry.current
-      if (x !== null && g) savePetPlace(placeOf({ x, y: g.y }, g.view, g))
-      x = null
-      setRoamX(null)
-      setRoamDir(0)
+      if (g) savePetPlace(placeOf(point, g.view, g))
     }
-    const rest = () => {
-      timer = setTimeout(step, restMs())
-    }
-    const step = () => {
-      const g = geometry.current
-      if (!g || !strolls()) return rest()
-      const target = strollTarget(g.x, g.width, g.view.width)
-      if (Math.abs(target - g.x) < 2) return rest()
-      x = g.x
-      setRoamDir(Math.sign(target - g.x))
-      let last = performance.now()
-      const walk = (now: number) => {
-        x = stepToward(x ?? target, target, (now - last) / 1000)
-        last = now
-        setRoamX(x)
-        if (x === target) {
-          settle()
-          rest()
-          return
-        }
-        frame = requestAnimationFrame(walk)
-      }
-      frame = requestAnimationFrame(walk)
-    }
-    rest()
-    return () => {
-      clearTimeout(timer)
-      cancelAnimationFrame(frame)
-      settle()
-    }
-  }, [wanders])
+  })
 
   if (!info) return null
-  const height = Math.round((info.frameH ?? DEFAULT_FRAME_H) * (info.scale ?? DEFAULT_PET_SCALE) * size)
-  const width = Math.round((height * (info.frameW ?? DEFAULT_FRAME_W)) / (info.frameH ?? DEFAULT_FRAME_H))
   const box = { width, height }
   const kept = petPoint(place, view, box)
-  const at = drag ?? (roamX !== null ? { x: roamX, y: kept.y } : kept)
+  const at = drag ?? (roam ? { x: roam.x, y: roam.y } : kept)
   geometry.current = { x: at.x, y: at.y, width, height, view }
-  // The sheet's pets face left: one on the window's left half turns to face the middle, a strolling one the way it goes.
-  const mirror = roamX !== null ? roamDir > 0 : at.x + width / 2 < view.width / 2
+  // A walk draws the sheet's walking row for its way (petWalk); in the air it jumps.
+  const walk = roam?.pose === 'walk' && roam.dir !== 0 ? petWalk(info, roam.dir) : null
+  // The sheet's pets face left: one on the window's left half turns to face the middle, a wandering one the way it goes.
+  const mirror = walk ? walk.mirror : roam && roam.dir !== 0 ? roam.dir > 0 : at.x + width / 2 < view.width / 2
   // `failed` names how the last turn ended; it shows only as the beat after it ends.
-  const state = roamX !== null ? 'run' : petStateFor({ ...activity, failed: beat.failed, done: beat.done })
+  const state = roam?.pose === 'air' ? 'jump' : petStateFor({ ...activity, failed: beat.failed, done: beat.done })
   // A plugin's line shows when nothing of the bot's own waits on you, the newest one only, as in Hermes Desktop.
   const newest = lines.filter(line => !line.until || line.until > Date.now()).at(-1)
   const liveLines = newest && !(open && firstRequest) ? [newest] : []
@@ -209,7 +185,7 @@ export function FloatingPet({ profile, botTitle, activity, requests, needsCount,
     p.moved = true
     const dropped = petPoint(placeOf({ x: p.fromX + dx, y: p.fromY + dy }, view, box), view, box)
     setDrag(dropped)
-    setLeaving(canPopOut() && popsOut({ x: e.clientX, y: e.clientY }, view))
+    setLeaving(popsHere && popsOut({ x: e.clientX, y: e.clientY }, view))
   }
   const onPointerUp = (e: React.PointerEvent) => {
     const p = press.current
@@ -224,7 +200,7 @@ export function FloatingPet({ profile, botTitle, activity, requests, needsCount,
     setDrag(null)
     setLeaving(false)
     // Let go past the window's edge: it floats over everything in a window of its own, its middle at the pointer.
-    if (canPopOut() && popsOut({ x: e.clientX, y: e.clientY }, view)) {
+    if (popsHere && popsOut({ x: e.clientX, y: e.clientY }, view)) {
       setOpen(false)
       popOutPet(profile || 'default', { x: e.screenX, y: e.screenY })
       return
@@ -317,7 +293,7 @@ export function FloatingPet({ profile, botTitle, activity, requests, needsCount,
         }}
         onKeyDown={onKeyDown}
       >
-        <PetSprite info={info} state={dropping ? 'jump' : state} height={height} mirror={mirror} />
+        <PetSprite info={info} state={dropping ? 'jump' : state} height={height} mirror={mirror} walk={dropping || !walk ? undefined : walk} />
       </button>
     </div>
   )

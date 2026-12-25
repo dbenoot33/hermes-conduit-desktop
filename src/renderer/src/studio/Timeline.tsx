@@ -60,7 +60,9 @@ export function Timeline({ v, c, liveKey, pick, other, frame, playing, rng, join
     // the film's width is the scroller's inside its padding, so at the whole-film zoom nothing scrolls
     const fit = () => {
       const cs = getComputedStyle(el)
-      setVw(Math.max(1, el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)))
+      // a computed style without these (a test DOM that loads no stylesheet) would turn the width into NaN
+      const pad = (v: string) => parseFloat(v) || 0
+      setVw(Math.max(1, el.clientWidth - pad(cs.paddingLeft) - pad(cs.paddingRight)))
     }
     const ro = new ResizeObserver(fit)
     ro.observe(el)

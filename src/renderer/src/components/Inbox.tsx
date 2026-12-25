@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { t } from '@shared/i18n'
 import type { InboxItem } from '../state/inbox'
+import { inboxPreview } from '../state/inboxPreview'
 import { feedRowKey, feedSections, folderKey, matchingFeeds, orderedFeeds, type FeedFolder, type FeedRow, type FeedStore } from '../state/feeds'
 import { FeedReports, FeedSettingsSheet, NewFeedSheet, type FeedScope, type FeedsHandle } from './Feeds'
 import { Icon } from './icons'
@@ -23,6 +24,8 @@ interface InboxProps {
   loaded: boolean
   loadError: string | null
   items: InboxItem[]
+  /** A run's profile, named on its row while the list reads several (All profiles, hermes-conduit issue 4615). */
+  profileLabel?: (profile: string) => string
   refreshing: boolean
   onRefresh: () => void
   onOpenItem: (item: InboxItem) => void
@@ -55,6 +58,7 @@ export function Inbox({
   loaded,
   loadError,
   items,
+  profileLabel,
   refreshing,
   onRefresh,
   onOpenItem,
@@ -132,10 +136,11 @@ export function Inbox({
                   <span className="inbox-row-body">
                     <span className="inbox-row-top">
                       <span className="inbox-row-title">{item.jobName}</span>
+                      {profileLabel && item.profile ? <span className="inbox-row-profile">{profileLabel(item.profile)}</span> : null}
                       {item.running ? <span className="inbox-running-badge">{t('Running')}</span> : null}
                       <span className="inbox-row-time">{formatRelativeTime(item.deliveredAt, now)}</span>
                     </span>
-                    <span className="inbox-row-preview">{item.preview || t('No preview')}</span>
+                    <span className="inbox-row-preview">{inboxPreview(item.preview) || t('No preview')}</span>
                   </span>
                 </button>
                 <button

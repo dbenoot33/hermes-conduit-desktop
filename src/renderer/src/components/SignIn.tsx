@@ -1,8 +1,10 @@
 import { useRef, useState, type FormEvent } from 'react'
-import type { HostSummary, SignInMethod, TroubleshootingTopic } from '@shared/ipc'
+import type { ClientCertificate, HostSummary, SignInMethod, TroubleshootingTopic } from '@shared/ipc'
 import { t } from '@shared/i18n'
 import { ServerCertificate } from './ServerCertificate'
+import { ClientCertificateField } from './ClientCertificateField'
 import { PairWithPhone } from './PairWithPhone'
+import { HermesCloudPanel } from './HermesCloud'
 import { IPhoneAppPanel } from './IPhoneApp'
 import { Troubleshooting } from './Troubleshooting'
 import { composerDrafts } from '../state/composerDrafts'
@@ -49,10 +51,13 @@ export function SignIn({
   onCancel,
   editing,
   repairing,
-  onDone
+  onDone,
+  onJoinAsGuest
 }: {
   notice?: string
   onCancel?: () => void
+  /** Join as guest: someone else's shared bots, with no Hermes of one's own. */
+  onJoinAsGuest?: () => void
   editing?: HostSummary
   repairing?: boolean
   onDone?: () => void
@@ -71,8 +76,16 @@ export function SignIn({
   /** Repair's address saved as another dashboard: Switch goes there. */
   const [savedAs, setSavedAs] = useState<string | null>(null)
   const [pairing, setPairing] = useState(false)
+  const [cloud, setCloud] = useState(false)
+  /** The Hermes Cloud agent at this address, when this computer is signed in to Hermes Cloud: its browser sign-in goes through that. */
+  const [cloudAt, setCloudAt] = useState<{ url: string; agent: string } | null>(null)
+  /** Counts the Hermes Cloud lookups for an address, so only the latest one sets the offer. */
+  const cloudAsk = useRef(0)
+  const cloudAgent = cloudAt && cloudAt.url === url ? cloudAt.agent : null
   const [gettingApp, setGettingApp] = useState(false)
-  const [proxyOpen, setProxyOpen] = useState(false)
+  const [proxyOpen, setProxyOpen] = useState(!!editing?.certificate)
+  /** The client certificate chosen (mTLS); undefined keeps Connection Setup's saved one, null takes it off. */
+  const [certificate, setCertificate] = useState<ClientCertificate | null | undefined>(undefined)
   const [accessId, setAccessId] = useState('')
   const [accessSecret, setAccessSecret] = useState('')
   const [otherHeaders, setOtherHeaders] = useState('')
@@ -110,7 +123,7 @@ export function SignIn({
       setError(proxy.error)
       return
     }
-    const probe = await window.conduit.probe(address, proxy.headers)
+    const probe = await window.conduit.probe(address, proxy.headers, certificate, editing?.url)
     setBusy(false)
     if (!probe.ok) {
       setError(probe.error)
@@ -119,6 +132,10 @@ export function SignIn({
       setSignInPage(probe.browser ?? null)
       return
     }
+    setCloudAt(null)
+    // A new address drops any older address's lookup still on its way, whether or not one starts.
+    const asked = ++cloudAsk.current
+    if (probe.methods.includes('oidc')) void cloudAgentAt(probe.url, asked)
     setUrl(probe.url)
     setMethods(probe.methods)
     setMethod(editing && probe.methods.includes(editing.method) ? editing.method : (probe.methods[0] ?? 'password'))
@@ -128,7 +145,19 @@ export function SignIn({
     }
   }
 
+  /** Whether Hermes Cloud lists an agent at `target`, asked only when this computer is signed in to it. */
+  async function cloudAgentAt(target: string, asked: number) {
+    // Only the latest address's answer counts: an older one landing last would drop this one's offer.
+    const kept = await window.conduit.cloudStatus(false)
+    if (!kept.signedIn || asked !== cloudAsk.current) return
+    const listed = await window.conduit.cloudStatus()
+    if (asked !== cloudAsk.current) return
+    const agent = listed.ok ? listed.agents?.find(a => a.url === target) : undefined
+    if (agent) setCloudAt({ url: target, agent: agent.id })
+  }
+
   async function signIn(target: string, chosen: SignInMethod) {
+    const viaCloud = chosen === 'oidc' && cloudAgent && target === url ? cloudAgent : undefined
     const currentAttempt = ++attempt.current
     setBusy(true)
     setError(null)
@@ -138,7 +167,7 @@ export function SignIn({
     if (editing) {
       // What this computer keeps for the host goes to its new address before that window opens.
       const copied = copyHostData(editing.url, target)
-      const result = await window.conduit.editHost(editing.url, { url: target, method: chosen, username, password, token, headers })
+      const result = await window.conduit.editHost(editing.url, { url: target, method: chosen, cloudAgent: viaCloud, username, password, token, headers, certificate })
       if (currentAttempt !== attempt.current) {
         undoHostCopy(copied)
         return
@@ -152,8 +181,10 @@ export function SignIn({
         } else setError(result.error)
         return
       }
-      finishHostMove(editing.url, result.url)
+      // Draft clears merge the old address's tombstones into the new one here,
+      // so they must read the old key before finishHostMove removes it.
       composerDrafts.moveHost(editing.url, result.url)
+      finishHostMove(editing.url, result.url)
       moveHost(editing.url, result.url)
       onDone?.()
       return
@@ -162,7 +193,7 @@ export function SignIn({
     // what this computer keeps for it goes to the new address first, as for Edit Connection.
     const moving = hostOnOtherScheme(savedHostUrls(), target)
     const copied = moving ? copyHostData(moving, target) : []
-    const result = await window.conduit.signIn({ url: target, method: chosen, username, password, token, headers })
+    const result = await window.conduit.signIn({ url: target, method: chosen, cloudAgent: viaCloud, username, password, token, headers, ...(certificate ? { certificate } : {}) })
     if (currentAttempt !== attempt.current) {
       undoHostCopy(copied)
       return
@@ -200,11 +231,19 @@ export function SignIn({
     )
   }
 
+  if (cloud) {
+    return (
+      <div className="signin">
+        <HermesCloudPanel onBack={() => setCloud(false)} />
+      </div>
+    )
+  }
+
   if (gettingApp) {
     return (
       <div className="signin">
         <div className="signin-card pair-card">
-          <h1>{t('Conduit on iPhone')}</h1>
+          <h1>{t('CollaborativeIA on iPhone')}</h1>
           <IPhoneAppPanel />
           <button className="link-button" type="button" onClick={() => setGettingApp(false)}>
             {t('Back')}
@@ -235,8 +274,8 @@ export function SignIn({
           <h1>{repairing ? t('Repair Connection') : editing ? t('Connection Setup') : onCancel ? t('Add another Hermes') : t('Connect to Hermes')}</h1>
           <p>
             {editing
-              ? t('Change this dashboard’s address or how Conduit signs in. Conduit signs in again before it keeps the change, and leaves the connection as it was if that fails.')
-              : t('Enter the address of your Hermes dashboard, the same one the Conduit app on your phone uses.')}
+              ? t('Change this dashboard’s address or how CollaborativeIA signs in. CollaborativeIA signs in again before it keeps the change, and leaves the connection as it was if that fails.')
+              : t('Enter the address of your Hermes dashboard, the same one the CollaborativeIA app on your phone uses.')}
           </p>
           <label className="field">
             {t('Dashboard address')}
@@ -272,6 +311,7 @@ export function SignIn({
                   autoCapitalize="off"
                 />
               </label>
+              <ClientCertificateField value={certificate} saved={editing?.certificate} onChange={setCertificate} disabled={busy} />
             </fieldset>
           ) : null}
           {error ? <div className="error-text" role="alert">{error}</div> : null}
@@ -300,11 +340,19 @@ export function SignIn({
           ) : (
             <>
               <div className="or-line">{t('or')}</div>
+              <button className="secondary pair-button" type="button" onClick={() => setCloud(true)}>
+                {t('Sign in with Hermes Cloud')}
+              </button>
               <button className="secondary pair-button" type="button" onClick={() => setPairing(true)}>
                 {t('Pair with your iPhone')}
               </button>
+              {onJoinAsGuest ? (
+                <button className="secondary pair-button" type="button" onClick={onJoinAsGuest}>
+                  {t('Join as guest')}
+                </button>
+              ) : null}
               <button className="link-button" type="button" onClick={() => setGettingApp(true)}>
-                {t('No Conduit on your iPhone yet?')}
+                {t('No CollaborativeIA on your iPhone yet?')}
               </button>
             </>
           )}
@@ -346,12 +394,12 @@ export function SignIn({
             </label>
           ) : null}
           {method === 'open' ? <p>{t('This dashboard doesn’t ask for a sign-in.')}</p> : null}
-          {method === 'oidc' ? <p>{t('This will open your browser to sign in.')}</p> : null}
-          {method === 'browser' ? <p>{t('This opens the dashboard’s sign-in page in a Conduit window.')}</p> : null}
+          {method === 'oidc' ? <p>{cloudAgent ? t('This is one of your Hermes Cloud agents, so CollaborativeIA signs in with your Hermes Cloud sign-in.') : t('This will open your browser to sign in.')}</p> : null}
+          {method === 'browser' ? <p>{t('This opens the dashboard’s sign-in page in a CollaborativeIA window.')}</p> : null}
           {error ? <div className="error-text" role="alert">{error}</div> : null}
           {switchToSaved}
           <button className="primary" type="submit" disabled={busy}>
-            {busy ? t('Signing in…') : method === 'oidc' ? t('Sign in with browser') : method === 'browser' ? t('Open Sign-In Page') : t('Sign in')}
+            {busy ? t('Signing in…') : method === 'oidc' ? (cloudAgent ? t('Sign in with Hermes Cloud') : t('Sign in with browser')) : method === 'browser' ? t('Open Sign-In Page') : t('Sign in')}
           </button>
           <button
             className="link-button"

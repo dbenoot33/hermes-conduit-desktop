@@ -45,6 +45,15 @@ describe('drafts kept across a quit (issue 4311)', () => {
     expect(next.peek(key)).toEqual({ text: 'half a thought', attachments: [picture], quotes: [{ author: 'Furina', text: 'Earlier', comment: 'about this' }] })
   })
 
+  it('brings back a room quote’s thread id in the next launch (desktop#2259)', async () => {
+    const store = windowStore()
+    store.save(key, { text: 'in the thread', attachments: [], quotes: [{ author: 'Ada', text: 'Earlier', threadId: 't1' }] })
+    vi.advanceTimersByTime(1000)
+    await relaunch()
+    const next = windowStore()
+    expect(next.peek(key)?.quotes).toEqual([{ author: 'Ada', text: 'Earlier', threadId: 't1' }])
+  })
+
   it('sends a file’s bytes once, then names it by id', () => {
     const sent: DraftChange[][] = []
     const store = new DraftStore(12, {
@@ -94,7 +103,7 @@ describe('drafts kept across a quit (issue 4311)', () => {
     vi.advanceTimersByTime(500)
     expect(sent).toEqual([])
     store.flush()
-    expect(sent).toEqual([[{ kind: 'set', key, draft: { text: 'hi', attachments: [], quotes: [] } }]])
+    expect(sent).toEqual([[{ kind: 'set', key, draft: { text: 'hi', attachments: [], quotes: [], updatedAt: expect.any(Number) } }]])
   })
 
   it('forgets a sent draft, and a signed-out host’s drafts and files, every window’s included', async () => {
@@ -176,7 +185,7 @@ describe('drafts kept across a quit (issue 4311)', () => {
     })
     store.save(key, { text: 'with a file', attachments: [picture], quotes: [] })
     store.flush()
-    expect(sent[0]![0]).toEqual({ kind: 'set', key, draft: { text: 'with a file', attachments: [{ ...picture }], quotes: [] } })
+    expect(sent[0]![0]).toEqual({ kind: 'set', key, draft: { text: 'with a file', attachments: [{ ...picture }], quotes: [], updatedAt: expect.any(Number) } })
     // Kept for its words; the file it couldn't write is still in the draft on screen, but the main process has no copy.
     expect(main.composerDraftsForWindow().find(e => e.key === key)?.draft.attachments).toEqual([])
 
@@ -251,5 +260,65 @@ describe('quotes kept across a quit (issue 1672)', () => {
     expect(
       cleanDraft({ text: '', attachments: [], quotes: [{ author: 'F', text: 'a', comment: 'why', source: 'k1', passage: true }, { text: 'no author' }] })?.quotes
     ).toEqual([{ author: 'F', text: 'a', comment: 'why', source: 'k1', passage: true }])
+  })
+})
+
+
+describe('main process reports kept changes for other windows', () => {
+  beforeEach(async () => {
+    vi.resetModules()
+    rmSync(join(dir, 'ComposerDrafts'), { recursive: true, force: true })
+    main = await import('../src/main/composerDrafts')
+  })
+
+  it('passes the kept draft and drops to the other windows', () => {
+    const kept: DraftChange[] = []
+    expect(main.changeComposerDrafts([
+      { kind: 'set', key, draft: { text: 'hi', attachments: [picture], quotes: [], updatedAt: 5 } },
+      { kind: 'drop', key: other }
+    ], kept)).toEqual([])
+    expect(kept).toEqual([
+      { kind: 'set', key, draft: { text: 'hi', attachments: [picture], quotes: [], updatedAt: 5 } },
+      { kind: 'drop', key: other }
+    ])
+  })
+})
+
+describe('main process refuses a stale window write', () => {
+  beforeEach(async () => {
+    vi.resetModules()
+    rmSync(join(dir, 'ComposerDrafts'), { recursive: true, force: true })
+    main = await import('../src/main/composerDrafts')
+  })
+
+  it('keeps newer words from another window and returns them as a correction', () => {
+    main.changeComposerDrafts([{ kind: 'set', key, draft: { text: 'newer window words', attachments: [], quotes: [], updatedAt: 300 } }])
+    const applied: DraftChange[] = []
+    const corrections: DraftChange[] = []
+    expect(main.changeComposerDrafts([
+      { kind: 'set', key, draft: { text: 'stale older words', attachments: [], quotes: [], updatedAt: 100 } }
+    ], applied, corrections)).toEqual([])
+    expect(applied).toEqual([])
+    expect(corrections).toEqual([{ kind: 'set', key, draft: { text: 'newer window words', attachments: [], quotes: [], updatedAt: 300 } }])
+    expect(main.composerDraftsForWindow().find(entry => entry.key === key)?.draft.text).toBe('newer window words')
+  })
+
+  it('refuses an at-less clear of a kept draft', () => {
+    main.changeComposerDrafts([{ kind: 'set', key, draft: { text: 'keep me', attachments: [], quotes: [], updatedAt: 300 } }])
+    const applied: DraftChange[] = []
+    const corrections: DraftChange[] = []
+    expect(main.changeComposerDrafts([{ kind: 'drop', key }], applied, corrections)).toEqual([])
+    expect(applied).toEqual([])
+    expect(corrections).toEqual([{ kind: 'set', key, draft: { text: 'keep me', attachments: [], quotes: [], updatedAt: 300 } }])
+  })
+
+  it('refuses a stale clear of a newer draft', () => {
+    main.changeComposerDrafts([{ kind: 'set', key, draft: { text: 'keep me', attachments: [], quotes: [], updatedAt: 300 } }])
+    const applied: DraftChange[] = []
+    const corrections: DraftChange[] = []
+    main.changeComposerDrafts([{ kind: 'drop', key, at: 200 }], applied, corrections)
+    expect(applied).toEqual([])
+    expect(corrections).toHaveLength(1)
+    expect(main.composerDraftsForWindow().find(entry => entry.key === key)?.draft.text).toBe('keep me')
   })
 })

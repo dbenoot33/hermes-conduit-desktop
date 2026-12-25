@@ -163,7 +163,7 @@ export const useFeeds: UseFeeds = (connected, own, ownServed, farHosts) => {
           const sitting = failing.current.get(key)
           if (poll && sitting && sitting.skip > 0) return [key, null]
           try {
-            return [key, parseFeeds(await http(store)('GET', feedsPath(store.profile))) ?? { error: t('Update the Conduit plugin') }]
+            return [key, parseFeeds(await http(store)('GET', feedsPath(store.profile))) ?? { error: t('Update the CollaborativeIA plugin') }]
           } catch (error) {
             return [key, code(error) === 404 ? { unserved: true } : { error: feedFailure(error) }]
           }
@@ -301,7 +301,7 @@ export function FeedReports({ feeds, scope, onAsk, onSettings }: ReportsProps) {
   const readPage = useCallback(
     async (store: FeedStore, before: string | null) => {
       const page = parseReports(await http(store)('GET', feedsPath(store.profile, ['reports'], { feed: feedRow?.feed.id, unread, severity, unmuted: !feedRow, before })))
-      if (!page) throw new Error(t('Update the Conduit plugin'))
+      if (!page) throw new Error(t('Update the CollaborativeIA plugin'))
       return page
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -628,7 +628,7 @@ export function FeedReportSheet({ store, reportId, onAsk, onClose }: { store: Fe
     void (async () => {
       try {
         const report = parseReportAnswer(await http(store)('GET', feedsPath(store.profile, ['reports', reportId])))
-        if (!report) throw new Error(t('Update the Conduit plugin'))
+        if (!report) throw new Error(t('Update the CollaborativeIA plugin'))
         if (!live) return
         setRow({ key: feedRowKey(store, report.id), store, report })
         if (!report.read) {
@@ -711,7 +711,7 @@ export function NewFeedSheet({ feeds, onCreated, onClose }: { feeds: FeedsHandle
     setFailure(null)
     try {
       const feed = parseFeedAnswer(await http(store)('POST', feedsPath(store.profile), { name: trimmed, push }))
-      if (!feed) throw new Error(t('Update the Conduit plugin'))
+      if (!feed) throw new Error(t('Update the CollaborativeIA plugin'))
       feeds.replace(store, feed)
       feeds.reload()
       onCreated({ key: feedRowKey(store, feed.id), store, feed })

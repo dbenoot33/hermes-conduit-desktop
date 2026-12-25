@@ -42,7 +42,7 @@ export function NeedsYou({ requests, waiting, listAvailable, titleFor, onOpen, o
             <span>{t('Nothing is waiting on you.')}</span>
             {!listAvailable ? (
               <span className="meta">
-                {t('Chats you haven’t opened here show up once the Conduit plugin on your host is up to date.')}
+                {t('Chats you haven’t opened here show up once the CollaborativeIA plugin on your host is up to date.')}
               </span>
             ) : null}
           </div>

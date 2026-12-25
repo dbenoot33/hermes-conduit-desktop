@@ -238,6 +238,31 @@ describe("the chat's pictures, oldest first", () => {
     ])
   })
 
+  it("includes a handoff note's pictures in the chat gallery, in the order the chat draws them", async () => {
+    const { chatPictures } = (await import(/* @vite-ignore */ chatPicturesPath)) as { chatPictures: (items: unknown[]) => unknown[] }
+    expect(
+      chatPictures([
+        { kind: 'assistant', key: 'a1', streaming: false, text: 'First:\nMEDIA:/tmp/first.png' },
+        {
+          kind: 'handoff',
+          key: 'h1',
+          title: 'Conduit handoff from Nahida · one-way, no reply asked for',
+          body: 'Look:\n\n![handoff chart](https://x.test/h.png)\n\n@image:/tmp/hand-off.png',
+          isReceipt: false
+        },
+        { kind: 'result', key: 'r1', ref: 'W1', body: 'Done:\n\n![result chart](https://x.test/r.png)\n\nMEDIA:/tmp/result.png' },
+        { kind: 'cron', key: 'c1', report: '@image:/tmp/report.png' }
+      ])
+    ).toEqual([
+      { kind: 'host', path: '/tmp/first.png', name: 'first.png' },
+      { kind: 'here', src: 'https://x.test/h.png', name: 'handoff chart' },
+      { kind: 'host', path: '/tmp/hand-off.png', name: 'hand-off.png' },
+      { kind: 'here', src: 'https://x.test/r.png', name: 'result chart' },
+      { kind: 'host', path: '/tmp/result.png', name: 'result.png' },
+      { kind: 'host', path: '/tmp/report.png', name: 'report.png' }
+    ])
+  })
+
   it('reads a strip thumbnail only once it comes into view', async () => {
     const watched: { element: Element; fire: () => void }[] = []
     class Observer {
@@ -274,6 +299,11 @@ describe("the chat's pictures, oldest first", () => {
     } finally {
       Object.assign(globalThis, { IntersectionObserver: was })
     }
+  })
+
+  it('does not collect progress notes as reply pictures', async () => {
+    const { chatPictures } = (await import(/* @vite-ignore */ chatPicturesPath)) as { chatPictures: (items: unknown[]) => unknown[] }
+    expect(chatPictures([{ kind: 'assistant', key: 'note', commentaryOf: 'row-2', text: '![draft](https://x.test/draft.png)' }])).toEqual([])
   })
 
   it('reads a stray bracket in the paragraph as text, not as an open link', async () => {

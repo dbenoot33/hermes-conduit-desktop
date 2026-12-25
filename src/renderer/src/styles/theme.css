@@ -108,3 +108,10 @@
   }
 }
 
+/* Any remaining native <select>'s popup: opaque theme colors instead of Windows' white-on-white on a translucent field. */
+select option,
+select optgroup {
+  background-color: var(--menu);
+  color: var(--text);
+}
+

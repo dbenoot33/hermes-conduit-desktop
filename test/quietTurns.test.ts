@@ -22,7 +22,8 @@ describe('quiet turns', () => {
   })
 
   it('reads only a well-formed answer', () => {
-    expect(parseQuietTurn(turn(true, 1))).toEqual({ quiet: true, ageS: 1 })
+    expect(parseQuietTurn(turn(true, 1))).toEqual({ quiet: true, ageS: 1, sessionId: 's' })
+    expect(parseQuietTurn({ turn: { quiet: true, age_s: 1, session_id: 7 } })).toEqual({ quiet: true, ageS: 1 })
     expect(parseQuietTurn({ turn: null })).toBeNull()
     expect(parseQuietTurn({ turn: { quiet: 'yes', age_s: 1 } })).toBeNull()
   })
@@ -69,18 +70,26 @@ describe('quiet turns', () => {
 
   it('reads where the chat lives with the decision, for the notification\'s title', async () => {
     const placed = { ok: true, turn: { session_id: 's', quiet: false, age_s: 1, place: '  Daily   digest ' } }
-    expect(parseQuietTurn(placed)).toEqual({ quiet: false, ageS: 1, place: 'Daily digest' })
+    expect(parseQuietTurn(placed)).toEqual({ quiet: false, ageS: 1, place: 'Daily digest', sessionId: 's' })
     expect(await turnDecision(answers(placed).http, ['s'], [undefined], Date.now() - 5_000, Date.now, noWait)).toEqual({
       quiet: false,
-      place: 'Daily digest'
+      place: 'Daily digest',
+      chat: { sessionId: 's' }
     })
     expect(await turnDecision(answers(turn(false, 1)).http, ['s'], [undefined], Date.now() - 5_000, Date.now, noWait)).toEqual({
       quiet: false,
-      place: ''
+      place: '',
+      chat: { sessionId: 's' }
     })
     expect(await turnDecision(answers(new Error('404')).http, ['s'], [undefined], null, Date.now, noWait)).toEqual({
       quiet: false,
       place: ''
     })
+  })
+
+  it('names the chat and the profile that answered, for a chat this window never opened', async () => {
+    const http = async (_m: 'GET' | 'PUT', path: string) =>
+      path.includes('profile=herta') ? { turn: { session_id: 'stored-1', quiet: false, age_s: 1 } } : { turn: null }
+    expect(await turnDecision(http, ['live-1'], ['default', 'herta'], null, Date.now, noWait)).toEqual({ quiet: false, place: '', chat: { sessionId: 'stored-1', profile: 'herta' } })
   })
 })

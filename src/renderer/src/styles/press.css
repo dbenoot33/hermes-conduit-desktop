@@ -1,0 +1,35 @@
+/* A press shows at once and eases off as it's let go: every button in Conduit's windows and Studio's
+   (Eric, 2026-12-24). The button dims and a lone icon draws in. Its own box never moves or shrinks: a click
+   that starts at the edge would end outside a smaller button and be lost, and what stands beside it would
+   jump. :where() keeps the easing below any easing a button has of its own; one that has it names
+   --press-ease too. Left out: what is held or
+   dragged rather than pressed, which shows that in its own way. */
+:root {
+  --press-ease: opacity 0.16s ease-out;
+}
+:where(button, [role='button']):where(:hover, :focus-visible) {
+  transition: var(--press-ease);
+}
+:where(button):where(:hover, :focus-visible) > :where(svg) {
+  transition: scale 0.16s ease-out;
+}
+button:active:not(:disabled, [aria-disabled='true'], [draggable='true'], .dragging, .pet-grab, .voice-call-round.on),
+[role='button']:active:not([aria-disabled='true'], [draggable='true'], .dragging, .pet-grab, :has(button:active)) {
+  --press-ease: opacity 0s;
+  opacity: 0.7;
+  transition-duration: 0s;
+}
+@media (prefers-reduced-motion: no-preference) {
+  button:active:not(:disabled, [aria-disabled='true'], [draggable='true'], .dragging, .pet-grab, .voice-call-round.on) > svg:only-child {
+    scale: 0.88;
+    transition-duration: 0s;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --press-ease: opacity 0s;
+  }
+  :where(button):where(:hover, :focus-visible) > :where(svg) {
+    transition: none;
+  }
+}

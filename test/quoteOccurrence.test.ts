@@ -38,11 +38,48 @@ describe('several quotes', () => {
       { key: 'r3', text: 'Also: rotate the keys every month.' }
     ]
     expect(givenBackSource('Whole answer', replies)).toEqual({ source: 'r2', passage: false })
+    const report = { key: 'report', text: 'Whole answer', passageOnly: true }
+    expect(givenBackSource('Whole answer', [...replies, report])).toEqual({ source: 'report', passage: true })
     expect(givenBackSource('the keys every', replies)).toEqual({ source: 'r3', passage: true })
     expect(givenBackSource('Rotate the keys every month.', replies)).toEqual({ source: 'r1', passage: false })
     expect(givenBackSource('nowhere at all', replies)).toBeNull()
     // A word or two is in too many replies to say which, unless it's a whole line of one.
     expect(givenBackSource('the', replies)).toBeNull()
+  })
+
+  it('finds rendered passages across report blocks without discarding literal marks', () => {
+    const report = { key: 'report', text: 'First\n\n# **Second**\n- Third\n> Fourth', passageOnly: true }
+    const text = 'First\n\nSecond\nThird\nFourth'
+    expect(givenBackSource(text, [report])).toEqual({ source: 'report', passage: true })
+    expect(givenBackSource('First\n# Second', [report])?.source).toBe('report')
+    // The envelope carries words only: a whole reply still wins over an ambiguous passage.
+    expect(givenBackSource('Second', [{ key: 'reply', text: 'Second' }, report])).toEqual({ source: 'reply', passage: false })
+  })
+
+  it('keeps code comments literal and searches rendered table cells and fenced bodies', () => {
+    const reply = { key: 'old', text: 'Run:\ngit status\nls -l' }
+    for (const text of ['```sh\ngit status\n# ls -l\n```', '    git status\n    # ls -l']) {
+      const report = { key: 'new', text, passageOnly: true }
+      expect(givenBackSource('git status\nls -l', [reply, report])?.source).toBe('old')
+    }
+    expect(givenBackSource('Yes', [{ key: 'code', text: '```sh\n# Yes\n```' }])).toBeNull()
+    const text = 'Before\n\n```sh\n# setup\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |'
+    expect(givenBackSource('Before\n# setup\nA\tB\n1\t2', [{ key: 'new', text, passageOnly: true }])?.source).toBe('new')
+  })
+
+  it('does not skip the newest matching row when a text tag splits a word', () => {
+    const rows = [{ key: 'old', text: 'Earlier:\nYes' }, { key: 'report', text: 'Pick:\n<b>Ye</b>s\n<i>Rep</i>ort ready' }]
+    expect(givenBackSource('Yes', rows)?.source).toBe('report')
+    expect(givenBackSource('Report ready', rows)?.source).toBe('report')
+    expect(givenBackSource('Report ready', [{ key: 'one', text: '<b>Rep</b>ort ready' }])?.source).toBe('one')
+  })
+
+  it('reads table-only cells and keeps unknown tags literal when finding a passage', () => {
+    const table = [{ key: 'table', text: '| A | B |\n|---|---|\n| Yes | No |', passageOnly: true }]
+    expect(givenBackSource('Yes', table)).toEqual({ source: 'table', passage: true, at: 0 })
+    expect(givenBackSource('A B Yes No', table)?.source).toBe('table')
+    const html = [{ key: 'report', text: 'First\n\n# <a>Note</a> and <b>more</b><br>next' }]
+    expect(givenBackSource('First <a>Note</a> and more next', html)?.source).toBe('report')
   })
 
   it('finds a short given-back quote by a whole line, and marks that line', () => {

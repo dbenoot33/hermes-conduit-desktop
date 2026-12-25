@@ -4,6 +4,7 @@ import { t } from '@shared/i18n'
 import { withoutMentionNote } from '../state/botMentions'
 import { Icon } from './icons'
 import { groupQueue, isAutomated, lostRows, queueCounts, queueRefusal, resendWords, shownQueue, STARTING_GRACE_MS, waitingRows, type QueuedPrompt } from '../state/chatQueue'
+import type { BusyMode } from '../state/busyMode'
 
 /** Past one waiting message the dock shows its rows, or only the one-line summary: remembered for every chat. */
 const EXPANDED_KEY = 'conduit.queueDock.expanded'
@@ -31,7 +32,10 @@ const readExpanded = () => {
 export function ChatQueueDock({
   rows: listed,
   chatKey,
+  busyMode,
   onSendNow,
+  onSteer,
+  onInterrupt,
   onEdit,
   onCancel,
   onDiscard,
@@ -39,7 +43,14 @@ export function ChatQueueDock({
 }: {
   rows: QueuedPrompt[]
   chatKey: string
+  /**
+   * The profile's busy mode (Settings > Chat's During a response): with Queue, a queued message of the
+   * user's offers Steer and Interrupt beside Remove from queue, the setting's alternates for that message.
+   */
+  busyMode?: BusyMode
   onSendNow: (row: QueuedPrompt) => Promise<void>
+  onSteer?: (row: QueuedPrompt) => Promise<void>
+  onInterrupt?: (row: QueuedPrompt) => Promise<void>
   onEdit: (row: QueuedPrompt, text: string) => Promise<void>
   onCancel: (row: QueuedPrompt) => Promise<void>
   onDiscard: (row: QueuedPrompt) => Promise<void>
@@ -193,7 +204,18 @@ export function ChatQueueDock({
             ) : null}
             {row.readOnly || folded ? null : (
             <div className="queue-actions">
-              {row.canSendNow ? (
+              {busyMode === 'queue' && !isAutomated(row) && onSteer && onInterrupt && (row.canSendNow || resendWords(row.text)) ? (
+                <>
+                  <button className="link" disabled={busy} onClick={() => void act(row, () => onSteer(row))}>
+                    {t('Steer')}
+                  </button>
+                  {resendWords(row.text) ? (
+                    <button className="link" disabled={busy} onClick={() => void act(row, () => onInterrupt(row))}>
+                      {t('Interrupt')}
+                    </button>
+                  ) : null}
+                </>
+              ) : row.canSendNow ? (
                 <button className="link" disabled={busy} onClick={() => void act(row, () => onSendNow(row))}>
                   {t('Send now')}
                 </button>

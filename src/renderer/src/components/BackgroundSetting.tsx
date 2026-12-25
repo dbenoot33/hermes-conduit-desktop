@@ -42,7 +42,7 @@ const rgba = ([r, g, b, a]: readonly number[]) => `rgba(${Math.round(r! * 255)},
 
 /** The picture's reason for turning a file away, in words. */
 const refusalText = (reason: 'type' | 'size' | 'decode' | 'write') =>
-  reason === 'type' ? t('That file isn’t a PNG or JPEG picture.') : reason === 'size' ? t('That picture is over 20 MB.') : t('Conduit couldn’t use that picture.')
+  reason === 'type' ? t('That file isn’t a PNG or JPEG picture.') : reason === 'size' ? t('That picture is over 20 MB.') : t('CollaborativeIA couldn’t use that picture.')
 
 /** A hex field that lets you type: it commits once what's typed is a color, and shows the pick again when you leave it. */
 function HexField({ label, value, onChange }: { label: string; value: string; onChange: (hex: string) => void }) {
@@ -285,7 +285,7 @@ export function BackgroundSetting({ dark, host = '', bot = null, bots = [] }: { 
                 {t('Give {name} Its Own Background', { name: editingBot.title })}
               </button>
             </div>
-            {giveFailed ? <p className="meta warns">{t('Conduit couldn’t copy the picture.')}</p> : null}
+            {giveFailed ? <p className="meta warns">{t('CollaborativeIA couldn’t copy the picture.')}</p> : null}
           </div>
           <Preview background={everywhere} mode={dark ? 'dark' : 'light'} own={false} small />
         </div>
@@ -305,7 +305,7 @@ export function BackgroundSetting({ dark, host = '', bot = null, bots = [] }: { 
         <>
           {appliesTo}
           {scopeNote}
-          {giveFailed ? <p className="meta warns">{t('Conduit couldn’t remove the picture.')}</p> : null}
+          {giveFailed ? <p className="meta warns">{t('CollaborativeIA couldn’t remove the picture.')}</p> : null}
         </>
       }
     />
@@ -414,9 +414,9 @@ function PickEditor({
         </div>
         <Slider label={t('Dim')} value={picturePick.dim} min={DIM_MIN} max={DIM_MAX} unit="%" onChange={dim => update(setPicture(background, { dim }))} />
         <Slider label={t('Blur')} value={picturePick.blur} min={0} max={BLUR_MAX} unit=" px" onChange={blur => update(setPicture(background, { blur }))} />
-        <p className="meta">{t('PNG or JPEG up to 20 MB, copied into Conduit’s own folder. Replaces the profile’s glow while set. Dim can’t go below 30%.')}</p>
+        <p className="meta">{t('PNG or JPEG up to 20 MB, copied into CollaborativeIA’s own folder. Replaces the profile’s glow while set. Dim can’t go below 30%.')}</p>
         {refused ? <p className="meta warns">{refusalText(refused)}</p> : null}
-        {removeFailed ? <p className="meta warns">{t('Conduit couldn’t remove the picture.')}</p> : null}
+        {removeFailed ? <p className="meta warns">{t('CollaborativeIA couldn’t remove the picture.')}</p> : null}
       </div>
     )
   } else if (kind === 'solid') {

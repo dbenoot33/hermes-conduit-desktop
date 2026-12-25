@@ -85,7 +85,7 @@ describe('a bot’s chat for a film', () => {
     const p = production(a)
     const relayed: string[] = []
     const poke = async (_a: Agent, text: string) => (relayed.push(text), { ok: true })
-    const [one, two] = await Promise.all([chats.poke(p, a, 'Conduit Studio: 2 changes', poke), chats.ensure(p, a)])
+    const [one, two] = await Promise.all([chats.poke(p, a, 'CollaborativeIA Studio: 2 changes', poke), chats.ensure(p, a)])
     expect(one.ok).toBe(true)
     expect(two.chat).toBe('film-9')
     expect(calls.filter(c => c.method === 'session.create')).toHaveLength(1)
@@ -99,11 +99,11 @@ describe('a bot’s chat for a film', () => {
     expect(seed[0].content).toContain('Eric talks to you here')
     expect(calls.find(c => c.method === 'session.history')!.params.session_id).toBe('bot-chat')
     expect(a).toMatchObject({ chat: 'film-9', home: 'bot-chat', sessionId: 'film-9', chatName: 'Lantern Night · Studio' })
-    expect(calls.find(c => c.method === 'prompt.submit')!.params).toMatchObject({ session_id: 'live-9', display_kind: 'hidden', text: 'Conduit Studio: 2 changes' })
+    expect(calls.find(c => c.method === 'prompt.submit')!.params).toMatchObject({ session_id: 'live-9', display_kind: 'hidden', text: 'CollaborativeIA Studio: 2 changes' })
     expect(p.logs).toEqual(['Nahida has a chat for this film now'])
     // from then on Studio's pokes go through the relay, to the chat the bot is pinned to
-    await chats.poke(p, a, 'Conduit Studio: 1 change', poke)
-    expect(relayed).toEqual(['Conduit Studio: 1 change'])
+    await chats.poke(p, a, 'CollaborativeIA Studio: 1 change', poke)
+    expect(relayed).toEqual(['CollaborativeIA Studio: 1 change'])
     expect(calls.filter(c => c.method === 'session.create')).toHaveLength(1)
   })
 
@@ -135,10 +135,10 @@ describe('a bot’s chat for a film', () => {
     // a note that makes the chat rides the same first turn
     const b = nahida()
     const second = hermes({ owned: true })
-    await new FilmChats({ link: () => second.link }).poke(production(b), b, 'Conduit Studio: 2 changes', async () => ({ ok: true }))
+    await new FilmChats({ link: () => second.link }).poke(production(b), b, 'CollaborativeIA Studio: 2 changes', async () => ({ ok: true }))
     const submitted = second.calls.filter(c => c.method === 'prompt.submit')
     expect(submitted).toHaveLength(1)
-    expect(submitted[0].params.text).toMatch(/This is your chat for the film[\s\S]*Conduit Studio: 2 changes$/)
+    expect(submitted[0].params.text).toMatch(/This is your chat for the film[\s\S]*CollaborativeIA Studio: 2 changes$/)
     // a handoff that doesn't go in leaves no pin: the next try makes (reopens) the chat and hands over then
     const c = nahida()
     const third = hermes({ owned: true })
@@ -168,7 +168,7 @@ describe('the Bot Chat hearing where a film stands', () => {
     expect(notes).toEqual([
       {
         path: '/api/plugins/conduit_push/studio/note?profile=nahida',
-        body: { key: 'p1:moved', text: "Conduit Studio: work on the film \"Lantern Night\" moved to its own chat, \"Lantern Night · Studio\". Studio's notes and changes for the film go there now." }
+        body: { key: 'p1:moved', text: "CollaborativeIA Studio: work on the film \"Lantern Night\" moved to its own chat, \"Lantern Night · Studio\". Studio's notes and changes for the film go there now." }
       }
     ])
     // a note, never a turn
@@ -198,7 +198,7 @@ describe('the Bot Chat hearing where a film stands', () => {
     await chats.approved(p, 'cut abc/1', 3)
     await chats.approved(p, 'cut abc/1', 3)
     expect(notes).toEqual([
-      { path: '/api/plugins/conduit_push/studio/note?profile=nahida', body: { key: 'p1:approved:cut-abc-1', text: 'Conduit Studio: the cut of "Lantern Night" was approved in Studio (3 shots newly approved).' } }
+      { path: '/api/plugins/conduit_push/studio/note?profile=nahida', body: { key: 'p1:approved:cut-abc-1', text: 'CollaborativeIA Studio: the cut of "Lantern Night" was approved in Studio (3 shots newly approved).' } }
     ])
   })
 
@@ -249,7 +249,7 @@ describe('the Bot Chat hearing where a film stands', () => {
     const p = production(a)
     await new FilmChats({ link: () => link }).approved(p, 'cut-1', 2)
     expect(notes).toHaveLength(0)
-    expect(a.owed).toEqual({ 'approved:cut-1': 'Conduit Studio: the cut of "Lantern Night" was approved in Studio (2 shots newly approved).' })
+    expect(a.owed).toEqual({ 'approved:cut-1': 'CollaborativeIA Studio: the cut of "Lantern Night" was approved in Studio (2 shots newly approved).' })
     expect(p.logs).toEqual([])
     // Studio restarts (a new FilmChats, nothing in memory) and reaches the bot again
     o.open = true
@@ -294,6 +294,6 @@ describe('the Bot Chat hearing where a film stands', () => {
     const chats = new FilmChats({ link: () => link })
     const a = { ...nahida(), chat: 'film-1', chatName: '' }
     await chats.moved(production(a), a)
-    expect((notes[0].body as { text: string }).text).toBe("Conduit Studio: work on the film \"Lantern Night\" moved to its own chat. Studio's notes and changes for the film go there now.")
+    expect((notes[0].body as { text: string }).text).toBe("CollaborativeIA Studio: work on the film \"Lantern Night\" moved to its own chat. Studio's notes and changes for the film go there now.")
   })
 })

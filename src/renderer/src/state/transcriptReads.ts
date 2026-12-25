@@ -11,12 +11,37 @@ export function lastReplyOf(items: readonly TranscriptItem[]): string | null {
   return null
 }
 
+/** The settled reply to the last message you sent: progress notes are display-only, not answers. */
+export function settledReplyOf(items: readonly TranscriptItem[]): string | null {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!
+    if (item.kind === 'user') return null
+    if (item.kind === 'assistant' && item.commentaryOf) continue
+    if (item.kind === 'assistant' && item.text.trim()) return item.text
+  }
+  return null
+}
+
+/** Visible text for an explicit Read Last Reply or call resume, including display notes but not a note still streaming. */
+export function readableReplyOf(items: readonly TranscriptItem[]): string | null {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!
+    if (item.kind === 'user') return null
+    if (item.kind === 'assistant' && item.commentaryOf && item.streaming) continue
+    if (item.kind === 'assistant' && item.text.trim()) return item.text
+  }
+  return null
+}
+
 /** Why the chat's last turn failed (its error notice), when it gave no reply; null otherwise. */
 export function lastFailureOf(items: readonly TranscriptItem[]): string | null {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]!
     if (item.kind === 'user') return null
-    if (item.kind === 'assistant' && item.text.trim()) return null
+    if (item.kind === 'assistant') {
+      if (item.commentaryOf) continue
+      if (item.text.trim()) return null
+    }
     if (item.kind === 'notice' && item.tone === 'error' && item.text.trim()) return item.text
   }
   return null

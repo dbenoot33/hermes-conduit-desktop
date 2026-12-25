@@ -45,14 +45,14 @@ export function roomChatsClient(http: Http) {
     /** `profile`'s room chats. */
     chats: async (profile: string): Promise<RoomChat[]> => {
       const body = obj(await http('GET', scoped(profile)))
-      if (body?.ok !== true || !Array.isArray(body.chats)) throw new Error(t('The Conduit notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
+      if (body?.ok !== true || !Array.isArray(body.chats)) throw new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
       return body.chats.map(parseChat).filter((c): c is RoomChat => c !== null)
     },
     /** `chatId` is `profile`'s chat about the room from now on. */
     open: async (roomId: string, chatId: string, profile: string): Promise<RoomChat> => {
       const body = obj(await http('PUT', scoped(profile), { room_id: roomId, chat_id: chatId }))
       const chat = body?.ok === true ? parseChat(body.chat) : null
-      if (!chat) throw new Error(t('The Conduit notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
+      if (!chat) throw new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
       return chat
     }
   }

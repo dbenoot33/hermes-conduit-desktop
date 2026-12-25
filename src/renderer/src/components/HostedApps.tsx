@@ -166,7 +166,7 @@ export function HostedAppsDirectory({
       <Head title={t('Apps')} onBack={onBack} />
       <p className="meta">
         {t(
-          'Connect an app once and Hermes can read and act in it for you, in any chat. You sign in on the app’s own page; Hermes and Nous Portal keep the sign-in, never Conduit.'
+          'Connect an app once and Hermes can read and act in it for you, in any chat. You sign in on the app’s own page; Hermes and Nous Portal keep the sign-in, never CollaborativeIA.'
         )}
       </p>
       <input
@@ -509,11 +509,13 @@ export function HostedAppPage({ apps, slug, onBack }: { apps: HostedApps; slug: 
             const facet = facetWord(tool.facet)
             const on = !off.has(tool.slug) && !locked.has(tool.slug)
             return (
-              <div key={tool.slug} className={`cap-row${on ? '' : ' off'}`}>
-                <div className="cap-row-text">
-                  <strong>{tool.name}</strong>
-                  {facet ? <span className={`cap-badge ${facet.tone}`}>{facet.text}</span> : null}
-                  {tool.description ? <span className="meta">{tool.description}</span> : null}
+              <div key={tool.slug} className={`cap-row app-tool-row${on ? '' : ' off'}`}>
+                <div className="cap-row-text" tabIndex={0} role="group" aria-label={tool.name}>
+                  <span className="cap-tool-head">
+                    <strong title={tool.name}>{tool.name}</strong>
+                    {facet ? <span className={`cap-badge ${facet.tone}`}>{facet.text}</span> : null}
+                  </span>
+                  {tool.description ? <span className="meta" title={tool.description}>{tool.description}</span> : null}
                 </div>
                 <Switch
                   label={tool.name}

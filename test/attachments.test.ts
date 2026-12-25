@@ -118,7 +118,7 @@ describe('uploadAttachments', () => {
       'file.attach': p => ({ attached: true, ref_text: `@file:/up/${p.name}` })
     })
     const out = await uploadAttachments(rpc, 's1', 'work', false, [picture(), doc()])
-    expect(out).toEqual({ references: ['@file:/up/notes.pdf'], images: [], heldImagePaths: ['/img/cat.png'] })
+    expect(out).toEqual({ references: ['@file:/up/notes.pdf'], paths: [''], images: [], heldImagePaths: ['/img/cat.png'] })
     expect(calls[0]).toEqual({ method: 'image.attach_bytes', params: { session_id: 's1', profile: 'work', content_base64: 'AAA=', filename: 'cat.png' } })
     expect(calls[1].params).toMatchObject({ data_url: 'data:application/pdf;base64,BBB=', name: 'notes.pdf', path: '' })
   })
@@ -150,7 +150,7 @@ describe('uploadAttachments', () => {
     const song = { ...doc('song.mp3'), mime: 'audio/mpeg' }
     const walk = { ...doc('walk.MOV'), mime: 'video/quicktime' }
     const held = await uploadAttachments(rpc, 's1', undefined, false, [song, walk])
-    expect(held).toEqual({ references: [], images: [], heldImagePaths: ['/img/clip_song.mp3', '/img/clip_walk.MOV'] })
+    expect(held).toEqual({ references: [], paths: [], images: [], heldImagePaths: ['/img/clip_song.mp3', '/img/clip_walk.MOV'] })
     const named = await uploadAttachments(rpc, 's1', undefined, true, [song])
     expect(named.images).toEqual([{ path: '/img/clip_song.mp3', mime: 'audio/mpeg' }])
     const voice = await uploadAttachments(rpc, 's1', undefined, true, [{ ...doc('voice.m4a'), mime: 'audio/mp4' }], false)
@@ -174,6 +174,29 @@ describe('uploadAttachments', () => {
     })
     await expect(uploadAttachments(broken.rpc, 's1', undefined, false, [{ ...doc('song.mp3'), mime: 'audio/mpeg' }])).rejects.toThrow('write failed')
     expect(broken.calls.map(c => c.method)).toEqual(['media.attach_bytes'])
+  })
+
+  it('sends a clip as a file when Hermes stages it without a path, or refuses its shape', async () => {
+    const pathless = gateway({
+      'media.attach_bytes': () => ({ attached: true }),
+      'file.attach': () => ({ attached: true, path: '/up/song.mp3' })
+    })
+    const out = await uploadAttachments(pathless.rpc, 's1', undefined, true, [{ ...doc('song.mp3'), mime: 'audio/mpeg' }])
+    expect(out).toEqual({ references: ['@file:/up/song.mp3'], paths: ['/up/song.mp3'], images: [], heldImagePaths: [] })
+    const contract = gateway({
+      'media.attach_bytes': () => {
+        throw Object.assign(new Error('invalid params'), { code: 4001, reason: 'invalid_params' })
+      },
+      'file.attach': () => ({ attached: true, path: '/up/song.mp3' })
+    })
+    expect((await uploadAttachments(contract.rpc, 's1', undefined, true, [{ ...doc('song.mp3'), mime: 'audio/mpeg' }])).references).toEqual(['@file:/up/song.mp3'])
+    const unresumed = gateway({
+      'media.attach_bytes': () => {
+        throw Object.assign(new Error('resume required'), { code: 4001, reason: 'permission_denied' })
+      }
+    })
+    await expect(uploadAttachments(unresumed.rpc, 's1', undefined, true, [{ ...doc('song.mp3'), mime: 'audio/mpeg' }])).rejects.toThrow('resume required')
+    expect(unresumed.calls.map(c => c.method)).toEqual(['media.attach_bytes'])
   })
 
   it('takes back held pictures when a later file fails', async () => {

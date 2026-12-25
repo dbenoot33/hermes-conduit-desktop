@@ -5,8 +5,9 @@
  * (the first letter of its name on its color), and Needs you's waits read
  * through its connection, which open by switching to it.
  */
-import { useEffect, useRef, useState } from 'react'
-import type { HostSummary, KeptHost, KeptHostState } from '../../../shared/ipc'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { HostSummary, KeptHost, KeptHostState, OpenChatRequest, RpcOutcome } from '../../../shared/ipc'
+import { isMissingMethod } from './missingMethod'
 import { t } from '../../../shared/i18n'
 import { badgeLetters } from '../../../shared/hostNames'
 import { WAITING_CHANGED } from './lockAnswer'
@@ -15,19 +16,22 @@ import { CHAT_LIST_PAGE, CHAT_LIST_PATH, keepSameRows, rowsFromResponse, type Ch
 import { keptRosters, rosterFromProfiles, type Bot } from './bots'
 import { PULSE, parseFeed } from './pulse'
 import type { ArtifactItem } from './artifacts'
-import { listAllRooms, type Room } from './groups'
+import { listAllRooms, roomCapabilities, type Room } from './groups'
 import { arrange, hostOrder, loadOrder, ROOMS_SYNC_KEY, saveOrder } from './botOrder'
 import { PREFS_PATH } from './pinnedOrder'
 import { COPIES_PATH, parseCopies, type RoomCopy } from './roomCopies'
 import { keptCopies } from './useRoomCopies'
 import { keptOwnRooms } from './useGroups'
-import { WORK, botDoing, parseWork } from './work'
+import { WORK, botDoing, parseWork, readWork, sameBotWork } from './work'
+import { isItsWork, workChats } from './workSide'
 import { STATUS_PATH, pluginStatus } from './plugin'
 import { DASHBOARD_PROFILES_CAPABILITY } from './dashboardProfile'
 import type { BotWork } from './useWork'
 import type { NewChatLink } from '../../../shared/linkUrls'
 import { keepsFor } from './savedHosts'
 import { keptWaitsCounted } from '../../../shared/dashboardWindows'
+import { GUESTS_CAPABILITY, isGuestPrivate, privateChatIds } from './guests'
+import { keptGateway } from '../gateway'
 
 export const keptStateLabel = (state: KeptHostState): string =>
   state === 'live'
@@ -313,8 +317,11 @@ export function useKeptChats(kept: readonly KeptHost[], on: boolean): OtherChatR
       if (read) profiles.current.set(url, { names: read, at: Date.now() })
       return read ?? last?.names ?? null
     }
+    const applied = new Map<string, number>()
+    let generation = 0
     const read = async (only?: string) => {
       if (document.hidden) return
+      const ticket = ++generation
       await Promise.all(
         urls.filter(url => !only || url === only).map(async url => {
           const names = await namesOf(url)
@@ -322,7 +329,11 @@ export function useKeptChats(kept: readonly KeptHost[], on: boolean): OtherChatR
           const outcomes = await Promise.all(paths.map(path => window.conduit.keptHttp(url, path)))
           if (stopped || !outcomes.some(o => o.ok)) return
           // A profile whose read failed keeps nothing back: the rest still show.
-          byHost.current.set(url, keepSameRows(byHost.current.get(url) ?? null, mergeKeptChats(url, outcomes.filter(o => o.ok).map(o => (o as { result: unknown }).result))))
+          const chats = mergeKeptChats(url, outcomes.filter(o => o.ok).map(o => (o as { result: unknown }).result))
+          const hidden = await privateChatIds(path => keptGateway(url).http('GET', path))
+          if (!hidden || stopped || ticket < (applied.get(url) ?? 0)) return
+          applied.set(url, ticket)
+          byHost.current.set(url, keepSameRows(byHost.current.get(url) ?? null, chats.filter(row => !isGuestPrivate([row.id, row.lineageRoot], hidden))))
           keptChatsRead.add(url)
         })
       )
@@ -425,6 +436,154 @@ const roomsShown = (urls: string[]) => new Map(urls.flatMap(url => {
 }))
 
 const roomsDropped = new Set<() => void>()
+
+/** A room deleted from another dashboard's row leaves that host's list now, not at the next minute's read. */
+export function dropKeptRoom(url: string, roomId: string): void {
+  const kept = keptRoomsByHost.get(url)
+  if (kept) keptRoomsByHost.set(url, { ...kept, rooms: kept.rooms.filter(r => r.roomId !== roomId) })
+  const own = keptOwnRooms.get(url)
+  if (own) keptOwnRooms.set(url, { ...own, rooms: own.rooms.filter(r => r.roomId !== roomId) })
+  for (const listener of roomsDropped) listener()
+}
+
+/**
+ * The other combined dashboards whose Hermes serves `groups.disband`, read once per host while it's live and the
+ * bots list shows, so their rooms' rows offer Delete Group Chat as this dashboard's do (#3280's audit).
+ */
+export function useKeptCanDisband(kept: readonly KeptHost[], on: boolean): ReadonlySet<string> {
+  const live = kept
+    .filter(h => h.state === 'live')
+    .map(h => h.url)
+    .join('\n')
+  const [hosts, setHosts] = useState<ReadonlySet<string>>(() => new Set())
+  // A host whose read failed is asked again a little later, alone, keeping what it said last meanwhile; one whose
+  // Hermes has no `groups.capabilities` is answered for good (DeepSeek on #2046).
+  const [retry, setRetry] = useState<{ live: string; urls: readonly string[] } | null>(null)
+  // A retry narrows one read only, the one its timer starts: a host leaving and coming back, or the list shown
+  // again, asks every host afresh (DeepSeek on #2047).
+  const retried = useRef<object | null>(null)
+  useEffect(() => {
+    if (!on || !live) return
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const urls = live.split('\n')
+    const narrowed = retry !== null && retry.live === live && retried.current !== retry
+    retried.current = retry
+    const asked = narrowed ? urls.filter(url => retry.urls.includes(url)) : urls
+    void Promise.all(
+      asked.map(async url => {
+        const outcome: RpcOutcome = await window.conduit.keptRpc(url, 'groups.capabilities', {}).catch(() => ({ ok: false as const, error: '' }))
+        const final = outcome.ok || isMissingMethod(Object.assign(new Error(outcome.error), { code: outcome.code }))
+        return { url, final, can: outcome.ok && roomCapabilities(outcome.result).canDisband }
+      })
+    ).then(found => {
+      if (stopped) return
+      setHosts(before => {
+        const after = new Set(urls.filter(url => {
+          const f = found.find(r => r.url === url)
+          return f?.final ? f.can : before.has(url)
+        }))
+        return after.size === before.size && [...after].every(url => before.has(url)) ? before : after
+      })
+      const failed = found.filter(f => !f.final).map(f => f.url)
+      if (failed.length) timer = setTimeout(() => setRetry({ live, urls: failed }), KEPT_CAPABILITIES_RETRY_MS)
+    })
+    return () => {
+      stopped = true
+      if (timer) clearTimeout(timer)
+    }
+  }, [live, on, retry])
+  return hosts
+}
+
+/** How long a far host whose room capabilities couldn't be read waits before it's asked again. */
+export const KEPT_CAPABILITIES_RETRY_MS = 30_000
+
+/**
+ * Whether the Bots page's auto-open (it opens the bot last here whenever nothing else does) waits a commit:
+ * an Edit Bot carried across a switch opens in the same commit that effect reads `editingBot` as still null,
+ * so the carry holds it and the auto-open stays put until the editor is set. `hold()` before opening the
+ * carried editor; `blocks()` in the auto-open; `release()` once Bots is showing the editor (or is left).
+ */
+export class BotsAutoOpenHold {
+  private held = false
+
+  hold(): void {
+    this.held = true
+  }
+
+  blocks(): boolean {
+    return this.held
+  }
+
+  release(): void {
+    this.held = false
+  }
+}
+
+/**
+ * The other combined dashboards whose plugin keeps guests, read once while the bots list shows: a far bot's
+ * right-click menu offers Share with a guest where its own host serves it (`GUESTS_CAPABILITY`), as this
+ * dashboard's bots do. A host whose read failed is asked again a little later, alone, keeping what it said
+ * last meanwhile (as `useKeptCanDisband` does); one that answered, or whose Hermes has no status route
+ * (404), is final until the list is shown again or a host's live state changes.
+ */
+export function useKeptGuestHosts(kept: readonly KeptHost[], on: boolean): ReadonlySet<string> {
+  const live = kept
+    .filter(h => h.state === 'live')
+    .map(h => h.url)
+    .join('\n')
+  const [hosts, setHosts] = useState<ReadonlySet<string>>(() => new Set())
+  const [retry, setRetry] = useState<{ live: string; urls: readonly string[] } | null>(null)
+  // A retry narrows one read only, the one its timer starts: a host leaving and coming back, or the list
+  // shown again, asks every host afresh.
+  const retried = useRef<object | null>(null)
+  useEffect(() => {
+    if (!on || !live) return
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const urls = live.split('\n')
+    const narrowed = retry !== null && retry.live === live && retried.current !== retry
+    retried.current = retry
+    const asked = narrowed ? urls.filter(url => retry.urls.includes(url)) : urls
+    const read = async (url: string) => {
+      let outcome: RpcOutcome
+      try {
+        outcome = await window.conduit.keptHttp(url, STATUS_PATH)
+      } catch {
+        outcome = { ok: false, error: '' }
+      }
+      if (!outcome.ok) {
+        // A Hermes with no status route (404) doesn't keep guests; anything else (a timeout, a dropped kept
+        // socket) is asked again later.
+        if (outcome.code === 404) return { url, final: true, can: false }
+        return { url, final: false, can: null as boolean | null }
+      }
+      const status = pluginStatus(outcome.result)
+      return { url, final: true, can: status.state === 'reported' && status.capabilities.includes(GUESTS_CAPABILITY) }
+    }
+    void Promise.all(asked.map(read)).then(found => {
+      if (stopped) return
+      setHosts(before => {
+        const after = new Set(
+          urls.filter(url => {
+            // A host this narrowed pass didn't ask, or whose last read failed, keeps what it showed before.
+            const f = found.find(r => r.url === url)
+            return f?.final ? !!f.can : before.has(url)
+          })
+        )
+        return after.size === before.size && [...after].every(url => before.has(url)) ? before : after
+      })
+      const failed = found.filter(f => !f.final).map(f => f.url)
+      if (failed.length) timer = setTimeout(() => setRetry({ live, urls: failed }), KEPT_CAPABILITIES_RETRY_MS)
+    })
+    return () => {
+      stopped = true
+      if (timer) clearTimeout(timer)
+    }
+  }, [live, on, retry])
+  return hosts
+}
 
 /** A copy deleted where it's open in place leaves that host's list now, not at the next minute's read. */
 export function dropKeptCopy(url: string, copyId: string): void {
@@ -737,10 +896,16 @@ export function useKeptWork(others: readonly OtherBot[], on: boolean): ReadonlyM
             bots
               .filter(b => b.host === host)
               .map(async b => {
-                const outcome = await window.conduit.keptHttp(host, keptWorkPath(b.name, dashboardProfiles))
-                if (stopped || !outcome.ok) return
-                const answer = parseWork(outcome.result)
-                byBot.current.set(b.key, { working: answer.working, needsYou: answer.needsYou, doing: botDoing(answer) })
+                const path = keptWorkPath(b.name, dashboardProfiles)
+                // Its workstream chats only when they changed (readWork, notifier issue 1732).
+                const result = await readWork(`${host}\u0000${path}`, path, async asked => {
+                  const outcome = await window.conduit.keptHttp(host, asked)
+                  if (!outcome.ok) throw new Error('unread')
+                  return outcome.result
+                }).catch(() => undefined)
+                if (stopped || result === undefined) return
+                const answer = parseWork(result)
+                byBot.current.set(b.key, { working: answer.working, needsYou: answer.needsYou, doing: botDoing(answer), chats: workChats(answer.items), sessions: answer.sessionIds })
               })
           )
         })
@@ -764,15 +929,24 @@ export function useKeptWork(others: readonly OtherBot[], on: boolean): ReadonlyM
   return work
 }
 
-/** Whether two maps of bots' work say the same. */
-export function sameBotWork(a: ReadonlyMap<string, BotWork>, b: ReadonlyMap<string, BotWork>): boolean {
-  if (a.size !== b.size) return false
-  for (const [key, work] of a) {
-    const other = b.get(key)
-    // The step under its name too, or a far bot's line keeps its first step for the whole run.
-    if (!other || other.working !== work.working || other.needsYou !== work.needsYou || (other.doing ?? null) !== (work.doing ?? null)) return false
-  }
-  return true
+/** The other hosts' chats that aren't one of their bots' workstreams, by each bot's work (`work`, by keptWorkKey). */
+export const withoutTheirWork = (rows: readonly OtherChatRow[], work: ReadonlyMap<string, BotWork>): OtherChatRow[] =>
+  rows.filter(row => !isItsWork(work.get(keptWorkKey(row.host, row.profile ?? 'default')), [row.id, row.lineageRoot]))
+
+/**
+ * The other hosts' chats as the list shows them: without their bots' workstreams, which the Bots list and the search have,
+ * as this host's list leaves out its own. A workstream stays one, so what was read is kept while Chats is away and their
+ * work is read again. The same rows are the same array, however often a bot at work moves on.
+ */
+export function useListedOthers(rows: readonly OtherChatRow[], work: ReadonlyMap<string, BotWork>): OtherChatRow[] {
+  const known = useRef(new Map<string, BotWork>())
+  const last = useRef<OtherChatRow[]>([])
+  return useMemo(() => {
+    for (const [bot, its] of work) known.current.set(bot, its)
+    const next = withoutTheirWork(rows, known.current)
+    if (next.length !== last.current.length || next.some((row, i) => row !== last.current[i])) last.current = next
+    return last.current
+  }, [rows, work])
 }
 
 /** A bot opened on another host: the new host's window opens it once its bots are read. */
@@ -809,6 +983,22 @@ export function takeProfileAfterSwitch(host: string, bots: readonly Bot[] | null
   if (!pendingProfile || pendingProfile.host !== host || !bots) return null
   const name = pendingProfile.name.toLowerCase()
   pendingProfile = null
+  return bots.find(b => b.name.toLowerCase() === name) ?? null
+}
+
+/** Edit Bot for another dashboard's bot: the new host's window opens its editor once its bots are read. */
+let pendingEdit: { host: string; name: string; at: number } | null = null
+
+export function editProfileAfterSwitch(other: OtherBot, now = Date.now()): void {
+  pendingEdit = { host: other.host, name: other.bot.name, at: now }
+}
+
+/** The bot to edit on `host`, once its roster is read; nil when none, it left the roster, or the switch didn't land in time. */
+export function takeEditProfileAfterSwitch(host: string, bots: readonly Bot[] | null | undefined, now = Date.now()): Bot | null {
+  if (expired(pendingEdit, now)) pendingEdit = null
+  if (!pendingEdit || pendingEdit.host !== host || !bots) return null
+  const name = pendingEdit.name.toLowerCase()
+  pendingEdit = null
   return bots.find(b => b.name.toLowerCase() === name) ?? null
 }
 
@@ -877,31 +1067,6 @@ export type KeptArtifact = ArtifactItem & { dashboard: string; dashboardProfile?
 /** A kept artifact's key, unique across hosts: one path on a host is one artifact, whichever of its profiles lists it. */
 export const keptArtifactKey = (host: string, id: string) => `${host}\u0000${id}`
 
-/** New Bot made on another combined host: the sheet's words and look, carried over the switch. */
-export interface NewBotCarry {
-  name: string
-  description: string
-  soul: string
-  face: number
-  picture: string | null
-  shareAuth: boolean
-}
-
-let pendingNewBot: { host: string; bot: NewBotCarry; at: number } | null = null
-
-export function newBotAfterSwitch(host: string, bot: NewBotCarry, now = Date.now()): void {
-  pendingNewBot = { host, bot, at: now }
-}
-
-/** The New Bot sheet to reopen on `host`; one whose switch didn't land in `AFTER_SWITCH_MS` is dropped. */
-export function takeNewBotAfterSwitch(host: string, now = Date.now()): NewBotCarry | null {
-  if (expired(pendingNewBot, now)) pendingNewBot = null
-  if (!pendingNewBot || pendingNewBot.host !== host) return null
-  const bot = pendingNewBot.bot
-  pendingNewBot = null
-  return bot
-}
-
 /** A new chat to start on another combined host, with its words (Inbox feeds' Ask Hermes on a report kept there). */
 let pendingNewChat: { host: string; chat: NewChatLink; at: number } | null = null
 
@@ -918,6 +1083,22 @@ export function takeNewChatAfterSwitch(host: string, now = Date.now()): NewChatL
   return chat
 }
 
+/** A notification's chat on a dashboard no longer on screen: the main window opens it once that one is back. */
+let pendingChat: { host: string; chat: OpenChatRequest; at: number } | null = null
+
+export function openChatAfterSwitch(host: string, chat: OpenChatRequest, now = Date.now()): void {
+  pendingChat = { host, chat, at: now }
+}
+
+/** The chat to open on `host`; one whose switch didn't land in `AFTER_SWITCH_MS` is dropped. */
+export function takeChatAfterSwitch(host: string, now = Date.now()): OpenChatRequest | null {
+  if (expired(pendingChat, now)) pendingChat = null
+  if (!pendingChat || pendingChat.host !== host) return null
+  const { chat } = pendingChat
+  pendingChat = null
+  return chat
+}
+
 /**
  * A switch the main window didn't make (its Hermes has a window of its own, which came forward instead) carries
  * nothing: what waited for it is dropped, so a later switch there doesn't open it.
@@ -926,8 +1107,9 @@ export function forgetAfterSwitch(host: string): void {
   if (pendingRoom?.host === host) pendingRoom = null
   if (pendingBot?.host === host) pendingBot = null
   if (pendingProfile?.host === host) pendingProfile = null
-  if (pendingNewBot?.host === host) pendingNewBot = null
+  if (pendingEdit?.host === host) pendingEdit = null
   if (pendingNewChat?.host === host) pendingNewChat = null
+  if (pendingChat?.host === host) pendingChat = null
 }
 
 /** The launch list's rows: the combined group, two or more, is one row where its first member stands. */

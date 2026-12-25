@@ -19,7 +19,7 @@ export function LastCallTrace({ reading = false }: { reading?: boolean }) {
     return () => window.clearTimeout(timer)
   }, [copied])
   const trace = reading ? lastReadingTrace() : lastCallTrace()
-  if (!trace) return <p className="meta">{reading ? t('Nothing read aloud since Conduit opened.') : t('No live call since Conduit opened.')}</p>
+  if (!trace) return <p className="meta">{reading ? t('Nothing read aloud since CollaborativeIA opened.') : t('No live call since CollaborativeIA opened.')}</p>
   const report = trace.report()
   return (
     <div className="call-trace">

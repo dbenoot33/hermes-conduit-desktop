@@ -33,17 +33,21 @@ vi.mock('../src/renderer/src/state/callSideChat', async original => ({
 }))
 // The live call's props as it was last drawn.
 type Drawn = {
+  memoryGrant?: { automatic: boolean; token: string }
   chatId?: string | null
   requestChatId?: string | null
   sideChatId?: string | null
   ringId?: string | null
   resume?: { callId: string; from: number }
+  lastReply?: string | null
+  readableReply?: string | null
+  lastFailure?: string | null
   onSay: (words: string) => Promise<boolean>
   onLeft?: (requests: string[]) => void
 }
 let drawn: Drawn | null = null
 // A Classic call's props as it was last drawn.
-type ClassicDrawn = { onSay: (words: string) => void; running: boolean; lastFailure?: string | null }
+type ClassicDrawn = { onSay: (words: string) => void; running: boolean; lastReply?: string | null; lastFailure?: string | null }
 let classicDrawn: ClassicDrawn | null = null
 vi.mock('../src/renderer/src/components/VoiceCall', () => ({
   VoiceCall: (props: ClassicDrawn) => {
@@ -112,6 +116,7 @@ vi.mock('../src/renderer/src/components/CallChatBridge', async () => {
   }
 })
 
+import { gptLiveMemory } from '../src/renderer/src/state/gptLiveMemory'
 import { consentKey } from '../src/renderer/src/state/consent'
 import { TranscriptStore } from '../src/renderer/src/state/transcriptStore'
 import { emptyTranscript } from '../src/renderer/src/state/transcript'
@@ -120,6 +125,7 @@ import { emptyTranscript } from '../src/renderer/src/state/transcript'
 
 interface ChatCallState {
   calling: boolean
+  toggle: () => void
   start: (ringId?: string, scheduled?: boolean) => void
   end: () => void
   resume: (callId: string, call: { engine: string | null; turns: { role: 'user' | 'assistant'; text: string }[]; count: number }) => void
@@ -133,7 +139,7 @@ beforeAll(async () => {
 
 const homeSends: string[] = []
 const notices: string[] = []
-function mount() {
+function mount(host = '', startScope?: { host: string; profile?: string }) {
   const store = new TranscriptStore(emptyTranscript)
   let call: ChatCallState
   let setChat: (id: string) => void = () => undefined
@@ -146,7 +152,7 @@ function mount() {
     setChat = setChatId
     setRunning = setRun
     call = useChatCall({
-      profile: 'work', chatId, liveId: chatId, connected: true, store, running, turnsDone: 0,
+      host, startScope, profile: 'work', chatId, liveId: chatId, connected: true, store, running, turnsDone: 0,
       onStop: () => undefined, onCorrected: () => undefined, tell: (message: string) => notices.push(message)
     })
     return call.view({
@@ -471,6 +477,118 @@ describe("a long chat's call runs its requests in a side chat (notifier issue 12
     expect(asked).toEqual(['chat-1'])
     view.unmount()
   })
+})
+
+describe("a call hears settled replies, not display progress notes (desktop#2227)", () => {
+  const user = (key: string, text: string) => ({ kind: 'user', key, text })
+  const answer = (key: string, text: string) => ({ kind: 'assistant', key, text, streaming: false })
+  const note = (key: string, text: string, of: string) => ({ kind: 'assistant', key, text, commentaryOf: of, streaming: false })
+
+  it('home: a note is never automatic speech, but explicit readback keeps it; notes after an answer or failure change neither', async () => {
+    localStorage.setItem('conduit.voiceMode', 'gpt')
+    localStorage.setItem(consentKey('gpt'), 'true')
+    long = false
+    const view = mount()
+    act(() => view.store.set({ ...view.store.get(), items: [user('u1', 'Hi'), note('n1', 'Checking', 'row-1')] as never }))
+    act(() => view.call().start())
+    await settle()
+    expect(drawn).toMatchObject({ lastReply: null, readableReply: 'Checking', lastFailure: null })
+    act(() => view.store.set({
+      ...view.store.get(),
+      items: [user('u1', 'Hi'), answer('a1', 'Hello'), note('n1', 'Checking', 'row-2')] as never
+    }))
+    await settle()
+    expect(drawn).toMatchObject({ lastReply: 'Hello', readableReply: 'Checking' })
+    act(() => view.store.set({
+      ...view.store.get(),
+      items: [
+        user('u1', 'Hi'),
+        { kind: 'notice', key: 'f1', text: "That request couldn't run.", tone: 'error' },
+        note('n1', 'Checking', 'row-3')
+      ] as never
+    }))
+    await settle()
+    expect(drawn).toMatchObject({ lastReply: null, readableReply: 'Checking', lastFailure: "That request couldn't run." })
+    view.unmount()
+  })
+
+  it('side chat: its answers and notes are read the same way', async () => {
+    localStorage.setItem('conduit.voiceMode', 'gpt')
+    localStorage.setItem(consentKey('gpt'), 'true')
+    const view = mount()
+    act(() => view.call().start())
+    await settle()
+    act(() => void drawn?.onSay('First'))
+    await settle()
+    const side = (globalThis as { sideStore?: TranscriptStore }).sideStore!
+    act(() => side.set({
+      ...side.get(),
+      items: [user('u1', 'Hi'), answer('a1', 'Hello'), note('n1', 'Checking', 'row-7')] as never
+    }))
+    await settle()
+    expect(drawn).toMatchObject({ lastReply: 'Hello', readableReply: 'Checking' })
+    act(() => side.set({ ...side.get(), items: [user('u1', 'Hi'), note('n1', 'Checking', 'row-8')] as never }))
+    await settle()
+    expect(drawn).toMatchObject({ lastReply: null, readableReply: 'Checking' })
+    view.unmount()
+  })
+
+  it('Classic: the automatic voice gets the settled answer, never the trailing note', async () => {
+    localStorage.setItem('conduit.voiceMode', 'classic')
+    const view = mount()
+    act(() => view.store.set({
+      ...view.store.get(),
+      items: [user('u1', 'Hi'), answer('a1', 'Hello'), note('n1', 'Checking', 'row-2')] as never
+    }))
+    act(() => view.call().start())
+    await settle()
+    expect(classicDrawn?.lastReply).toBe('Hello')
+    act(() => view.store.set({ ...view.store.get(), items: [user('u1', 'Hi'), note('n1', 'Checking', 'row-3')] as never }))
+    await settle()
+    expect(classicDrawn?.lastReply).toBeNull()
+    view.unmount()
+  })
+})
+
+it.each(['start', 'resume', 'toggle'])('captures the selected owner on %s while the prior call target lingers', async action => {
+  const target = { host: 'https://new.example', profile: 'family' }
+  const newOwner = gptLiveMemory(target.host, target.profile)
+  newOwner.set('automatic')
+  localStorage.setItem('conduit.voiceMode', 'gpt')
+  localStorage.setItem(consentKey('gpt'), 'true')
+  const view = mount('https://previous.example', target)
+  act(() => {
+    if (action === 'resume') view.call().resume('previous', { engine: 'gpt-live', turns: [], count: 0 })
+    else if (action === 'toggle') view.call().toggle()
+    else view.call().start()
+  })
+  await settle()
+  expect(drawn?.memoryGrant).toEqual(newOwner.capture())
+  view.unmount()
+})
+
+it('freezes GPT-Live sharing at start, before a redraw, and samples it anew for manual Resume', async () => {
+  const host = 'https://chat.example'
+  const owner = gptLiveMemory(host, 'work')
+  localStorage.setItem('conduit.voiceMode', 'gpt')
+  localStorage.setItem(consentKey('gpt'), 'true')
+  const view = mount(host)
+  act(() => {
+    view.call().start()
+    owner.set('automatic')
+  })
+  await settle()
+  expect(drawn).not.toBeNull()
+  expect(drawn?.memoryGrant).toBeUndefined()
+  act(() => view.call().end())
+  act(() => view.call().resume('saved', { engine: 'gpt-live', turns: [{ role: 'user', text: 'Old words' }], count: 1 }))
+  await settle()
+  expect(drawn?.memoryGrant?.automatic).toBe(true)
+  act(() => view.call().end())
+  act(() => view.call().start())
+  await settle()
+  expect(drawn?.memoryGrant).toMatchObject({ automatic: true, token: owner.token() })
+  view.unmount()
 })
 
 describe("a resumed call from a long chat runs its requests in a side chat (issue 3916)", () => {

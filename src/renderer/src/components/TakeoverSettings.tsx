@@ -10,11 +10,11 @@ export function TakeoverSettings() {
       <h2>{t('Chats open on your computer')}</h2>
       <p className="meta">
         {t(
-          'Hermes lets one app use a chat at a time. When a chat is open in Hermes Desktop or a terminal, Conduit takes it over when you send. Calls always take it over; turn this off to be asked first when you type.'
+          'Hermes lets one app use a chat at a time. When a chat is open in Hermes Desktop or a terminal, CollaborativeIA takes it over when you send. Calls always take it over; turn this off to be asked first when you type.'
         )}
       </p>
       <p className="meta">
-        {t('A reply running there always finishes first. If you go back to that app, reopen the chat there to see what you sent from Conduit.')}
+        {t('A reply running there always finishes first. If you go back to that app, reopen the chat there to see what you sent from CollaborativeIA.')}
       </p>
       <div className="pset-row" data-setting="chat.takeover">
         <span>{t('Take over automatically')}</span>

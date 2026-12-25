@@ -2,7 +2,8 @@ import { net } from 'electron'
 import type { PluginRelease } from '../shared/ipc'
 
 /**
- * The Conduit plugin's newest version (plugin.yaml) and its CHANGELOG.md, from
+ * The Conduit plugin's newest version (plugin.yaml), its stable one
+ * (channels.yaml) and its CHANGELOG.md, from
  * main of hermes-conduit-notifier, as the phone reads them
  * (NotifierPluginLatestVersion). Read at most hourly; a failed read keeps the
  * last answer.
@@ -28,11 +29,20 @@ export function versionFromManifest(yaml: string | null): string | null {
   return match ? match[1] : null
 }
 
+/** `stable: 0.340.0` from channels.yaml. */
+export function stableFromChannels(yaml: string | null): string | null {
+  return yaml?.match(/^stable:\s*["']?([0-9]+(?:\.[0-9]+)*)["']?\s*(?:#.*)?$/m)?.[1] ?? null
+}
+
 export function pluginRelease(): Promise<PluginRelease> {
   if (cached && Date.now() - cached.at < FRESH_MS) return Promise.resolve(cached.release)
   pending ??= (async () => {
-    const [manifest, changelog] = await Promise.all([text('plugin.yaml'), text('CHANGELOG.md')])
-    const release = { version: versionFromManifest(manifest) ?? cached?.release.version ?? null, changelog: changelog ?? cached?.release.changelog ?? null }
+    const [manifest, channels, changelog] = await Promise.all([text('plugin.yaml'), text('channels.yaml'), text('CHANGELOG.md')])
+    const release = {
+      version: versionFromManifest(manifest) ?? cached?.release.version ?? null,
+      stable: stableFromChannels(channels) ?? cached?.release.stable ?? null,
+      changelog: changelog ?? cached?.release.changelog ?? null
+    }
     if (release.version) cached = { at: Date.now(), release }
     return release
   })().finally(() => {

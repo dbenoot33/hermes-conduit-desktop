@@ -134,7 +134,7 @@ function updateRow(state: UpdateState): Row | null {
     case 'notBackYet':
       return { title: t("Hermes isn't back yet"), detail: t('The update may still be running. Check for updates again in a few minutes.'), tone: 'warn' }
     case 'unsupported':
-      return { title: t("This Hermes can't update from Conduit"), detail: t('Run hermes update on the host.'), tone: 'warn' }
+      return { title: t("This Hermes can't update from CollaborativeIA"), detail: t('Run hermes update on the host.'), tone: 'warn' }
   }
 }
 
@@ -170,7 +170,7 @@ function restartRow(state: RestartState): Row | null {
       }
     case 'unsupported':
       return {
-        title: t("This Hermes can't restart its gateway from Conduit"),
+        title: t("This Hermes can't restart its gateway from CollaborativeIA"),
         detail: t('Update Hermes, or run hermes gateway restart on the host.'),
         tone: 'warn'
       }
@@ -282,7 +282,7 @@ export function HostActions({ host, connected, part }: { host: string; connected
             </div>
             {elsewhere ? null : (
               <p className="meta settings-caption">
-                {t("Update Hermes runs hermes update on your host. Hermes restarts on the new version, and Conduit reconnects when it's back.")}
+                {t("Update Hermes runs hermes update on your host. Hermes restarts on the new version, and CollaborativeIA reconnects when it's back.")}
               </p>
             )}
           </dd>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { dashboardHttp } from '../gateway'
 import { t } from '../../../shared/i18n'
-import { cronPath, healthVersion, parseDeliveryTargets, parseJob, parseJobs, parseRuns, supportsAdvancedRun, supportsInboxDelivery, withInboxTarget, type CronJob, type CronRun, type DeliveryTarget } from './cron'
+import { cronPath, healthVersion, parseDeliveryTargets, parseJob, parseJobs, parsePushOutcomes, parseRuns, pushOutcomesPath, supportsAdvancedRun, withPushOutcomes, supportsInboxDelivery, withInboxTarget, type CronJob, type CronRun, type DeliveryTarget } from './cron'
 import { parseSkills, type Skill } from './capabilities'
 
 export type CronAction = 'pause' | 'resume' | 'trigger'
@@ -191,8 +191,14 @@ export function useCron(sources: readonly CronSource[], connected: boolean) {
 
   const runs = useCallback(
     async (job: CronJob): Promise<CronRun[]> => {
-      const raw = await http(job)('GET', cronPath(`/api/cron/jobs/${encodeURIComponent(job.id)}/runs?limit=20`, ownerOf(job)))
-      return parseRuns(raw).map(run => (job.host ? { ...run, host: job.host } : run))
+      const read = http(job)
+      const [raw, outcomes] = await Promise.all([
+        read('GET', cronPath(`/api/cron/jobs/${encodeURIComponent(job.id)}/runs?limit=20`, ownerOf(job))),
+        // What each run's notification came to (notifier issue 1490): a plugin without the record,
+        // or a read that fails, leaves the runs as they are.
+        read('GET', cronPath(pushOutcomesPath(job.id), ownerOf(job))).catch(() => null)
+      ])
+      return withPushOutcomes(parseRuns(raw), parsePushOutcomes(outcomes)).map(run => (job.host ? { ...run, host: job.host } : run))
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [ownerOf]

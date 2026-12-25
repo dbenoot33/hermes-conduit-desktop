@@ -141,6 +141,8 @@ function PageView({ v, name, to }: { v: StudioView; name: string; to?: string })
   const shown = page?.name ?? name
   // editing: the words being written, and the page's text when editing began (a page changed since is refused)
   const [draft, setDraft] = useState<{ text: string; base: string } | null>(null)
+  const pending = useRef<typeof draft>(null)
+  const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [said, setSaid] = useState('')
   const [old, setOld] = useState<{ at: number; by: string; text: string } | null>(null)
@@ -157,11 +159,30 @@ function PageView({ v, name, to }: { v: StudioView; name: string; to?: string })
     setOld(null)
     setDraft({ text: page?.text ?? `# ${shown}\n\n`, base: page?.text ?? '' })
   }
-  const save = async () => {
-    if (!draft) return
-    const r = await host().act(v.id, { op: 'page-save', name: shown, text: draft.text, ...(page ? { base: draft.base } : {}) })
-    if (r.error) return setError(r.error.includes('changed while you were editing') ? t('Someone changed this page while you were editing. Your words are still here: copy them, press Cancel to see the page as it is now, then edit again.') : r.error)
+  const cancel = () => {
+    pending.current = null
+    setSaving(false)
     setDraft(null)
+    setError('')
+  }
+  const save = async () => {
+    if (!draft || pending.current) return
+    pending.current = draft
+    setSaving(true)
+    let failure: string | undefined
+    try {
+      const result = await host().act(v.id, { op: 'page-save', name: shown, text: draft.text, base: draft.base })
+      failure = result.error
+    } catch (reason) {
+      failure = reason instanceof Error && reason.message ? reason.message : t('Couldn’t save that change. Try again.')
+    }
+    // Cancel can start a new edit of this same page before the reply arrives.
+    if (pending.current !== draft) return
+    pending.current = null
+    setSaving(false)
+    if (failure) return setError(failure.includes('changed while you were editing') ? t('Someone changed this page while you were editing. Your words are still here: copy them, press Cancel to see the page as it is now, then edit again.') : failure)
+    // Typing stays enabled. Only the sent text was saved, so keep any later edits.
+    setDraft(current => current && current.text !== draft.text ? { ...current, base: draft.text } : null)
     setError('')
   }
   const ask = async () => {
@@ -193,8 +214,8 @@ function PageView({ v, name, to }: { v: StudioView; name: string; to?: string })
         <span className="grow" />
         {draft ? (
           <>
-            <button onClick={() => (setDraft(null), setError(''))}>{t('Cancel')}</button>
-            <button className="on" onClick={() => void save()}>
+            <button onClick={cancel}>{t('Cancel')}</button>
+            <button className="on" disabled={saving} onClick={() => void save()}>
               {t('Save')}
             </button>
           </>
@@ -255,7 +276,7 @@ function PageView({ v, name, to }: { v: StudioView; name: string; to?: string })
               onChange={e => setDraft({ ...draft, text: e.target.value })}
               onKeyDown={e => {
                 if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') (e.preventDefault(), void save())
-                if (e.key === 'Escape' && draft.text === (page?.text ?? `# ${shown}\n\n`)) setDraft(null)
+                if (e.key === 'Escape' && draft.text === (page?.text ?? `# ${shown}\n\n`)) cancel()
               }}
             />
           ) : old || page?.text.trim() ? (

@@ -35,6 +35,8 @@ export interface StoredQuote {
   source?: string
   passage?: true
   at?: number
+  /** A room message's thread: a restored quote still replies in that discussion (desktop#2259). */
+  threadId?: string
 }
 
 export interface StoredDraft {
@@ -42,6 +44,8 @@ export interface StoredDraft {
   attachments: StoredAttachment[]
   references?: StoredReference[]
   quotes: StoredQuote[]
+  /** When the draft's synced words last changed, in ms (0 for drafts kept before sync). */
+  updatedAt?: number
 }
 
 export interface StoredDraftEntry {
@@ -51,7 +55,7 @@ export interface StoredDraftEntry {
 
 export type DraftChange =
   | { kind: 'set'; key: string; draft: StoredDraft }
-  | { kind: 'drop'; key: string }
+  | { kind: 'drop'; key: string; at?: number }
   /** Signing out of a host: its drafts go, the ones another window kept included. */
   | { kind: 'dropHost'; host: string }
   /** Edit Connection moved a host to a new address. */
@@ -90,7 +94,8 @@ function cleanQuote(raw: unknown): StoredQuote | null {
     ...(str(q.comment) && q.comment ? { comment: q.comment } : {}),
     ...(str(q.source) && q.source ? { source: q.source } : {}),
     ...(q.passage === true ? { passage: true as const } : {}),
-    ...(q.passage === true && Number.isInteger(q.at) && (q.at as number) > 0 ? { at: q.at as number } : {})
+    ...(q.passage === true && Number.isInteger(q.at) && (q.at as number) > 0 ? { at: q.at as number } : {}),
+    ...(str(q.threadId) && q.threadId ? { threadId: q.threadId } : {})
   }
 }
 
@@ -100,11 +105,13 @@ export function cleanDraft(raw: unknown): StoredDraft | null {
   if (!d || !str(d.text) || !Array.isArray(d.attachments)) return null
   const quotes = (Array.isArray(d.quotes) ? d.quotes : d.replyTo ? [d.replyTo] : []).map(cleanQuote).filter((q): q is StoredQuote => !!q)
   const references = Array.isArray(d.references) ? d.references.map(cleanReference).filter((r): r is StoredReference => !!r) : []
+  const updatedAt = typeof d.updatedAt === 'number' && Number.isFinite(d.updatedAt) && d.updatedAt >= 0 ? d.updatedAt : undefined
   return {
     text: d.text,
     attachments: d.attachments.map(cleanAttachment).filter((a): a is StoredAttachment => !!a),
     ...(references.length ? { references } : {}),
-    quotes
+    quotes,
+    ...(updatedAt !== undefined ? { updatedAt } : {})
   }
 }
 
@@ -121,7 +128,10 @@ export function cleanChanges(raw: unknown): DraftChange[] {
       const draft = cleanDraft(c.draft)
       return draft ? [{ kind: 'set', key: c.key, draft }] : []
     }
-    if (c.kind === 'drop' && str(c.key) && c.key) return [{ kind: 'drop', key: c.key }]
+    if (c.kind === 'drop' && str(c.key) && c.key) {
+      const at = typeof c.at === 'number' && Number.isFinite(c.at) && c.at >= 0 ? { at: c.at } : {}
+      return [{ kind: 'drop', key: c.key, ...at }]
+    }
     if (c.kind === 'dropHost' && str(c.host) && c.host) return [{ kind: 'dropHost', host: c.host }]
     if (c.kind === 'moveHost' && str(c.from) && str(c.to) && c.from && c.to) return [{ kind: 'moveHost', from: c.from, to: c.to }]
     return []

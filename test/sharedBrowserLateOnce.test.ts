@@ -35,6 +35,12 @@ vi.mock('../src/main/sharedBrowser', () => ({
     presents = vi.fn()
     openForBot = vi.fn()
     active = vi.fn()
+    // The bot's own tab (desktop#1928): these tests keep it the tab on screen.
+    botPage = vi.fn((key: string) => (this as unknown as { active: (key: string) => unknown }).active(key))
+    lookingAway = vi.fn(() => false)
+    claims = vi.fn()
+    drives = vi.fn()
+    release = vi.fn()
     hands = vi.fn()
     paused = vi.fn(() => false)
     marking = vi.fn(() => false)
@@ -65,6 +71,7 @@ vi.mock('../src/main/sharedBrowserHands', async importOriginal => {
 })
 
 import { installSharedBrowser } from '../src/main/sharedBrowserApp'
+import { actOnPage, FRAME_UNANSWERED, UNANSWERED_AFTER_RELOAD, type HandsPage } from '../src/main/sharedBrowserHands'
 
 const HOST = 'https://hermes.example.com'
 const key = browserKey(HOST, 'default')
@@ -111,6 +118,96 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+})
+
+describe('a turn interrupted while its locate is pending', () => {
+  async function locating(fails = false, id: string | null = 'pending') {
+    showChat(1, 's-1')
+    const actual = await vi.importActual<typeof import('../src/main/sharedBrowserHands')>('../src/main/sharedBrowserHands')
+    const recovery = vi.fn(() => true)
+    const send = vi.fn()
+    let reject!: (error: Error) => void
+    const locate = new Promise<unknown>((_resolve, no) => { reject = no })
+    const page: HandsPage = {
+      run: vi.fn(() => locate), send, focus: vi.fn(), loads: () => 0, loading: () => false,
+      pointer: { x: 0, y: 0, placed: false }, mac: false, who: 'Shopper', recoverUnanswered: recovery
+    }
+    fake.browser!.hands.mockReturnValue({ tabId: 't', contents: {}, page })
+    let signal!: AbortSignal
+    vi.mocked(actOnPage).mockImplementationOnce((page, action, stop, guard) => {
+      signal = stop
+      return actual.actOnPage(page, action, stop, guard)
+    })
+    const result = app.request(HOST, 'preview.act', { action: 'click', ref: 'e1', session_id: 's-1' }, id ?? undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(signal.aborted).toBe(false)
+    const finish = async () => {
+      if (fails) reject(new Error(FRAME_UNANSWERED))
+      await vi.advanceTimersByTimeAsync(8_001)
+      const reply = await result as { value: string }
+      return JSON.parse(reply.value) as Record<string, unknown>
+    }
+    return { signal, recovery, send, finish }
+  }
+
+  it.each(['message.interrupted', 'session.interrupted'])('aborts on matching %s before a silent locate can recover', async type => {
+    const { signal, recovery, send, finish } = await locating()
+    // The controller is already aborted when the working line releases the tab.
+    fake.browser!.release.mockImplementation(() => expect(signal.aborted).toBe(true))
+    app.event(HOST, { type, session_id: 's-1' })
+    expect(signal.aborted).toBe(true)
+    expect(await finish()).toMatchObject({ success: false })
+    expect(recovery).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('aborts even without a request id, before a failed locate can recover', async () => {
+    const { signal, recovery, send, finish } = await locating(true, null)
+    app.event(HOST, { type: 'session.interrupted', session_id: 's-1' })
+    expect(signal.aborted).toBe(true)
+    expect(await finish()).toMatchObject({ success: false })
+    expect(recovery).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { host: 'https://other.example.com', session_id: 's-1', replayed: false },
+    { host: HOST, session_id: 's-2', replayed: false },
+    { host: HOST, session_id: 's-1', replayed: true }
+  ])('ignores an unrelated or replayed interruption: %j', async ({ host, ...event }) => {
+    const { signal, recovery, send, finish } = await locating(true)
+    app.event(host, { type: 'message.interrupted', ...event })
+    expect(signal.aborted).toBe(false)
+    expect(await finish()).toMatchObject({ success: false, error: UNANSWERED_AFTER_RELOAD })
+    expect(recovery).toHaveBeenCalledTimes(1)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('cancels a matching queued action without stopping another session’s active one', async () => {
+    const { signal, finish } = await locating(true)
+    showChat(2, 's-2')
+    const queued = press('s-2')
+    app.event(HOST, { type: 'session.interrupted', session_id: 's-2' })
+    expect(signal.aborted).toBe(false)
+    await finish()
+    expect(await queued).toMatchObject({ success: false })
+    expect(asks).toEqual([])
+  })
+
+  it.each([
+    ['action', { action: 'click', ref: 'e1' }],
+    ['look', { action: 'look' }]
+  ])('cancels a matching queued no-ID %s after an interruption', async (_name, params) => {
+    const { signal, finish } = await locating(true)
+    showChat(2, 's-2')
+    const queued = app.request(HOST, 'preview.act', { ...params, session_id: 's-2' }, undefined)
+    if (!queued) throw new Error('no reply')
+    app.event(HOST, { type: 'session.interrupted', session_id: 's-2' })
+    expect(signal.aborted).toBe(false)
+    await finish()
+    expect(JSON.parse(((await queued) as { value: string }).value)).toMatchObject({ success: false })
+    expect(asks).toEqual([])
+  })
 })
 
 describe('a late Allow once (desktop issue 861)', () => {

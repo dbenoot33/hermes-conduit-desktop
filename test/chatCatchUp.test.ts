@@ -111,6 +111,7 @@ describe('a turn another app started (hermes-conduit 3553)', () => {
     expect(messageStartingTurn(rows)).toMatchObject({ kind: 'user', text: 'From my phone', key: 'row-3' })
     expect(messageStartingTurn([...rows, { role: 'tool', content: 'ok', row_id: 4 }])).toMatchObject({ key: 'row-3' })
     // Its turn's message isn't stored yet: the newest is an earlier turn's, answered.
+    expect(messageStartingTurn([...rows, { role: 'assistant', row_id: 4, display_commentary: ['Checking'] }])).toMatchObject({ key: 'row-3' })
     expect(messageStartingTurn(rows.slice(0, 2))).toBeNull()
     expect(messageStartingTurn([])).toBeNull()
   })
@@ -135,6 +136,8 @@ describe('a turn another app started (hermes-conduit 3553)', () => {
     const sent = messageStartingTurn([{ role: 'user', text: 'Call  words', row_id: 5 }]) as UserItem
     const live = applyEvent(chat, { type: 'user.message', payload: { text: 'Call words' } })
     expect(drawFromElsewhere(live, sent, 2)).toBe('shown')
+    const notes = fromHistory([{ role: 'assistant', row_id: 6, display_commentary: ['Checking'] }])
+    expect(drawFromElsewhere({ ...live, items: [...live.items, ...notes] }, sent, 2)).toBe('shown')
   })
 })
 

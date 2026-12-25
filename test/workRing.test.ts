@@ -48,7 +48,8 @@ describe('a bot at work, on its face', () => {
     expect(app).toMatch(/useTranscriptValue\(transcriptStore, state => \(state\.running \? liveDoing\(state\.items, state\.status\) : null\)\)/)
     expect(app).toMatch(/liveDoing: liveDoingNow \? \{ bot: selected\.profile \?\? 'default', text: liveDoingNow \} : null,/)
     expect(app).toMatch(/otherChatsDoing: answering,/)
-    expect(src).toMatch(/\{needs \? \(\s*<span className="meta bot-side-pill needs">/)
+    // The words, unless the workstream that needs you says them right under it (Eric's sidebar, 2026-12-23).
+    expect(src).toMatch(/\{needs && !needsBelow \? \(\s*<span className="meta bot-side-pill needs">/)
     expect(src).toMatch(/\{needs \|\| busy \? <WorkRing needs=\{needs\} bot=\{bot\.name\} \/> : null\}/)
   })
 
@@ -67,7 +68,7 @@ describe('a bot at work, on its face', () => {
     const working = css.match(/\n\.work-ring\.working \{([^}]*)\}/)![1]
     expect(working).not.toMatch(/animation|overflow/)
     expect(working).toMatch(/mask: linear-gradient\(#000 0 0\) padding-box exclude, linear-gradient\(#000 0 0\) border-box;/)
-    expect(css).toMatch(/\.work-ring\.working::before \{[^}]*conic-gradient\([\s\S]*animation: work-ring-spin 1\.4s linear infinite;/)
+    expect(css).toMatch(/\.work-ring\.working::before \{[^}]*conic-gradient\([\s\S]*animation: work-ring-spin 1\.4s steps\(42\) infinite;/)
     expect(css).toMatch(/\n\.work-ring \{[^}]*border-radius: calc\(var\(--face-radius\) \+ 1\.29px\);/)
     // The line under a busy bot's name is steady text after its orb, no sweep.
     expect(css).not.toMatch(/work-line-sweep/)

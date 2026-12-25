@@ -57,7 +57,7 @@ export async function roomFilesText(post: Post, text: string, attachments: Stage
     if (!a.base64) throw new Error(t('Could not prepare {name} for upload.', { name: a.name }))
     const timeout = Math.max(MIN_TIMEOUT_MS, Math.round(a.base64.length / 64))
     const ref = storedReference(await post(ROOM_FILES_PATH, { name: a.name, data_base64: a.base64 }, timeout))
-    if (!ref) throw new Error(t("The host's answer couldn't be read. Update the Conduit plugin and try again."))
+    if (!ref) throw new Error(t("The host's answer couldn't be read. Update the CollaborativeIA plugin and try again."))
     lines.push(ref)
   }
   return text ? `${lines.join('\n')}\n\n${text}` : lines.join('\n')

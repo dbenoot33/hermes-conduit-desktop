@@ -7,105 +7,12 @@ import { PictureProfile } from './Picture'
 
 /**
  * The card kinds the phone draws that this app drew as their Markdown until desktop issue 1397 (a chat asked for every
- * kind of card at once): charts, forecasts, comparisons, media, places and maps, and diffs. After the phone's
+ * kind of card at once): forecasts, comparisons, media, places and maps, and diffs (charts are in CardChart.tsx). After the phone's
  * RichInfoCardViews, RichMediaCardViews, RichCardViews' places and RichDiffCardViews, in this app's card look. A map
  * is its places with a directions link, since a computer has no Apple Maps view to embed.
  */
 
-const PALETTE = ['var(--accent)', '#f59e0b', '#10b981', '#ef4444']
-
 const formatNumber = (value: number | undefined) => (value === undefined ? '' : value.toLocaleString(undefined, { maximumFractionDigits: 4 }))
-
-export function ChartCard({ card }: { card: Card }) {
-  const chart = (card.chart ?? {}) as Record<string, unknown>
-  const labels = strings(chart.labels)
-  const series = list(chart.series).map(line => ({ name: text(line.name), values: (Array.isArray(line.values) ? line.values : []).map(v => number(v) ?? 0) }))
-  const unit = text(chart.unit)
-  if (!labels.length || !series.length) return null
-  if (chart.kind === 'pie') {
-    const values = series[0]!.values
-    const total = values.reduce((sum, value) => sum + Math.max(value, 0), 0) || 1
-    return (
-      <div className="shown-progress shown-pie">
-        {labels.map((label, index) => {
-          const part = Math.max(values[index] ?? 0, 0) / total
-          return (
-            <div key={index}>
-              <div className="shown-progress-top">
-                <span>{label}</span>
-                <span className="meta">
-                  {formatNumber(values[index])}
-                  {unit ? ` ${unit}` : ''} · {Math.round(part * 100)}%
-                </span>
-              </div>
-              <div className="shown-bar">
-                <span style={{ width: `${part * 100}%`, background: PALETTE[index % PALETTE.length] }} />
-              </div>
-            </div>
-          )
-        })}
-      </div>
-    )
-  }
-  const width = 480
-  const height = 180
-  const pad = 24
-  const all = series.flatMap(line => line.values)
-  const top = Math.max(0, ...all)
-  const bottom = Math.min(0, ...all)
-  const span = top - bottom || 1
-  const y = (value: number) => pad + (height - 2 * pad) * (1 - (value - bottom) / span)
-  const step = (width - 2 * pad) / Math.max(labels.length, 1)
-  const bars = chart.kind === 'bar'
-  const x = (index: number) => pad + step * index + (bars ? 0 : step / 2)
-  const every = Math.ceil(labels.length / 8)
-  return (
-    <div className="shown-chart">
-      <svg role="img" aria-label={card.title || series.map(line => line.name).filter(Boolean).join(', ') || undefined} viewBox={`0 0 ${width} ${height}`}>
-        <line className="shown-chart-axis" x1={pad} x2={width - pad} y1={y(0)} y2={y(0)} />
-        <text className="shown-chart-label" x={0} y={pad}>
-          {formatNumber(top)}
-        </text>
-        {series.map((line, at) => {
-          const color = PALETTE[at % PALETTE.length]
-          if (bars) {
-            const barWidth = Math.max(2, (step * 0.8) / series.length)
-            return line.values.map((value, index) => (
-              <rect key={`${at}-${index}`} fill={color} rx={2} width={barWidth} height={Math.abs(y(value) - y(0))} x={x(index) + step * 0.1 + barWidth * at} y={Math.min(y(value), y(0))}>
-                <title>{`${labels[index] ?? ''}: ${formatNumber(value)}`}</title>
-              </rect>
-            ))
-          }
-          const points = line.values.map((value, index) => `${x(index)},${y(value)}`).join(' ')
-          return (
-            <g key={at}>
-              {chart.kind === 'area' ? <polygon fill={color} opacity={0.18} points={`${x(0)},${y(0)} ${points} ${x(line.values.length - 1)},${y(0)}`} /> : null}
-              <polyline fill="none" stroke={color} strokeWidth={2} points={points} />
-            </g>
-          )
-        })}
-        {labels.map((label, index) =>
-          index % every ? null : (
-            <text key={`l${index}`} className="shown-chart-label" textAnchor="middle" x={x(index) + (bars ? step / 2 : 0)} y={height - 6}>
-              {label}
-            </text>
-          )
-        )}
-      </svg>
-      {series.length > 1 || unit ? (
-        <div className="shown-chart-legend meta">
-          {series.map((line, index) => (
-            <span key={index}>
-              <span className="shown-chart-dot" style={{ background: PALETTE[index % PALETTE.length] }} />
-              {line.name || t('Value')}
-            </span>
-          ))}
-          {unit ? <span>{unit}</span> : null}
-        </div>
-      ) : null}
-    </div>
-  )
-}
 
 export function WeatherCard({ card }: { card: Card }) {
   const weather = (card.weather ?? {}) as Record<string, unknown>

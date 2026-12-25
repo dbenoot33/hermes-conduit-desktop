@@ -470,6 +470,11 @@ export class DelegatedAskFirst {
     this.sentAt = this.now()
   }
 
+  /** A send that was refused didn't go: a "Send:" right after it may send again. */
+  unsent(): void {
+    this.sentAt = 0
+  }
+
   private hold(id: string, request: string, background: boolean): DelegatedStep {
     this.draft = { request, background: background || (this.draft?.background ?? false), delegationId: id, asked: false, pending: null, pendingIsSend: false }
     return { kind: 'reply', delegationId: id, text: HELD_FOR_OK, channel: 'speakable' }

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp' } }))
 
-const { DeviceAuthority, declarationFor, devicePage, driverSocket, GRANT_TTL_S, loadAskPage, OFF_REASON } = await import('../src/main/thisComputer')
+const { DeviceAuthority, askHereAndOnPhone, pluginPhoneAsks, declarationFor, devicePage, driverSocket, GRANT_TTL_S, loadAskPage, OFF_REASON, phonePollDelay } = await import('../src/main/thisComputer')
 const { detectDeviceFacts, deviceExecEnv, runDeviceExec, scriptFor, shellPath, windowsGitBash } = await import('../src/main/thisComputerExec')
 const { applyEvent, attachBoards, emptyTranscript, fromHistory, onUserComputer, refusedOnUser } = await import('../src/renderer/src/state/transcript')
 
@@ -644,5 +644,420 @@ describe('Run on this computer: the step row’s mark', () => {
     const bare = { ...emptyTranscript, items: fromHistory([{ role: 'tool', name: 'terminal', tool_call_id: 'c2', row_id: 2 } as never]) }
     const filled = attachBoards(bare, new Map([['c2', refused]]), new Map([['c2', '{"command":"ls","device":"user"}']]))
     expect(filled.items[0]).toMatchObject({ kind: 'tool', onUser: true, notRun: true })
+  })
+})
+
+describe('Run on this computer: the ask on the phone too (Eric 2026-12-24, the phone and this app are one user)', () => {
+  const where = { host: HOST, profile: 'atlas', body: { request: 'r1', bot: 'Atlas', session: 's1', call: 'c1', summary: 'Run a command: ls', detail: 'ls' } }
+  const instant = () => Promise.resolve()
+  type Calls = { kept: number; settled: AskAnswer[]; withdrawn: number }
+  const phone = (reads: string[], calls: Calls, id = 'p1') => ({
+    keep: async () => {
+      calls.kept++
+      return id
+    },
+    read: async () => (reads.length > 1 ? reads.shift()! : reads[0]) as never,
+    settle: async (_h: string, _p: string, _id: string, answer: AskAnswer) => {
+      calls.settled.push(answer)
+      return answer
+    },
+    withdraw: async () => void calls.withdrawn++
+  })
+  const pending = () => {
+    let closed = false
+    let answer: (value: AskAnswer) => void = () => undefined
+    const local = (signal: AbortSignal) =>
+      new Promise<AskAnswer>(resolve => {
+        answer = resolve
+        signal.addEventListener('abort', () => {
+          closed = true
+          resolve('deny')
+        })
+      })
+    return { local, answer: (value: AskAnswer) => answer(value), closed: () => closed }
+  }
+
+  it('takes the phone’s Allow Once and closes the window here', async () => {
+    const calls: Calls = { kept: 0, settled: [], withdrawn: 0 }
+    const here = pending()
+    const got = await askHereAndOnPhone(here.local, phone(['waiting', 'waiting', 'once'], calls), where, new AbortController().signal, instant)
+    expect(got).toBe('once')
+    expect(here.closed()).toBe(true)
+    expect(calls).toEqual({ kept: 1, settled: [], withdrawn: 0 })
+  })
+
+  it('sends the window’s answer to the phone’s copy, and the phone’s earlier one stands', async () => {
+    const calls: Calls = { kept: 0, settled: [], withdrawn: 0 }
+    const here = pending()
+    const never = () => new Promise<void>(() => undefined)
+    const side = { ...phone(['waiting'], calls), settle: async () => 'deny' as const }
+    const asked = askHereAndOnPhone(here.local, side, where, new AbortController().signal, never)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    here.answer('chat')
+    expect(await asked).toBe('deny')
+  })
+
+  it('leaves the window to decide when the phone has no copy, or it ran out', async () => {
+    for (const [id, reads] of [['', ['waiting']], ['p1', ['closed']], ['p1', ['gone']]] as const) {
+      const calls: Calls = { kept: 0, settled: [], withdrawn: 0 }
+      const here = pending()
+      const asked = askHereAndOnPhone(here.local, phone([...reads], calls, id), where, new AbortController().signal, instant)
+      await new Promise(resolve => setTimeout(resolve, 5))
+      here.answer('chat')
+      expect(await asked).toBe('chat')
+    }
+  })
+
+  it('takes the phone’s copy back when Hermes withdraws the ask', async () => {
+    const calls: Calls = { kept: 0, settled: [], withdrawn: 0 }
+    const here = pending()
+    const stop = new AbortController()
+    const asked = askHereAndOnPhone(here.local, phone(['waiting'], calls), where, stop.signal, () => new Promise<void>(() => undefined))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    stop.abort()
+    expect(await asked).toBe('deny')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(calls.withdrawn).toBe(1)
+    expect(calls.settled).toEqual([])
+  })
+
+  it('reads and answers the plugin’s routes as this computer, on the asking bot’s profile', async () => {
+    const seen: [string, string, string, unknown][] = []
+    const answers: unknown[] = [{ id: 'p1' }, { status: 'allowed', scope: 'once' }, { status: 'allowed' }, { status: 'denied' }, { status: 'waiting' }, {}]
+    const asks = pluginPhoneAsks(async (host, method, path, body) => (seen.push([host, method, path, body]), answers.shift()), () => ({ id: 'pc-1', name: 'Asuka' }))
+    expect(await asks.keep(HOST, 'atlas', where.body)).toBe('p1')
+    expect(await asks.read(HOST, 'atlas', 'p1')).toBe('once')
+    expect(await asks.settle(HOST, 'default', 'p1', 'chat')).toBe('chat')
+    expect(await asks.settle(HOST, 'atlas', 'p1', 'once')).toBe('deny')
+    expect(await asks.read(HOST, 'atlas', 'p1')).toBe('waiting')
+    await asks.withdraw(HOST, 'atlas', 'p1')
+    expect(seen).toEqual([
+      [HOST, 'POST', '/api/plugins/conduit_push/pc/asks?profile=atlas', { computer: 'pc-1', name: 'Asuka', ...where.body }],
+      [HOST, 'GET', '/api/plugins/conduit_push/pc/ask?computer=pc-1&id=p1&profile=atlas', undefined],
+      [HOST, 'POST', '/api/plugins/conduit_push/pc/ask', { computer: 'pc-1', id: 'p1', answer: 'allowed' }],
+      [HOST, 'POST', '/api/plugins/conduit_push/pc/ask?profile=atlas', { computer: 'pc-1', id: 'p1', answer: 'allowed', scope: 'once' }],
+      [HOST, 'GET', '/api/plugins/conduit_push/pc/ask?computer=pc-1&id=p1&profile=atlas', undefined],
+      [HOST, 'DELETE', '/api/plugins/conduit_push/pc/ask?computer=pc-1&id=p1&profile=atlas', undefined]
+    ])
+  })
+
+  it('reads a plugin without the routes as no copy, and the window decides', async () => {
+    const asks = pluginPhoneAsks(async () => {
+      throw Object.assign(new Error('Not Found'), { code: 404 })
+    }, () => ({ id: 'pc-1', name: 'Asuka' }))
+    expect(await asks.read(HOST, 'atlas', 'p1')).toBe('gone')
+    // A copy that's gone already, or a plugin without the route, needs no take-back either.
+    await expect(asks.withdraw(HOST, 'atlas', 'p1')).resolves.toBeUndefined()
+    const down = pluginPhoneAsks(async () => {
+      throw Object.assign(new Error('Bad Gateway'), { code: 502 })
+    }, () => ({ id: 'pc-1', name: 'Asuka' }))
+    await expect(down.read(HOST, 'atlas', 'p1')).rejects.toThrow('Bad Gateway')
+    await expect(down.withdraw(HOST, 'atlas', 'p1')).rejects.toThrow('Bad Gateway')
+  })
+
+  it('lets the phone’s answer stand when the window answered before the copy was kept', async () => {
+    const calls: Calls = { kept: 0, settled: [], withdrawn: 0 }
+    const here = pending()
+    let keep: (id: string) => void = () => undefined
+    const side = {
+      ...phone(['waiting'], calls),
+      keep: () => new Promise<string>(resolve => (keep = resolve)),
+      settle: async (_h: string, _p: string, _id: string, answer: AskAnswer) => (calls.settled.push(answer), 'once' as const)
+    }
+    const asked = askHereAndOnPhone(here.local, side, where, new AbortController().signal, () => new Promise<void>(() => undefined))
+    here.answer('chat')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    keep('p1')
+    expect(await asked).toBe('once')
+    expect(calls.settled).toEqual(['chat'])
+  })
+
+  it('takes the phone’s copy back when the window’s answer can’t be sent', async () => {
+    const calls: Calls = { kept: 0, settled: [], withdrawn: 0 }
+    const here = pending()
+    const side = {
+      ...phone(['waiting'], calls),
+      settle: async (_h: string, _p: string, _id: string, answer: AskAnswer) => (calls.settled.push(answer), Promise.reject(new Error('Bad Gateway')))
+    }
+    const asked = askHereAndOnPhone(here.local, side, where, new AbortController().signal, () => new Promise<void>(() => undefined))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    here.answer('chat')
+    expect(await asked).toBe('chat')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(calls.settled).toEqual(['chat'])
+    expect(calls.withdrawn).toBe(1)
+  })
+
+  it('tries taking the copy back again while the dashboard is still down, and keeps the window’s answer', async () => {
+    const calls: Calls = { kept: 0, settled: [], withdrawn: 0 }
+    const here = pending()
+    const delays: number[] = []
+    let tries = 0
+    const side = {
+      ...phone(['gone'], calls),
+      settle: async (_h: string, _p: string, _id: string, answer: AskAnswer) => (calls.settled.push(answer), Promise.reject(new Error('Bad Gateway'))),
+      withdraw: async () => {
+        tries++
+        if (tries < 3) throw new Error('Bad Gateway')
+        calls.withdrawn++
+      }
+    }
+    const asked = askHereAndOnPhone(here.local, side, where, new AbortController().signal, ms => (delays.push(ms), Promise.resolve()))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    here.answer('chat')
+    expect(await asked).toBe('chat')
+    for (let i = 0; i < 10 && calls.withdrawn === 0; i++) await new Promise(resolve => setTimeout(resolve, 0))
+    expect(tries).toBe(3)
+    expect(calls.withdrawn).toBe(1)
+    // The first wait is the poll's own; the last two are the copy's retry backoff.
+    expect(delays.slice(-2)).toEqual([phonePollDelay(0), phonePollDelay(1)])
+  })
+
+  it('takes the copy back after an outage longer than the three quick tries', async () => {
+    const calls: Calls = { kept: 0, settled: [], withdrawn: 0 }
+    const here = pending()
+    let clock = 1_000_000
+    let tries = 0
+    const side = {
+      ...phone(['gone'], calls),
+      settle: async (_h: string, _p: string, _id: string, answer: AskAnswer) => (calls.settled.push(answer), Promise.reject(new Error('Bad Gateway'))),
+      withdraw: async () => {
+        tries++
+        // The dashboard comes back a minute after the outage began.
+        if (clock < 1_060_000) throw new Error('Bad Gateway')
+        calls.withdrawn++
+      }
+    }
+    const asked = askHereAndOnPhone(here.local, side, where, new AbortController().signal, ms => ((clock += ms), Promise.resolve()), () => clock)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(clock).toBe(1_001_000) // the poll's first wait
+    here.answer('chat')
+    expect(await asked).toBe('chat')
+    for (let i = 0; i < 10 && calls.withdrawn === 0; i++) await new Promise(resolve => setTimeout(resolve, 0))
+    expect(tries).toBeGreaterThan(3)
+    expect(calls.withdrawn).toBe(1)
+  })
+
+  it('stops taking the copy back once the phone’s copy would have run out', async () => {
+    const calls: Calls = { kept: 0, settled: [], withdrawn: 0 }
+    const here = pending()
+    const delays: number[] = []
+    let clock = 1_000_000
+    let tries = 0
+    const side = {
+      ...phone(['gone'], calls),
+      settle: async (_h: string, _p: string, _id: string, answer: AskAnswer) => (calls.settled.push(answer), Promise.reject(new Error('Bad Gateway'))),
+      withdraw: async () => {
+        tries++
+        throw new Error('Bad Gateway')
+      }
+    }
+    const asked = askHereAndOnPhone(here.local, side, where, new AbortController().signal, ms => (delays.push(ms), (clock += ms), Promise.resolve()), () => clock)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    // The ask ran for eight and a half minutes before it settled: only half a minute of the copy's life is left.
+    clock = 1_000_000 + 8.5 * 60_000
+    here.answer('chat')
+    expect(await asked).toBe('chat')
+    for (let i = 0; i < 20; i++) await new Promise(resolve => setTimeout(resolve, 0))
+    expect(tries).toBeGreaterThan(1)
+    expect(tries).toBeLessThan(10)
+    // Retries stop before the copy has run out (nine minutes after the plugin kept it).
+    expect(clock).toBeGreaterThanOrEqual(1_000_000 + 9 * 60_000 - phonePollDelay(99))
+    expect(clock).toBeLessThan(1_000_000 + 9 * 60_000)
+    expect(delays.every(ms => ms <= phonePollDelay(99))).toBe(true)
+    const stopped = tries
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(tries).toBe(stopped)
+    expect(calls.withdrawn).toBe(0)
+  })
+
+  it('drops a read that lands after the ask settled', async () => {
+    const calls: Calls = { kept: 0, settled: [], withdrawn: 0 }
+    const here = pending()
+    let reads = 0
+    let release: (status: string) => void = () => undefined
+    const side = {
+      ...phone(['waiting'], calls),
+      read: () => {
+        reads++
+        return new Promise<string>(resolve => (release = resolve)) as never
+      }
+    }
+    const asked = askHereAndOnPhone(here.local, side, where, new AbortController().signal, instant)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(reads).toBe(1)
+    here.answer('chat')
+    expect(await asked).toBe('chat')
+    expect(calls.settled).toEqual(['chat'])
+    // The read's answer arrives only now: the window's answer already stood and no settle follows.
+    release('once')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(calls.settled).toEqual(['chat'])
+    expect(reads).toBe(1)
+  })
+
+  it('starts no read once the ask settled while the poll waited', async () => {
+    const calls: Calls = { kept: 0, settled: [], withdrawn: 0 }
+    const here = pending()
+    let reads = 0
+    let releaseWait: () => void = () => undefined
+    const side = { ...phone(['waiting'], calls), read: async () => (reads++, 'waiting') as never }
+    const asked = askHereAndOnPhone(here.local, side, where, new AbortController().signal, () => new Promise<void>(resolve => (releaseWait = resolve)))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    here.answer('chat')
+    expect(await asked).toBe('chat')
+    releaseWait()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(reads).toBe(0)
+  })
+
+  it('knows a copy whose id never came by its request: the phone’s answer counts, and the window’s takes it back (issue 2522)', async () => {
+    const lost = { ...where, body: { ...where.body, request: 'the-copys-request' } }
+    const ids: string[] = []
+    const side = (reads: string[], calls: Calls) => ({
+      ...phone(reads, calls),
+      // The plugin kept it, but its reply never got back.
+      keep: async () => (calls.kept++, Promise.reject(new Error('socket hang up'))),
+      read: async (_h: string, _p: string, id: string) => (ids.push(id), reads.length > 1 ? reads.shift()! : reads[0]) as never,
+      settle: async (_h: string, _p: string, id: string, answer: AskAnswer) => (ids.push(id), calls.settled.push(answer), answer),
+      withdraw: async (_h: string, _p: string, id: string) => (ids.push(id), void calls.withdrawn++)
+    })
+    const tapped: Calls = { kept: 0, settled: [], withdrawn: 0 }
+    const onPhone = pending()
+    expect(await askHereAndOnPhone(onPhone.local, side(['waiting', 'once'], tapped), lost, new AbortController().signal, instant)).toBe('once')
+    expect(onPhone.closed()).toBe(true)
+
+    const answeredHere: Calls = { kept: 0, settled: [], withdrawn: 0 }
+    const here = pending()
+    const asked = askHereAndOnPhone(here.local, side(['waiting'], answeredHere), lost, new AbortController().signal, () => new Promise<void>(() => undefined))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    here.answer('chat')
+    expect(await asked).toBe('chat')
+    expect(answeredHere.settled).toEqual(['chat'])
+
+    const stopped: Calls = { kept: 0, settled: [], withdrawn: 0 }
+    const stop = new AbortController()
+    const withdrawn = askHereAndOnPhone(pending().local, side(['waiting'], stopped), lost, stop.signal, () => new Promise<void>(() => undefined))
+    stop.abort()
+    expect(await withdrawn).toBe('deny')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(stopped.withdrawn).toBe(1)
+    expect([...new Set(ids)]).toEqual(['the-copys-request'])
+  })
+
+  it('reads a refusal to keep the copy as no copy, and a lost reply as one that may be there', async () => {
+    const asks = (code?: number) =>
+      pluginPhoneAsks(async () => {
+        throw Object.assign(new Error('no'), code === undefined ? {} : { code })
+      }, () => ({ id: 'pc-1', name: 'Asuka' }))
+    for (const code of [400, 404, 429]) expect(await asks(code).keep(HOST, 'atlas', where.body)).toBe('')
+    for (const code of [408, 502, undefined]) await expect(asks(code).keep(HOST, 'atlas', where.body)).rejects.toThrow('no')
+  })
+
+  it('mints the grant the phone chose, with the chat and tool call on its copy', async () => {
+    const h = harness(on('atlas'))
+    const deps = (h.authority as unknown as { deps: AuthorityDeps }).deps
+    const kept: unknown[] = []
+    deps.ask = (_ask, signal) => new Promise<AskAnswer>(resolve => signal.addEventListener('abort', () => resolve('deny')))
+    deps.wait = () => Promise.resolve()
+    deps.phone = {
+      keep: async (_host, _profile, body) => (kept.push(body), 'p1'),
+      read: async () => 'once',
+      settle: async () => 'once',
+      withdraw: async () => undefined
+    }
+    const answer = await h.authority.authorize(HOST, 'hermes', 'r1', { ...(authorize('atlas') as object), tool_call_id: 'call-9' } as never)
+    expect(answer.ok && 'grant' in answer.result && answer.result.scope).toBe('once')
+    expect(kept).toEqual([{ request: expect.any(String), bot: 'atlas', session: 's1', call: 'call-9', summary: 'Run a command: ls', detail: 'ls' }])
+    // Hermes numbers its requests from one again after a restart: each copy has a request of its own, so taking an old
+    // one back by it never takes a new one (issue 2522).
+    await h.authority.authorize(HOST, 'hermes', 'r1', authorize('atlas', 's2'))
+    const requests = kept.map(body => (body as { request: string }).request)
+    expect(new Set(requests).size).toBe(2)
+    for (const request of requests) expect(request).toMatch(/^[A-Za-z0-9_-]{8,64}$/)
+  })
+
+  it('takes the old ask back once the dashboard is back after a longer outage, leaving the new ask and another chat’s alone', async () => {
+    const h = harness(on('atlas'))
+    const deps = (h.authority as unknown as { deps: AuthorityDeps }).deps
+    // A fake plugin's store: the asks it still offers the phone, by id, with another chat's ask waiting.
+    const store = new Map<string, { profile: string; request: string }>([['p-other', { profile: 'atlas', request: 'other' }]])
+    const deleted: string[] = []
+    let down = true
+    let tries = 0
+    let virtual = 0
+    let kept = 0
+    let askCount = 0
+    const windows: ((answer: AskAnswer) => void)[] = []
+    deps.ask = (_ask, signal) => {
+      const nth = ++askCount
+      return new Promise<AskAnswer>(resolve => {
+        if (nth === 1) signal.addEventListener('abort', () => resolve('deny'))
+        else windows.push(resolve)
+      })
+    }
+    deps.wait = ms => {
+      virtual += ms
+      // The dashboard comes back half a minute into the outage, well after the three quick tries.
+      if (virtual >= 30_000) down = false
+      h.tick(ms)
+      return Promise.resolve()
+    }
+    deps.phone = {
+      keep: async (_host, profile, body) => {
+        const id = `p${++kept}`
+        store.set(id, { profile, request: body.request })
+        return id
+      },
+      read: () => new Promise<never>(() => undefined),
+      settle: async (_host, _profile, id, answer) => {
+        store.delete(id)
+        return answer
+      },
+      withdraw: async (_host, _profile, id) => {
+        tries++
+        if (down) throw new Error('Bad Gateway')
+        deleted.push(id)
+        store.delete(id)
+      }
+    }
+    const first = h.authority.authorize(HOST, 'hermes', 'r1', authorize('atlas', 's1'))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect([...store.keys()].sort()).toEqual(['p-other', 'p1'])
+    // The dashboard's socket closes for a restart: the ask is withdrawn while every DELETE fails.
+    h.authority.closeAsksOf(HOST)
+    expect(await first).toEqual({ ok: true, result: { denied: true, reason: 'no answer' } })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(tries).toBeGreaterThan(3)
+    expect(deleted).toEqual(['p1'])
+    expect([...store.keys()]).toEqual(['p-other'])
+    // Hermes asks again on the reconnected socket: the phone shows only the new ask beside the other chat's.
+    const again = h.authority.authorize(HOST, 'hermes', 'r2', authorize('atlas', 's1'))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect([...store.keys()].sort()).toEqual(['p-other', 'p2'])
+    windows[0]('chat')
+    const answer = await again
+    expect(answer.ok && 'grant' in answer.result).toBe(true)
+    expect([...store.keys()]).toEqual(['p-other'])
+  })
+
+  it('scrubs the phone copy’s cut text so no cut ends in half a character', async () => {
+    const h = harness(on('atlas'))
+    const deps = (h.authority as unknown as { deps: AuthorityDeps }).deps
+    const kept: { summary?: string; detail?: string }[] = []
+    deps.ask = (_ask, signal) => new Promise<AskAnswer>(resolve => signal.addEventListener('abort', () => resolve('deny')))
+    deps.wait = () => Promise.resolve()
+    deps.phone = {
+      keep: async (_host, _profile, body) => (kept.push(body), 'p1'),
+      read: async () => 'once',
+      settle: async () => 'once',
+      withdraw: async () => undefined
+    }
+    const summary = 's'.repeat(1_999) + '😀'
+    const detail = 'd'.repeat(3_999) + '😀'
+    await h.authority.authorize(HOST, 'hermes', 'r3', { ...(authorize('atlas', 's3') as object), summary, detail } as never)
+    expect(kept).toHaveLength(1)
+    expect(kept[0].summary).toBe('s'.repeat(1_999) + '\uFFFD')
+    expect(kept[0].detail).toBe('d'.repeat(3_999) + '\uFFFD')
   })
 })

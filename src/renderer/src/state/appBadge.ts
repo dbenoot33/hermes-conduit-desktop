@@ -41,7 +41,7 @@ export function badgeModeTitle(mode: BadgeMode): string {
 export function badgeModeCaption(mode: BadgeMode): string {
   if (mode === 'chats') return t('Counts the chats with a reply you haven’t seen or an approval or question waiting on you.')
   if (mode === 'needsYou') return t('Counts the chats with an approval or question waiting on you.')
-  return t('Conduit’s icon shows no number.')
+  return t('CollaborativeIA’s icon shows no number.')
 }
 
 /**

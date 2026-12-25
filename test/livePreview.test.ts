@@ -5,7 +5,7 @@ import { setLiveInstructions } from '../src/renderer/src/state/liveStyle'
 import { setLiveAsksFirst } from '../src/renderer/src/state/askFirst'
 import { lastGptLiveDialect, rememberGptLiveDialect, setGptLiveBilling } from '../src/renderer/src/state/gptLive'
 
-describe("Live call style's What Conduit sends", () => {
+describe("Live call style's What CollaborativeIA sends", () => {
   beforeEach(() => {
     const store = new Map<string, string>()
     vi.stubGlobal('localStorage', {

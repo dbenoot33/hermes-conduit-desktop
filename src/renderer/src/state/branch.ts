@@ -14,10 +14,10 @@ export interface BranchPlan {
 export function branchPlan(items: readonly TranscriptItem[], key: string): BranchPlan | null {
   const at = items.findIndex(i => i.key === key)
   const reply = items[at]
-  if (at < 0 || reply?.kind !== 'assistant') return null
+  if (at < 0 || reply?.kind !== 'assistant' || reply.commentaryOf) return null
   const messages = items.slice(0, at + 1).flatMap(item => {
     if (item.kind !== 'user' && item.kind !== 'assistant') return []
-    if (item.kind === 'user' && item.pending) return []
+    if (item.kind === 'user' ? item.pending : item.commentaryOf) return []
     const content = item.text.trim()
     return content ? [{ role: item.kind, content }] : []
   })

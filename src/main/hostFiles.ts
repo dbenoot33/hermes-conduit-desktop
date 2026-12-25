@@ -175,7 +175,8 @@ export async function sweepStaleParts(destination: string, now = Date.now()): Pr
   }
 }
 
-export type Download = (signal: AbortSignal) => Promise<Response>
+/** `range` (`bytes=0-1`) asks for a stretch of the file, for a player that streams it. */
+export type Download = (signal: AbortSignal, range?: string) => Promise<Response>
 export type DataUrl = (signal?: AbortSignal) => Promise<Buffer | null>
 import type { PageRead } from '../shared/viewFileRules'
 

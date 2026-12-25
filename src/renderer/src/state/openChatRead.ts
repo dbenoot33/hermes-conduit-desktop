@@ -51,7 +51,9 @@ export function useOpenChatRead(
   /** Hermes' shared read flag; resolves whether Hermes took it, when it says. */
   writeUnread: (row: ChatRow, unread: boolean) => void | Promise<boolean>,
   /** A generation that changes when the gateway comes back; retries a refused share (issue 801). */
-  revive?: number | boolean
+  revive?: number | boolean,
+  /** Whether the row draws as unread, when that differs from the marks (a running turn's held dot). */
+  drawsUnread?: (row: ChatRow) => boolean
 ): (row: ChatRow) => void {
   const kept = useRef<KeptUnread | null>(null)
   /** Row key → the activity an untracked chat's read was written through, so it's written once. */
@@ -80,11 +82,12 @@ export function useOpenChatRead(
   }, [openId, openKey, openRow?.activeAt, openRow?.unread, updateMarks, writeUnread, revive])
   return useCallback(
     (row: ChatRow) => {
-      const unread = isUnread(marks, row)
+      const unread = drawsUnread ? drawsUnread(row) : isUnread(marks, row)
       if (openId && openKey === markKey(row)) kept.current = unread ? null : { openId, key: openKey }
       updateMarks(current => (unread ? markRead(current, row) : markUnread(current, row)))
-      if (unread ? readNeedsSharing(row) : !row.unread) writeUnread(row, !unread)
+      // A row Hermes flags for activity alone can draw read (a running turn's held dot): the mark still goes out.
+      if (unread ? readNeedsSharing(row) : !row.unread || row.readAt !== 0) writeUnread(row, !unread)
     },
-    [marks, openId, openKey, updateMarks, writeUnread]
+    [marks, openId, openKey, updateMarks, writeUnread, drawsUnread]
   )
 }

@@ -6,7 +6,7 @@
  */
 import { basename } from 'node:path'
 import { t } from '../../shared/i18n'
-import type { ChangeKind, FrameMark, Plan, Track } from '../../shared/studio'
+import type { ChangeKind, FrameMark, Plan, ShelfApproval, Track } from '../../shared/studio'
 import type { Production } from './production'
 
 export type Act =
@@ -20,7 +20,7 @@ export type Act =
   | { op: 'approve-scene'; id: string; hash: string }
   | { op: 'approve-cut'; key?: string }
   | { op: 'save-pass'; name: string }
-  | { op: 'approve-asset'; id: string }
+  | { op: 'approve-asset'; id: string; slot?: string; version?: number }
   | { op: 'command'; key: string; allow: boolean }
   | { op: 'reassign'; note: string; to: string }
   | { op: 'answer'; note: string; text: string }
@@ -28,7 +28,7 @@ export type Act =
   | { op: 'try-suggestion'; note: string }
   | { op: 'keep-suggestion'; note: string }
   | { op: 'dismiss-suggestion'; note: string; why?: string }
-  | { op: 'confirm-said' }
+  | { op: 'confirm-said'; targets: ShelfApproval[] }
   | { op: 'forget-agent'; agent: string }
   | { op: 'peaks'; cut: string }
   | { op: 'hold'; t: number }
@@ -36,7 +36,7 @@ export type Act =
   | { op: 'rhythm'; cut?: string }
   | { op: 'reveal' }
   | { op: 'save-cut'; file: string; name: string }
-  | { op: 'export-cut'; cut: 'working' | 'approved' }
+  | { op: 'export-cut'; cut: 'working' | 'approved'; key: string }
   | { op: 'export-stop' }
   | { op: 'add-clips' }
   | { op: 'add-own'; paths?: string[]; need?: string }
@@ -132,7 +132,7 @@ export async function actOn(p: Production, a: Act, hooks: ActHooks = {}): Promis
     case 'save-pass':
       return p.savePass(a.name)
     case 'approve-asset':
-      return p.approveAsset(a.id)
+      return p.approveAsset(a.id, a.slot, a.version)
     case 'command':
       // only the person answers, here in Studio's window: an agent can't allow its own command
       return p.answerCommand(String(a.key), a.allow === true)
@@ -147,7 +147,7 @@ export async function actOn(p: Production, a: Act, hooks: ActHooks = {}): Promis
     case 'dismiss-suggestion':
       return p.dismissSuggestion(String(a.note), typeof a.why === 'string' ? a.why.slice(0, 2000) : undefined)
     case 'confirm-said':
-      return p.confirmSaid()
+      return p.confirmSaid(a.targets)
     case 'answer':
       return p.answerNote(String(a.note), String(a.text ?? ''))
     case 'chat-say':

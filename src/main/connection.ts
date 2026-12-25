@@ -4,9 +4,11 @@
  * and passes events on to the window.
  */
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { COMPRESS_TIMEOUT_MS } from '../shared/compressTimeout'
 import {
   ANSWERED_REQUEST_METHODS,
+  TRANSCRIBE_SOCKET_PATH,
   type AnsweredRequestMethod,
   type ConnectionStatus,
   type GatewayEventMessage,
@@ -15,16 +17,19 @@ import {
   type SignInRequest,
   type HostSummary
 } from '../shared/ipc'
-import { jsonRpcErrorReason, type ServerRequest } from '../vendor/hermes-shared/json-rpc-channel'
+import { JsonRpcGatewayError, jsonRpcErrorReason, type ServerRequest } from '../vendor/hermes-shared/json-rpc-channel'
 import { clarifyAnswer, promptRequest, promptsGone, type AuthorityPrompt, type PromptKind } from './authorityPrompts'
 import { JsonRpcGatewayClient, type WebSocketLike } from '../vendor/hermes-shared/json-rpc-gateway'
 import type { UserDeviceAnswer, UserDeviceDeclaration } from '../vendor/hermes-shared/user-device'
 import { reconnectBackoffDelayMs, isStableOpen } from '../vendor/hermes-shared/reconnect-backoff'
+import { PLUGIN_OFF, PluginOff } from './pluginOff'
+import { ReplayCursors, REPLAY_TIMEOUT_MS } from './replayCursors'
 import {
   AuthError,
   CONDUIT_HEADERS,
   SESSION_TOKEN_HEADER,
   type CookieJar,
+  absorbCookies,
   browserSession,
   browserSignedOut,
   endpoint,
@@ -40,14 +45,27 @@ import {
   webSocketUrl
 } from './auth'
 import { cleanHeaders, httpsIssue, proxyFetch, withProxyHeaders, type ProxyHeaders } from './proxyHeaders'
+import { certificateFetch, certificateSocketOptions, checkClientCertificate, type ClientCertificate } from './clientCertificates'
+import type { SecureContextOptions } from 'node:tls'
 import { t } from '../shared/i18n'
 import { isDownloadPath, isMissingRoutePage } from './hostFiles'
 import { addressNamesNothing, hostDisplayName } from '../shared/hostNames'
 import { differsOnlyByScheme, hostOnOtherScheme } from '../shared/hostAddress'
-import { describeConnectionFailure } from './connectionFailure'
+import { describeConnectionFailure, droppedTransport } from './connectionFailure'
 import { OidcError, canRevokeAt, oidcLogin, refreshOidc, revokeOidc, type OidcGrant } from './oidc'
+import { CloudError } from './hermesCloud'
 
 // One rotation per store and host, including a host kept open in another window.
+/** What a grant renews from: its refresh handle, or its token when it has none (a Hermes Cloud agent's, an access-token-only session). */
+function grantHandle(grant: OidcGrant): string {
+  return grant.refresh_token || grant.access_token
+}
+
+/** The same sign-in: the same refresh handle, or for a grant without one the same token. */
+function sameGrant(a: OidcGrant, b: OidcGrant): boolean {
+  return grantHandle(a) === grantHandle(b)
+}
+
 const oidcRefreshes = new WeakMap<ConnectionStore, Map<string, Promise<OidcGrant>>>()
 const oidcEpochs = new WeakMap<ConnectionStore, Map<string, number>>()
 
@@ -80,12 +98,16 @@ export interface SavedConnection {
   cookies?: CookieJar
   /** For a proxy in front of the dashboard (Cloudflare Access, Pangolin…); sent over HTTPS only. */
   headers?: ProxyHeaders
+  /** The client certificate a proxy in front of the dashboard asks for (mTLS); presented to its host only, over HTTPS. */
+  certificate?: ClientCertificate
   /** In the combined group: kept connected while another host is open. */
   combined?: boolean
   /** The name the person gave it in Settings. */
   name?: string
   /** What its plugin calls its Hermes, the name of a host whose address names nothing (shared/hostNames.ts). */
   hermesName?: string
+  /** The Hermes Cloud agent this host is: kept past its grant, so a sign-in that lapsed says to sign in to Hermes Cloud. */
+  cloudAgent?: string
 }
 
 /** A sign-out Hermes didn't hear, kept encrypted until a later launch or reconnect retries it. */
@@ -96,6 +118,8 @@ export interface PendingSignOut {
   expiresAt: number
   /** The host's proxy headers (Cloudflare Access and the like): the host is gone from the store by the retry. */
   headers?: ProxyHeaders
+  /** Its client certificate, for the same reason. */
+  certificate?: ClientCertificate
 }
 
 /** How long a failed sign-out is retried; past it the handle's own lifetime has passed. */
@@ -110,6 +134,8 @@ export interface ConnectionStore {
   clear(): void
   /** Every saved host, without its secrets. */
   list?(): HostSummary[]
+  /** Reserved addresses, not usable for reconnect or switching. */
+  lockedUrls?(): string[]
   activate?(url: string): boolean
   remove?(url: string): void
   /** A saved host by its address, with its secrets. */
@@ -148,7 +174,8 @@ export const STUDIO_HOST_UPLOAD_PATH = /^\/api\/plugins\/conduit_push\/studio\/f
 export const STUDIO_MOVE_UPLOAD_PATH = /^\/api\/plugins\/conduit_push\/studio\/moves\/[0-9a-f]{20}\/file\?/
 export const STUDIO_MOVE_FILE_PATH = /^\/api\/plugins\/conduit_push\/studio\/moves\/out\/[A-Za-z0-9_-]{8,64}\/file\?/
 
-export type SocketFactory = (url: string, headers: Record<string, string>) => WebSocketLike
+/** `tls`: the client certificate the socket presents, when its host has one. */
+export type SocketFactory = (url: string, headers: Record<string, string>, tls?: SecureContextOptions) => WebSocketLike
 
 export interface ConnectionDeps {
   fetch: Fetch
@@ -183,6 +210,8 @@ export interface ConnectionDeps {
   forgetBrowser?: (url: string) => void
   /** Authoritative store shared by the open and kept connections. */
   oidcStore?: ConnectionStore
+  /** Hermes Cloud (hermesCloud.ts): a grant the portal mints for the agent whose dashboard is at `url`. */
+  cloudGrant?: (agent: string, url: string) => Promise<OidcGrant>
   createSocket: SocketFactory
   onStatus: (status: ConnectionStatus) => void
   onEvent: (event: GatewayEventMessage) => void
@@ -219,6 +248,11 @@ export interface HandedSocket {
   profiles?: [string, string][]
   /** Its bots' display names, by profile, so the ask and the bar still name them after the hand-over. */
   botTitles?: [string, string][]
+  /** The chats it resumed and the device and window requests it took, so neither is done again on it. */
+  resumed: string[]
+  answered: string[]
+  /** Where its chats' events stood (`ReplayCursors.groups`), so the next socket to that host still replays them. */
+  cursors: ReturnType<ReplayCursors['groups']>
 }
 
 /** The chats whose profile a connection keeps for answering the authority's prompts. */
@@ -231,6 +265,30 @@ type Waiting = { request: ServerRequest; prompt?: undefined; entry: PendingReque
 export function requestSignal(signal: AbortSignal | undefined, timeoutMs = 30_000): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs)
   return signal ? AbortSignal.any([signal, timeout]) : timeout
+}
+
+// GET alone is not proof of a read: Studio's /next can claim work, and a
+// ticket can be spent. Admit known dashboard JSON reads, not arbitrary plugins.
+const dashboardReads = new Set([
+  '/api/status', '/api/health', '/api/profiles', '/api/profiles/sessions', '/api/sessions/search',
+  '/api/config', '/api/config/schema', '/api/fs/list', '/api/fs/read-text', '/api/fs/read-data-url',
+  '/api/analytics/models', '/api/analytics/usage', '/api/cron/jobs', '/api/skills', '/api/skills/content',
+  ...[
+    'capabilities', 'profiles/avatars', 'workstreams', 'workstreams/settings', 'waiting', 'guests', 'guests/chat-authors', 'chats/sync', 'chats/done',
+    'sessions/usage', 'sessions/live-work', 'sessions/kanban-tasks', 'sessions/reply-speeds',
+    'memory/context', 'personality', 'web-search/status', 'conduit-prefs', 'project-pins', 'pages', 'feeds'
+  ].map(route => `/api/plugins/conduit_push/${route}`)
+])
+
+function dashboardRead(method: string, path: string, body: unknown): boolean {
+  const route = path.split('?', 1)[0]
+  if (method === 'POST') {
+    // These two lookups batch chat IDs in JSON rather than in the URL.
+    return (route === '/api/plugins/conduit_push/sessions/last-visible' || route === '/api/plugins/conduit_push/sessions/latest-preview') &&
+      !!body && typeof body === 'object' && Array.isArray((body as { ids?: unknown }).ids)
+  }
+  if (body !== undefined || (method !== 'GET' && method !== 'HEAD')) return false
+  return dashboardReads.has(route) || /^\/api\/sessions\/(?:[\w:-]|%20|%3[Aa])+(?:\/(?:messages|mutation-snapshot))?$/.test(route)
 }
 
 /** How long a send waits for a new socket's gateway.ready, which says whether the gateway owns its sessions. */
@@ -247,12 +305,26 @@ export function withSubmissionId(method: string, params: Record<string, unknown>
   return { ...params, submission_id: randomUUID() }
 }
 
+/** The device and window requests a socket remembers having taken, and the chats it holds, newest kept. */
+const ANSWERED_ON_SOCKET = 256
+
 export class Connection {
   private saved: SavedConnection | null = null
   /** Clients whose gateway.ready has come (or was waited for once), so it is known whether they own their sessions. */
   private readied = new WeakSet<JsonRpcGatewayClient>()
   private readyWaiters: { client: JsonRpcGatewayClient; go: () => void }[] = []
   private client: JsonRpcGatewayClient | null = null
+  /** Each chat's replay cursor on each dashboard (`replayCursors.ts`): kept across sockets for the next one's resume. */
+  private cursors = new ReplayCursors()
+  /** The chats a client's socket has resumed: a resume of one of them sends no reconnect replay. */
+  private resumedOn = new WeakMap<JsonRpcGatewayClient, Set<string>>()
+  /** The chats held only because their replay went out, until a resume of them lands. */
+  private heldByReplay = new WeakMap<JsonRpcGatewayClient, Set<string>>()
+  /**
+   * The device and window requests a socket is answering, by id: the reconnect replay's answer and the resume's both
+   * carry a chat's open requests, so the same request can come twice, and it is answered once.
+   */
+  private answering = new WeakMap<JsonRpcGatewayClient, Set<string>>()
   /** Takes this connection's handlers off its client, so the client can be handed on. */
   private unbind: (() => void)[] = []
   private status: ConnectionStatus = { phase: 'signed-out' }
@@ -264,6 +336,8 @@ export class Connection {
   private locked = false
   /** Bumped on every sign-in and sign-out, so a late dial from an earlier one is dropped. */
   private generation = 0
+  /** The bots whose plugin Hermes said is off, so their polls stay here (issue 2429). */
+  private readonly pluginOff = new PluginOff()
   /** Approvals and questions waiting on an answer from this window, by request id. */
   private readonly pending = new Map<string, Waiting>()
   /** The profile each chat's calls name, for answering the authority's prompts in a chat on another profile. */
@@ -275,6 +349,8 @@ export class Connection {
   private readonly setTimer: (fn: () => void, ms: number) => unknown
   private readonly newOidc = new WeakSet<SavedConnection>()
   private browserSignIn: AbortController | null = null
+  /** The typed-address Hermes Cloud sign-in in flight, cancellable until it commits, as a browser one is. */
+  private cloudSignIn: object | null = null
   /** A host the sign-in window just signed in to, dialing and not saved yet: cancelling the sign-in lets it go. */
   private newBrowser: SavedConnection | null = null
   /** One look at whether a sign-in window's cookies still pass, shared by the requests that were refused together. */
@@ -472,9 +548,11 @@ export class Connection {
   }
 
   cancelSignIn(): void {
-    if (!this.browserSignIn) return
+    if (!this.browserSignIn && !this.cloudSignIn) return
     this.generation++
-    this.browserSignIn.abort()
+    this.browserSignIn?.abort()
+    // A Hermes Cloud grant being minted, or dialing, lands on a generation that moved on, and is dropped there.
+    this.cloudSignIn = null
     if (this.saved && (this.newOidc.has(this.saved) || this.saved === this.newBrowser)) {
       this.teardown()
       this.saved = null
@@ -492,11 +570,14 @@ export class Connection {
    * window moves what it keeps for the host.
    */
   async signIn(request: SignInRequest): Promise<{ ok: true; movedFrom?: string } | { ok: false; error: string }> {
-    if (this.locked) return { ok: false, error: t('Unlock Conduit first.') }
+    if (this.locked) return { ok: false, error: t('Unlock CollaborativeIA first.') }
     const previous = this.saved
     let moving: string | null = null
     try {
-      moving = hostOnOtherScheme(this.hosts().map(host => host.url), normalizeBaseUrl(request.url))
+      const url = normalizeBaseUrl(request.url)
+      moving = hostOnOtherScheme(this.hosts().map(host => host.url), url)
+      // An exact re-login is still possible. A scheme move needs the original row.
+      if (hostOnOtherScheme(this.deps.store.lockedUrls?.() ?? [], url)) return { ok: false, error: t('That address belongs to a saved dashboard that CollaborativeIA can’t unlock. Check your system keyring and restart CollaborativeIA, or sign in again at its exact saved address.') }
     } catch {
       // Not an address: the sign-in says so.
     }
@@ -510,7 +591,7 @@ export class Connection {
     // A failed sign-in to another host goes back to the one that was open. One cancelled while
     // its browser was out left that host saved but closed its socket; it opens again too, unless a
     // newer sign-in has taken over, whose own end decides.
-    if (!result.ok && previous && !this.browserSignIn && (!this.saved || (this.saved === previous && !this.client && !this.retryTimer))) {
+    if (!result.ok && previous && !this.browserSignIn && !this.cloudSignIn && (!this.saved || (this.saved === previous && !this.client && !this.retryTimer))) {
       this.open(previous)
     }
     return result
@@ -524,7 +605,7 @@ export class Connection {
    * the host as it was. The proxy's headers stay when none are given.
    */
   async editHost(from: string, request: SignInRequest): Promise<{ ok: true; url: string } | { ok: false; error: string; savedAs?: string }> {
-    if (this.locked) return { ok: false, error: t('Unlock Conduit first.') }
+    if (this.locked) return { ok: false, error: t('Unlock CollaborativeIA first.') }
     const previous = this.deps.store.get?.(from) ?? (this.saved?.url === from ? this.saved : null)
     if (!previous) return { ok: false, error: t('That dashboard is no longer saved.') }
     let url: string
@@ -533,16 +614,26 @@ export class Connection {
     } catch (error) {
       return { ok: false, error: (error as Error).message }
     }
+    const locked = this.deps.store.lockedUrls?.() ?? []
+    if (locked.includes(url) || hostOnOtherScheme(locked, url)) {
+      // No savedAs: the repair screen must not offer Switch to a locked dashboard.
+      return { ok: false, error: t('That address belongs to a saved dashboard that CollaborativeIA can’t unlock. Check your system keyring and restart CollaborativeIA, or sign in again at its exact saved address.') }
+    }
     // Another host's address on the other scheme is that host's too (shared/hostAddress.ts).
     const owner = url === from ? null : this.deps.store.get?.(url) ? url : hostOnOtherScheme(this.hosts().map(host => host.url).filter(saved => saved !== from), url)
     if (owner) {
       return { ok: false, error: t('That address is already saved as another dashboard, so the connection was not changed. Switch to it, or sign out of it first.'), savedAs: owner }
     }
     const keepHeaders = request.headers === undefined && previous.headers && new URL(url).origin === new URL(from).origin
-    const result = await this.trySignIn({ ...request, url, headers: keepHeaders ? previous.headers : request.headers }, from)
+    // The certificate stays when none is given, at the same host (null takes it off).
+    const keepCertificate = request.certificate === undefined && previous.certificate && sameHost(url, from)
+    const result = await this.trySignIn(
+      { ...request, url, headers: keepHeaders ? previous.headers : request.headers, certificate: keepCertificate ? previous.certificate : request.certificate },
+      from
+    )
     if (!result.ok) {
-      // The sign-in tore the open connection down: open the host as it was.
-      if (!this.saved || this.saved.url === from) this.open(previous)
+      // The sign-in tore the open connection down: open the host as it was, unless a newer Cloud sign-in is still under way.
+      if (!this.cloudSignIn && (!this.saved || this.saved.url === from)) this.open(previous)
       return result
     }
     return { ok: true, url }
@@ -561,8 +652,12 @@ export class Connection {
     if (!cleaned.ok) return { ok: false, error: cleaned.error }
     const insecure = httpsIssue(url, cleaned.headers)
     if (insecure) return { ok: false, error: insecure }
-    const saved: SavedConnection = { url, method: request.method, headers: cleaned.headers }
+    const certificate = checkClientCertificate(request.certificate)
+    if (request.certificate && !certificate) return { ok: false, error: t('CollaborativeIA couldn’t read this certificate. Choose a .p12 or .pfx file, or a PEM certificate and its key.') }
+    if (certificate && !url.startsWith('https://')) return { ok: false, error: t('A client certificate is only presented over HTTPS. Enter an https:// server address first.') }
+    const saved: SavedConnection = { url, method: request.method, headers: cleaned.headers, ...(certificate ? { certificate } : {}) }
     let browserAttempt: AbortController | null = null
+    let cloudAttempt: object | null = null
     try {
       if (request.method === 'password') {
         const username = request.username?.trim() ?? ''
@@ -582,11 +677,20 @@ export class Connection {
         if (saved.headers) {
           throw new Error(t('Browser sign-in cannot send proxy headers. Make the sign-in page accessible in your browser without those headers.'))
         }
-        if (!this.deps.openExternal) throw new Error(t('Browser sign-in is unavailable.'))
-        browserAttempt = new AbortController()
-        this.browserSignIn?.abort()
-        this.browserSignIn = browserAttempt
-        saved.oidc = await oidcLogin(url, this.fetchFor(saved), this.deps.openExternal, browserAttempt.signal)
+        if (request.cloudAgent) {
+          // A Hermes Cloud agent: the portal mints its grant from the Hermes Cloud sign-in, no page of its own.
+          if (!this.deps.cloudGrant) throw new Error(t('Hermes Cloud sign-in is unavailable.'))
+          cloudAttempt = {}
+          this.cloudSignIn = cloudAttempt
+          saved.oidc = await this.deps.cloudGrant(request.cloudAgent, url)
+          saved.cloudAgent = request.cloudAgent
+        } else {
+          if (!this.deps.openExternal) throw new Error(t('Browser sign-in is unavailable.'))
+          browserAttempt = new AbortController()
+          this.browserSignIn?.abort()
+          this.browserSignIn = browserAttempt
+          saved.oidc = await oidcLogin(url, this.fetchFor(saved), this.deps.openExternal, browserAttempt.signal)
+        }
         this.newOidc.add(saved)
       } else if (request.method === 'browser') {
         if (!this.deps.browserSignIn) throw new Error(t('Browser sign-in is unavailable.'))
@@ -606,11 +710,13 @@ export class Connection {
       }
     } catch (error) {
       if (this.browserSignIn === browserAttempt) this.browserSignIn = null
+      if (cloudAttempt && this.cloudSignIn === cloudAttempt) this.cloudSignIn = null
       if (request.method === 'browser') this.forgetBrowserSession(url, true)
       return { ok: false, error: (error as Error).message }
     }
     if (generation !== this.generation) {
       if (this.browserSignIn === browserAttempt) this.browserSignIn = null
+      if (cloudAttempt && this.cloudSignIn === cloudAttempt) this.cloudSignIn = null
       if (saved.oidc) void revokeOidc(url, saved.oidc, this.fetchFor(saved)).catch(() => {})
       if (this.newBrowser === saved) this.newBrowser = null
       if (saved.method === 'browser') this.forgetBrowserSession(url, true)
@@ -622,6 +728,7 @@ export class Connection {
     this.setStatus({ ...this.identity(), phase: 'connecting' })
     const error = await this.dial(generation)
     if (this.browserSignIn === browserAttempt) this.browserSignIn = null
+    if (cloudAttempt && this.cloudSignIn === cloudAttempt) this.cloudSignIn = null
     if (this.newBrowser === saved) this.newBrowser = null
     if (generation !== this.generation) {
       if (saved.oidc) void revokeOidc(url, saved.oidc, this.fetchFor(saved)).catch(() => {})
@@ -718,7 +825,7 @@ export class Connection {
   handOver(): HandedSocket | null {
     const { client, saved } = this
     if (this.status.phase !== 'open' || !client || !saved) return null
-    const handed: HandedSocket = { url: saved.url, client, openToken: this.openToken, sessionAuthority: this.status.sessionAuthority, readied: this.readied.has(client), pending: [...this.pending.values()], profiles: this.profilesHost === saved.url ? [...this.profiles] : [], botTitles: this.botTitlesHost === saved.url ? [...this.botTitles] : [] }
+    const handed: HandedSocket = { url: saved.url, client, openToken: this.openToken, sessionAuthority: this.status.sessionAuthority, readied: this.readied.has(client), pending: [...this.pending.values()], profiles: this.profilesHost === saved.url ? [...this.profiles] : [], botTitles: this.botTitlesHost === saved.url ? [...this.botTitles] : [], resumed: [...(this.resumedOn.get(client) ?? [])], answered: [...(this.answering.get(client) ?? [])], cursors: this.cursors.groups(saved.url) }
     this.unbindClient()
     this.client = null
     this.pending.clear()
@@ -755,6 +862,9 @@ export class Connection {
     for (const [session, profile] of handed.profiles ?? []) this.noteProfile(session, profile)
     this.botTitles = new Map(handed.botTitles ?? [])
     this.botTitlesHost = handed.url
+    if (handed.resumed.length) this.resumedOn.set(handed.client, new Set(handed.resumed))
+    if (handed.answered.length) this.answering.set(handed.client, new Set(handed.answered))
+    for (const [sessions, cursor] of handed.cursors) this.cursors.note(handed.url, sessions, cursor)
     // Later declarations (a bot ticked, Hermes asking again) read the bot list for this connection now.
     if (handed.client instanceof DeviceGatewayClient) handed.client.declare = this.declaration(saved.url, () => handed.client)
     // A list that hadn't come in when the socket was handed over is read now, not at the next dial.
@@ -837,9 +947,84 @@ export class Connection {
     // a socket replaced meanwhile (another host, a sign-out): never sent on the new one
     if (!this.client || this.client !== asked || this.status.phase !== 'open') throw Object.assign(new Error(t('Not connected to Hermes.')), { data: { reason: 'not_connected' } })
     const sent = withSubmissionId(method, params, this.status.sessionAuthority === true)
-    const result = await this.client.request<T>(method, sent, rpcTimeoutMs(method, sent))
+    const client = this.client
+    const authority = this.status.sessionAuthority === true
+    const replayed = method === 'session.resume' && authority && this.sendReconnectReplay(client, sent)
+    let result: T
+    try {
+      result = await client.request<T>(method, sent, rpcTimeoutMs(method, sent))
+    } catch (error) {
+      // A resume that didn't land: its chat isn't held, and the next resume may replay again. One that raced
+      // this one and landed holds it still.
+      const sessionId = sent.session_id as string
+      if (replayed && this.heldByReplay.get(client)?.delete(sessionId)) this.resumedOn.get(client)?.delete(sessionId)
+      throw error
+    }
+    if (method === 'session.resume') this.noteResumed(client, sent, result, authority)
     this.noteChat(sent, result, askedAt)
     return result
+  }
+
+  /**
+   * Hermes' live reconnect, as the phone sends it (hermes-conduit's map entry Reconnecting to Hermes): a chat
+   * this socket hasn't resumed yet, with a cursor an earlier socket kept, gets `session.events.since` from that
+   * cursor just ahead of its resume. Hermes then reopens it as the same viewer coming back, skipping the settings
+   * re-read and reusing the tool inventory, which a plain resume after 30 s away rebuilt. Hermes answers a socket's
+   * session requests one at a time in order, so the frame isn't waited for; its answer is dropped, as a plain
+   * reconnect drops the events between sockets (the chat's rows are read again), and a refusal leaves a plain open.
+   */
+  private sendReconnectReplay(client: JsonRpcGatewayClient, params: Record<string, unknown>): boolean {
+    const sessionId = params.session_id
+    if (typeof sessionId !== 'string' || !sessionId || this.resumedOn.get(client)?.has(sessionId)) return false
+    const cursor = this.cursors.cursor(this.saved?.url ?? '', sessionId)
+    if (!cursor) return false
+    // Held from the send, so a second resume racing this one sends no second replay.
+    this.holdResumed(client, [sessionId])
+    let byReplay = this.heldByReplay.get(client)
+    if (!byReplay) this.heldByReplay.set(client, (byReplay = new Set()))
+    byReplay.add(sessionId)
+    const profile = typeof params.profile === 'string' && params.profile ? { profile: params.profile } : {}
+    const dashboard = this.saved?.url ?? ''
+    // A cursor Hermes can't replay (refused, or a snapshot asked for) goes, so the next resume doesn't ask again;
+    // a timeout or a dropped socket keeps it.
+    void client
+      .request<{ snapshot_required?: unknown }>('session.events.since', { session_id: sessionId, last_seen: cursor.sequence, replay_epoch: cursor.epoch, ...profile }, REPLAY_TIMEOUT_MS)
+      .then(
+        result => {
+          if (result?.snapshot_required === true) this.cursors.forget(dashboard, sessionId)
+        },
+        error => {
+          if (error instanceof JsonRpcGatewayError) this.cursors.forget(dashboard, sessionId)
+        }
+      )
+    return true
+  }
+
+  /** The chats `client`'s socket holds, newest kept. */
+  private holdResumed(client: JsonRpcGatewayClient, ids: string[]): void {
+    let held = this.resumedOn.get(client)
+    if (!held) this.resumedOn.set(client, (held = new Set()))
+    for (const id of ids) {
+      held.delete(id)
+      held.add(id)
+    }
+    for (const oldest of held) {
+      if (held.size <= ANSWERED_ON_SOCKET) break
+      held.delete(oldest)
+    }
+  }
+
+  /** A resume's answer: its cursor under every id it answered for, and the chat held by this socket. */
+  private noteResumed(client: JsonRpcGatewayClient, params: Record<string, unknown>, result: unknown, authority: boolean): void {
+    const row = result && typeof result === 'object' && !Array.isArray(result) ? (result as Record<string, unknown>) : null
+    const ids = [params.session_id, row?.session_id, row?.stored_session_id].filter((id): id is string => typeof id === 'string' && id !== '')
+    this.holdResumed(client, ids)
+    for (const id of ids) this.heldByReplay.get(client)?.delete(id)
+    if (!authority || !row) return
+    const epoch = row.replay_epoch
+    const sequence = row.last_sequence
+    if (typeof epoch !== 'string' || !epoch || typeof sequence !== 'number' || !Number.isInteger(sequence) || sequence < 0) return
+    this.cursors.note(this.saved?.url ?? '', ids, { epoch, sequence })
   }
 
   /**
@@ -847,8 +1032,44 @@ export class Connection {
    * password sign-in whose session ran out signs in again once.
    */
   async http<T>(method: string, path: string, body?: unknown, timeoutMs = 30_000, signal?: AbortSignal): Promise<T> {
-    const response = await this.request(method, path, body, requestSignal(signal, timeoutMs))
-    const text = await response.text()
+    const saved = this.saved
+    const generation = this.generation
+    const host = saved?.url ?? ''
+    const plugin = this.pluginOff.ask(host, path, method === 'GET' || method === 'HEAD' || dashboardRead(method, path, body))
+    if (!plugin) throw Object.assign(new Error(PLUGIN_OFF), { code: 404 })
+    const deadline = requestSignal(signal, timeoutMs)
+    // Only the original API fetch and its successful body can earn a retry.
+    // Never restart a 401 exchange, token probe, redirect hop or native renewal.
+    const current = () => this.saved === saved && generation === this.generation
+    let sends = 0
+    let eligible = false
+    let dispatch: Fetch | undefined
+    if (saved && saved.method !== 'oidc' && dashboardRead(method, path, body)) {
+      dispatch = async (input, init) => {
+        deadline.throwIfAborted()
+        if (!current()) throw new DOMException('Connection changed', 'AbortError')
+        eligible = ++sends === 1
+        const answer = await this.fetchFor(saved)(input, init)
+        eligible = false
+        return answer
+      }
+    }
+    const once = async () => {
+      const response = await this.request(method, path, body, deadline, 'application/json', undefined, dispatch)
+      eligible = sends === 1 && response.ok && !response.redirected
+      return { response, text: await response.text() }
+    }
+    const { response, text } = await once().catch(async error => {
+      if (!eligible || !current() || !droppedTransport(error)) throw error
+      // Keep the original deadline and surface its reason, not the timer's AbortError.
+      try {
+        await delay(350, undefined, { signal: deadline })
+      } finally {
+        deadline.throwIfAborted()
+      }
+      if (!current()) throw error
+      return once()
+    })
     let parsed: unknown = null
     try {
       parsed = text ? JSON.parse(text) : null
@@ -856,19 +1077,26 @@ export class Connection {
       parsed = text
     }
     if (!response.ok) {
-      throw Object.assign(new Error(httpErrorText((parsed as { detail?: unknown } | null)?.detail, response.status)), { code: response.status })
+      const detail = (parsed as { detail?: unknown } | null)?.detail
+      if (response.status === 404 && detail === PLUGIN_OFF) plugin.off()
+      throw Object.assign(new Error(httpErrorText(detail, response.status)), { code: response.status })
     }
+    plugin.on()
+    this.pluginOff.heard(host, path, body, parsed)
     return parsed as T
   }
 
   /**
    * A dashboard file's bytes (`/api/fs/download`), as a response to stream to
    * disk: a file too large for a data URL saves this way, as on the phone (#569).
-   * Throws Hermes' refusal as `http` does.
+   * Throws Hermes' refusal as `http` does. `range` (`bytes=0-1`) asks for a
+   * stretch of it, so a player streams it (a 206), where Hermes answers ranges; a 416 to it is returned, not thrown.
    */
-  async download(path: string, signal?: AbortSignal): Promise<Response> {
+  async download(path: string, signal?: AbortSignal, range?: string): Promise<Response> {
     if (!isDownloadPath(path)) throw new Error('Only dashboard file paths can be downloaded.')
-    const response = await this.request('GET', path, undefined, signal, '*/*')
+    const response = await this.request('GET', path, undefined, signal, '*/*', range ? { headers: { Range: range } } : undefined)
+    // a stretch past a file that shrank is the player's to hear as a 416, with the file's size
+    if (range && response.status === 416) return response
     if (!response.ok) {
       const text = await response.text().catch(() => '')
       let detail: unknown
@@ -909,10 +1137,11 @@ export class Connection {
    * A file a bot publishes to Conduit Studio, from the plugin's /studio/blob route, or one the person sent from the
    * phone for a film (/studio/films/<film>/upload/<entry>), as a response to stream to disk.
    * Bounded like the bot's own wait for the call (ten minutes), so a plugin that never answers can't hold it.
+   * `range` asks a host film's file for a stretch of it, so the Studio window's player streams it.
    */
-  async studioFile(path: string, signal?: AbortSignal, timeoutMs = 600_000): Promise<Response> {
+  async studioFile(path: string, signal?: AbortSignal, timeoutMs = 600_000, range?: string): Promise<Response> {
     if (!path.startsWith('/api/plugins/conduit_push/studio/blob?') && !STUDIO_PHONE_FILE_PATH.test(path) && !STUDIO_HOST_FILE_PATH.test(path) && !STUDIO_MOVE_FILE_PATH.test(path)) throw new Error('Only Studio files can be downloaded.')
-    const response = await this.request('GET', path, undefined, requestSignal(signal, timeoutMs), '*/*')
+    const response = await this.request('GET', path, undefined, requestSignal(signal, timeoutMs), '*/*', range ? { headers: { Range: range } } : undefined)
     if (!response.ok) {
       const text = await response.text().catch(() => '')
       let detail: unknown
@@ -942,36 +1171,71 @@ export class Connection {
     return this.request(method, path, undefined, signal, '*/*', { headers, body })
   }
 
+  /** Never let an auth retry or redirect replay a stale memory-bearing POST.
+   * Only pinned voice endpoints receive a body callback from main. */
+  private async voicePost(saved: SavedConnection, path: string, headers: Record<string, string>, signal: AbortSignal | undefined, prepare: unknown): Promise<Response> {
+    if (typeof prepare !== 'function' || !signal) throw new Error('Invalid voice request.')
+    const send = async (fetchImpl: Fetch, url: string, init: RequestInit) => {
+      if (init.method !== 'POST') return fetchImpl(url, init)
+      const payload = await prepare(signal)
+      signal.throwIfAborted()
+      if (!payload || this.saved !== saved) throw new Error('Voice request no longer available.')
+      return fetchImpl(url, { ...init, body: JSON.stringify(payload) })
+    }
+    const fetchImpl = this.fetchFor(saved)
+    const url = endpoint(saved.url, path)
+    const init: RequestInit = { method: 'POST', headers, signal, redirect: 'manual' }
+    if (saved.method === 'oidc') return send(fetchImpl, url, init)
+    const browser = saved.method === 'browser'
+    // Use one jar across hops. A proxy's Set-Cookie must not replace the
+    // password session, nor should a deleted cookie survive in headers.
+    const cookies = browser || saved.method === 'password' ? saved.cookies ?? {} : {}
+    const { response, jar } = await fetchKeepingCookies(fetchImpl, url, init, cookies, { stopAtSignIn: true, send })
+    if (browser) this.keepCookies(saved, jar)
+    return response
+  }
+
   /** One dashboard request with this sign-in's credential; a password sign-in whose session ran out signs in again once. */
-  private async request(method: string, path: string, body: unknown, signal: AbortSignal | undefined, accept = 'application/json', raw?: RawRequest): Promise<Response> {
+  private async request(method: string, path: string, body: unknown, signal: AbortSignal | undefined, accept = 'application/json', raw?: RawRequest, dispatch?: Fetch): Promise<Response> {
     const saved = this.saved
     if (!saved) throw new Error(t('Not signed in.'))
     if (!path.startsWith('/api/')) throw new Error('Only dashboard API paths can be called.')
-    if (saved.method === 'browser') return this.browserRequest(saved, method, path, body, signal, accept, raw)
+    if (saved.method === 'browser') return this.browserRequest(saved, method, path, body, signal, accept, raw, dispatch)
     const send = async (): Promise<Response> => {
       const headers: Record<string, string> = { Accept: accept, ...CONDUIT_HEADERS, ...raw?.headers }
       if (body !== undefined) headers['Content-Type'] = 'application/json'
       if (raw?.body) headers['Content-Type'] = 'application/octet-stream'
-      if (saved.method === 'password' && saved.cookies) headers.Cookie = cookieHeader(saved.cookies)
+      const cookies = saved.cookies
+      if (saved.method === 'password' && cookies && typeof body !== 'function') headers.Cookie = cookieHeader(cookies)
       if (saved.method === 'oidc') headers.Authorization = `Bearer ${await this.oidcAccess(saved)}`
       if (saved.method === 'token' && saved.token) headers[SESSION_TOKEN_HEADER] = saved.token
       if (saved.method === 'open') {
         this.openToken ??= await readOpenSessionToken(saved.url, this.fetchFor(saved))
         headers[SESSION_TOKEN_HEADER] = this.openToken
       }
-      return this.fetchFor(saved)(endpoint(saved.url, path), {
+      if (typeof body === 'function') return this.voicePost(saved, path, headers, signal, body)
+      const response = await (dispatch ?? this.fetchFor(saved))(endpoint(saved.url, path), {
         method,
         headers,
         redirect: saved.method === 'oidc' ? 'manual' : 'follow',
         body: raw?.body ?? (body === undefined ? undefined : JSON.stringify(body)),
         signal
       })
+      // Hermes rotates an expired session on an ordinary success, including a retry.
+      // Don't adopt a redirect target's cookies or roll back a concurrent renewal.
+      if (saved.method === 'password' && response.ok && response.headers.has('set-cookie') &&
+          this.saved === saved && saved.cookies === cookies &&
+          (!response.url || new URL(response.url).origin === new URL(saved.url).origin)) {
+        this.keepCookies(saved, absorbCookies(cookies ?? {}, response))
+      }
+      return response
     }
     const sentWith = saved.cookies
     let response = await send()
     if (response.status === 401 && saved.method === 'password' && saved.username && saved.password && this.saved === saved) {
       await this.renewPassword(saved, sentWith)
-      response = await send()
+      // Signing out or switching host while the sign-in was out: the old host is no longer ours to call.
+      if (this.saved === saved) response = await send()
     } else if (response.status === 401 && saved.method === 'oidc' && (method === 'GET' || method === 'HEAD')) {
       await this.oidcAccess(saved, true)
       response = await send()
@@ -988,7 +1252,7 @@ export class Connection {
    * 401, is checked against the dashboard's status once: cookies that no longer pass end the connection asking to
    * sign in again, as they can't be renewed from here; an ungated Hermes' new session token sends the request again.
    */
-  private async browserRequest(saved: SavedConnection, method: string, path: string, body: unknown, signal: AbortSignal | undefined, accept: string, raw?: RawRequest): Promise<Response> {
+  private async browserRequest(saved: SavedConnection, method: string, path: string, body: unknown, signal: AbortSignal | undefined, accept: string, raw?: RawRequest, dispatch?: Fetch): Promise<Response> {
     // A failed sign-in stays failed for this host: don't repeat the whole status/page/token check for each queued request.
     if (this.saved === saved && this.status.phase === 'failed' && this.status.url === saved.url) {
       return new Response(JSON.stringify({ detail: this.status.error ?? t('Not signed in.') }), { status: 401, headers: { 'Content-Type': 'application/json' } })
@@ -998,8 +1262,9 @@ export class Connection {
       if (body !== undefined) headers['Content-Type'] = 'application/json'
       if (raw?.body) headers['Content-Type'] = 'application/octet-stream'
       if (this.saved === saved && this.openToken) headers[SESSION_TOKEN_HEADER] = this.openToken
+      if (typeof body === 'function') return this.voicePost(saved, path, headers, signal, body)
       const { response, jar } = await fetchKeepingCookies(
-        this.fetchFor(saved),
+        dispatch ?? this.fetchFor(saved),
         endpoint(saved.url, path),
         { method, headers, body: raw?.body ?? (body === undefined ? undefined : JSON.stringify(body)), signal },
         saved.cookies ?? {},
@@ -1045,14 +1310,24 @@ export class Connection {
   async openSocket(path: string, query: Record<string, string> = {}): Promise<WebSocketLike> {
     const saved = this.saved
     if (!saved) throw new Error(t('Not signed in.'))
-    // Plugin routes, and a bot's screen stream (Hermes' Bot Screen), which a single-use ticket admits.
-    if (!path.startsWith('/api/plugins/') && path !== DISPLAY_SOCKET_PATH) throw new Error('Only plugin sockets can be opened.')
+    // Plugin routes, a bot's screen stream (Hermes' Bot Screen) and live dictation, which a single-use ticket admits.
+    if (!path.startsWith('/api/plugins/') && path !== DISPLAY_SOCKET_PATH && path !== TRANSCRIBE_SOCKET_PATH) throw new Error('Only plugin sockets can be opened.')
     const url = new URL(await this.socketUrl(saved, path))
     for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value)
     const headers: Record<string, string> = { ...CONDUIT_HEADERS }
     if ((saved.method === 'password' || saved.method === 'browser') && saved.cookies) headers.Cookie = cookieHeader(saved.cookies)
     if (saved.method === 'oidc') headers.Authorization = `Bearer ${await this.oidcAccess(saved)}`
-    return this.deps.createSocket(url.toString(), withProxyHeaders(headers, url.toString(), saved.url, saved.headers))
+    return this.deps.createSocket(url.toString(), withProxyHeaders(headers, url.toString(), saved.url, saved.headers), certificateSocketOptions(url.toString(), saved.url, saved.certificate))
+  }
+
+  /** A saved host's client certificate, for Connection Setup's check before it signs in again. */
+  savedCertificate(url: string): ClientCertificate | undefined {
+    return (this.deps.store.get?.(url) ?? (this.saved?.url === url ? this.saved : null))?.certificate
+  }
+
+  /** The client certificate options a socket to `url` presents: the open host's, when `url` is on its host. */
+  socketCertificate(url: string): SecureContextOptions {
+    return this.saved ? certificateSocketOptions(url, this.saved.url, this.saved.certificate) : {}
   }
 
   private identity(): ConnectionStatus {
@@ -1122,7 +1397,7 @@ export class Connection {
       if (generation !== this.generation) return 'Cancelled.'
     }
     const client: JsonRpcGatewayClient = new DeviceGatewayClient({
-      socketFactory: url => this.deps.createSocket(url, withProxyHeaders(headers, url, saved.url, saved.headers)),
+      socketFactory: url => this.deps.createSocket(url, withProxyHeaders(headers, url, saved.url, saved.headers), certificateSocketOptions(url, saved.url, saved.certificate)),
       requestIdPrefix: 'c',
       // Hermes 1.0's client probes a socket that has gone quiet under a waiting request, and closes it
       // on the first unanswered probe unless work is in flight. This process can't see which chats are
@@ -1187,6 +1462,7 @@ export class Connection {
         const id = (event.payload as { prompt_id?: unknown } | undefined)?.prompt_id
         if (typeof id === 'string' && this.pending.get(id)?.prompt) this.dropRequest(id)
       }
+      if (this.status.sessionAuthority && event.session_id && typeof event.seq === 'number') this.cursors.advance(this.saved?.url ?? '', event.session_id, event.seq)
       const admission = (event as { admission_id?: unknown }).admission_id
       this.deps.onEvent({
         type: event.type,
@@ -1202,11 +1478,23 @@ export class Connection {
     // counts declines hears that no window here does.
     unbind.push(client.onRequest(request => {
       if (this.client !== client) return true
+      let answering = this.answering.get(client)
+      if (!answering) this.answering.set(client, (answering = new Set()))
+      // Already taken on this socket: the first delivery answers it.
+      if (answering.has(request.id)) return true
+      const once = (): void => {
+        answering.add(request.id)
+        for (const oldest of answering) {
+          if (answering.size <= ANSWERED_ON_SOCKET) break
+          answering.delete(oldest)
+        }
+      }
       // Run on this computer: the authority answers, with the error codes Hermes reads.
       const url = this.saved?.url ?? ''
       const listed = this.hosts().find(h => h.url === url)
       const device = this.deps.deviceRequest?.(url, listed ? hostDisplayName(listed) : hermesLabel(url), request.method, request.params, request.id, profile => (this.botTitlesHost === url ? this.botTitles.get(profile) : undefined) ?? profile)
       if (device) {
+        once()
         void device.then(
           answer => (answer.ok ? request.respond(answer.result as Record<string, unknown>) : request.fail(answer.code, answer.message)),
           () => request.fail(-32603, 'Conduit desktop couldn’t answer this request')
@@ -1215,9 +1503,10 @@ export class Connection {
       }
       if (!ANSWERED_REQUEST_METHODS.includes(request.method as AnsweredRequestMethod)) {
         // The shared browser's reads and actions, for a chat a window here shows.
-        const answering = this.deps.windowRequest?.(request.method, request.params, request.id)
-        if (answering) {
-          void answering.then(
+        const windowAnswer = this.deps.windowRequest?.(request.method, request.params, request.id)
+        if (windowAnswer) {
+          once()
+          void windowAnswer.then(
             result => request.respond(result),
             () => request.fail(-32603, 'Conduit desktop couldn’t answer this request')
           )
@@ -1244,6 +1533,7 @@ export class Connection {
       if (this.client !== client) return
       if (state === 'open') {
         this.openedAt = Date.now()
+        this.pluginOff.reconnected()
         this.setStatus({ ...this.identity(), phase: 'open', sessionAuthority: this.status.sessionAuthority })
         void this.readHermesName()
         // A reconnect is the other point where Hermes can be reached again.
@@ -1285,7 +1575,9 @@ export class Connection {
     if (error instanceof AuthError && error.signedOut && (this.saved?.method !== 'password' || this.deps.refusedWaits)) {
       // A token that stopped working won't start again: ask to sign in.
       this.teardown()
-      this.setStatus({ ...this.identity(), phase: 'failed', error: t('Hermes signed this computer out. Sign in again.') })
+      // A Hermes Cloud agent's sign-in ended at the portal, not at the agent: say which to sign in to again.
+      const cloudEnded = (error as AuthError & { cloud?: boolean }).cloud === true
+      this.setStatus({ ...this.identity(), phase: 'failed', error: cloudEnded ? error.message : t('Hermes signed this computer out. Sign in again.') })
       return message
     }
     this.scheduleRetry(generation, message)
@@ -1311,9 +1603,9 @@ export class Connection {
   }
 
   /** The socket address with a fresh credential: a ticket per socket for a password sign-in. */
-  /** The fetch for this host: with its proxy's headers, when it has any. */
+  /** The fetch for this host: with its proxy's headers and its client certificate, when it has them. */
   private fetchFor(saved: SavedConnection): Fetch {
-    return proxyFetch(this.deps.fetch, saved.url, saved.headers)
+    return proxyFetch(certificateFetch(this.deps.fetch, saved.url, saved.certificate), saved.url, saved.headers)
   }
 
   private async socketUrl(saved: SavedConnection, path?: string): Promise<string> {
@@ -1336,7 +1628,8 @@ export class Connection {
         try {
           return webSocketUrl(saved.url, { ticket: (await send()).ticket }, path)
         } catch (error) {
-          if (!(error instanceof AuthError && error.signedOut)) throw error
+          // A Hermes Cloud sign-in that ended has nothing left to renew from.
+          if (!(error instanceof AuthError && error.signedOut) || (error as AuthError & { cloud?: boolean }).cloud) throw error
           await this.oidcAccess(saved, true)
           return webSocketUrl(saved.url, { ticket: (await send()).ticket }, path)
         }
@@ -1349,19 +1642,22 @@ export class Connection {
         return webSocketUrl(saved.url, session.query, path)
       }
       case 'password': {
-        let jar = saved.cookies ?? {}
-        try {
-          const minted = await mintTicket(saved.url, jar, this.fetchFor(saved))
-          jar = minted.jar
-          this.keepCookies(saved, jar)
+        const send = async () => {
+          const cookies = saved.cookies
+          const minted = await mintTicket(saved.url, cookies ?? {}, this.fetchFor(saved))
+          if (this.saved === saved && saved.cookies === cookies) this.keepCookies(saved, minted.jar)
           return webSocketUrl(saved.url, { ticket: minted.ticket }, path)
+        }
+        const sentWith = saved.cookies
+        try {
+          return await send()
         } catch (error) {
           if (!(error instanceof AuthError && error.signedOut) || !saved.username || !saved.password || this.saved !== saved) throw error
           // The session ran out: sign in again with the saved password.
-          await this.renewPassword(saved, jar)
-          const minted = await mintTicket(saved.url, saved.cookies ?? {}, this.fetchFor(saved))
-          this.keepCookies(saved, minted.jar)
-          return webSocketUrl(saved.url, { ticket: minted.ticket }, path)
+          await this.renewPassword(saved, sentWith)
+          // Signing out or switching host while the sign-in was out: no ticket on the old host.
+          if (this.saved !== saved) throw error
+          return send()
         }
       }
     }
@@ -1387,7 +1683,8 @@ export class Connection {
           url: saved.url,
           refreshToken: grant.refresh_token,
           expiresAt: Date.now() + PENDING_SIGN_OUT_MS,
-          ...(saved.headers && Object.keys(saved.headers).length ? { headers: saved.headers } : {})
+          ...(saved.headers && Object.keys(saved.headers).length ? { headers: saved.headers } : {}),
+          ...(saved.certificate ? { certificate: saved.certificate } : {})
         }
         this.pendingWrite(() => this.deps.store.savePendingSignOut?.(entry))
       }
@@ -1425,7 +1722,7 @@ export class Connection {
       if (this.retrying.has(key)) continue
       this.retrying.add(key)
       const grant: OidcGrant = { access_token: '', refresh_token: entry.refreshToken, expires_at: 0, provider: 'pending' }
-      const saved: SavedConnection = { url: entry.url, method: 'oidc', oidc: grant, ...(entry.headers ? { headers: entry.headers } : {}) }
+      const saved: SavedConnection = { url: entry.url, method: 'oidc', oidc: grant, ...(entry.headers ? { headers: entry.headers } : {}), ...(entry.certificate ? { certificate: entry.certificate } : {}) }
       void revokeOidc(entry.url, grant, this.fetchFor(saved))
         .then(clear)
         .catch(() => {})
@@ -1440,10 +1737,14 @@ export class Connection {
       throw new AuthError(t('Browser sign-in requires HTTPS, except on this computer.'))
     }
     let grant = saved.oidc
-    if (!grant) throw new AuthError(t('Your browser sign-in has expired. Sign in again.'), 401)
+    if (!grant) {
+      // A Hermes Cloud agent's grant lapsed at the portal (maybe on an earlier run): sign in to Hermes Cloud again.
+      if (saved.cloudAgent) throw Object.assign(new AuthError(t('Your Hermes Cloud sign-in has ended. Sign in to Hermes Cloud again.'), 401), { cloud: true })
+      throw new AuthError(t('Your browser sign-in has expired. Sign in again.'), 401)
+    }
     const store = this.deps.oidcStore ?? this.deps.store
     const latest = this.newOidc.has(saved) ? undefined : store.get?.(saved.url)?.oidc
-    if (latest && latest.refresh_token !== grant.refresh_token) {
+    if (latest && !sameGrant(latest, grant)) {
       saved.oidc = grant = latest
       force = false
     }
@@ -1453,28 +1754,37 @@ export class Connection {
       pendingByHost = new Map()
       oidcRefreshes.set(store, pendingByHost)
     }
-    const key = `${saved.url}\0${grant.refresh_token}`
+    const key = `${saved.url}\0${grantHandle(grant)}`
     let pending = pendingByHost.get(key)
     if (!pending) {
       const current = grant
       const epoch = oidcEpochs.get(store)?.get(saved.url) ?? 0
-      pending = refreshOidc(saved.url, current, this.fetchFor(saved)).then(next => {
+      const cloudGrant = this.deps.cloudGrant
+      // A Hermes Cloud agent's grant has no refresh handle: the portal mints the next one.
+      const renewal = current.cloud_agent
+        ? cloudGrant
+          ? cloudGrant(current.cloud_agent, saved.url)
+          : Promise.reject(new CloudError(t('Hermes Cloud sign-in is unavailable.'), 'signIn'))
+        : refreshOidc(saved.url, current, this.fetchFor(saved))
+      pending = renewal.then(next => {
         if ((oidcEpochs.get(store)?.get(saved.url) ?? 0) !== epoch) {
           void revokeOidc(saved.url, next, this.fetchFor(saved)).catch(() => {})
           throw new AuthError(t('Sign-in was cancelled.'), 401)
         }
         const stored = store.get?.(saved.url)
-        if (!this.newOidc.has(saved) && stored?.oidc?.refresh_token === current.refresh_token) {
+        if (!this.newOidc.has(saved) && stored?.oidc && sameGrant(stored.oidc, current)) {
           store.update?.({ ...stored, oidc: next })
         }
         return next
       }).catch(error => {
-        if (!(error instanceof OidcError) || !error.isRejected) throw error
+        const cloudEnded = error instanceof CloudError && (error.kind === 'signIn' || error.kind === 'access')
+        if (!cloudEnded && (!(error instanceof OidcError) || !error.isRejected)) throw error
         const stored = store.get?.(saved.url)
-        if (!this.newOidc.has(saved) && stored?.oidc?.refresh_token === current.refresh_token) {
+        if (!this.newOidc.has(saved) && stored?.oidc && sameGrant(stored.oidc, current)) {
           store.update?.({ ...stored, oidc: undefined })
         }
-        if (saved.oidc?.refresh_token === current.refresh_token) saved.oidc = undefined
+        if (saved.oidc && sameGrant(saved.oidc, current)) saved.oidc = undefined
+        if (cloudEnded) throw Object.assign(new AuthError((error as Error).message, 401), { cloud: true })
         throw new AuthError(t('Your browser sign-in has expired. Sign in again.'), 401)
       }).finally(() => pendingByHost!.delete(key))
       pendingByHost.set(key, pending)
@@ -1487,7 +1797,7 @@ export class Connection {
       if (error instanceof AuthError && error.signedOut && this.saved === saved && this.status.phase === 'open') {
         this.generation++
         this.teardown()
-        this.setStatus({ ...this.identity(), phase: 'failed', error: t('Hermes signed this computer out. Sign in again.') })
+        this.setStatus({ ...this.identity(), phase: 'failed', error: (error as AuthError & { cloud?: boolean }).cloud === true ? error.message : t('Hermes signed this computer out. Sign in again.') })
       }
       throw error
     }
@@ -1614,5 +1924,17 @@ function hermesLabel(url: string): string {
     return new URL(url).host
   } catch {
     return url
+  }
+}
+
+/** Whether two dashboard addresses are on the same host and port (a client certificate is chosen for a host). */
+function sameHost(a: string, b: string): boolean {
+  try {
+    const x = new URL(a)
+    const y = new URL(b)
+    const port = (u: URL) => u.port || (u.protocol === 'http:' ? '80' : '443')
+    return x.hostname.toLowerCase() === y.hostname.toLowerCase() && port(x) === port(y)
+  } catch {
+    return false
   }
 }

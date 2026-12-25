@@ -143,11 +143,43 @@ async function startCall(over: Partial<Props> = {}) {
 }
 
 describe('a request sent while the side chat is being decided (issue 1501)', () => {
+  it('does not turn a changed conversation or fresh delegation IDs into new requests after completion', async () => {
+    vi.useFakeTimers()
+    const asked: string[] = []
+    const { root, draw } = await startCall({ onSay: text => asked.push(text) })
+    const channel = channels[0]!
+    const request = 'Which format is better? And how long is the route?'
+    const user = () => deliver(channel, { type: 'turn.done', turn: { role: 'user', transcript: request } })
+    const send = (id: string) => deliver(channel, {
+      type: 'delegation.created', item: { type: 'delegation', target: 'client', id, content: [{ type: 'input_text', text: 'Find the route time.' }] }
+    })
+    deliver(channel, { type: 'session.started' })
+    user()
+    send('one')
+    await settle()
+    draw({ running: true })
+    draw({ running: false, turnsDone: 1, lastReply: 'Use PDF. The route takes 43 minutes.' })
+    for (const [id, delay] of [['two', 12000], ['three', 19000]] as const) {
+      act(() => { vi.advanceTimersByTime(delay) })
+      deliver(channel, { type: 'turn.done', turn: { role: 'assistant', transcript: id === 'two' ? 'Use PDF. The route takes 43 minutes.' : 'Is there anything else?' } })
+      send(id)
+      await settle()
+    }
+    expect(asked).toEqual([request])
+    user()
+    send('four')
+    await settle()
+    expect(asked).toEqual([request, request])
+    act(() => root.unmount())
+  })
+
   it('is matched against the side chat it went into, and tells its reply', async () => {
+    vi.useFakeTimers()
     const asked: string[] = []
     // The home chat had five finished turns while the side chat was still being decided: the call sees its count.
     const { root, draw } = await startCall({ requestChatId: null, turnsDone: 5, onSay: text => asked.push(text) })
     deliver(channels[0]!, { type: 'session.started' })
+    deliver(channels[0]!, { type: 'turn.done', turn: { role: 'user', transcript: 'Book a table for two.' } })
     deliver(channels[0]!, {
       type: 'delegation.created',
       item: { type: 'delegation', target: 'client', id: 'd1', content: [{ type: 'input_text', text: 'Book a table for two.' }] }
@@ -173,8 +205,11 @@ describe('a request sent while the side chat is being decided (issue 1501)', () 
     draw({ requestChatId: 'side-1', sideChatId: 'side-1', running: false, turnsDone: 1, lastReply: 'Booked for eight, a table for two.' })
     for (let i = 0; i < 6; i++) await settle()
 
+    act(() => { vi.advanceTimersByTime(2500) })
     const sent = said(channels[0]!).join('\n')
-    expect(sent).toContain('Booked for eight, a table for two.')
+    // The reply's text, whole across the 500-byte pieces it went in.
+    const told = channels[0]!.sent.map(text => (JSON.parse(text) as { content?: { text?: string }[] }).content?.[0]?.text ?? '').join('')
+    expect(told).toContain('Booked for eight, a table for two.')
     expect(sent).not.toContain(NO_REPLY)
     act(() => root.unmount())
   })

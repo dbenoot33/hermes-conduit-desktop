@@ -9,6 +9,15 @@
         "apiKey": "{env:OPENCODE_GO_API_KEY}"
       },
       "models": {
+        "hy4-flash": {
+          "name": "Hy4.1 Flash",
+          "interleaved": {
+            "field": "reasoning_content"
+          },
+          "options": {
+            "reasoningEffort": "high"
+          }
+        },
         "deepseek-v4.1-flash": {
           "name": "DeepSeek V4.1 Flash",
           "interleaved": {
@@ -17,9 +26,6 @@
           "options": {
             "reasoningEffort": "high"
           }
-        },
-        "muse-ember-1.1-free": {
-          "name": "Muse Ember 1.1 Free"
         },
         "beam-contributor": {
           "name": "Beam",
@@ -58,10 +64,10 @@
         "baseURL": "https://api.stepfun.ai/step_plan/v1",
         "apiKey": "{env:STEPFUN_API_KEY}"
       },
-      "whitelist": ["step-5-preview"],
+      "whitelist": ["step-5"],
       "models": {
-        "step-5-preview": {
-          "name": "Step 5 Preview",
+        "step-5": {
+          "name": "Step 5",
           "interleaved": {
             "field": "reasoning_content"
           }

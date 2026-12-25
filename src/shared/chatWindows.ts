@@ -18,6 +18,12 @@ export function chatWindowTitle(chat: string, bot?: string): string {
   return by && by !== name ? `${name} — ${by}` : name
 }
 
+/** The main window's title: the chat it shows, so time trackers and window lists can tell chats apart. */
+export function mainWindowTitle(chat: string): string {
+  const name = chat.trim()
+  return name && name !== 'Conduit' ? `${name} · Conduit` : 'Conduit'
+}
+
 /**
  * The chat a window is opened for, from what a page asked for: only the fields a window uses, on the dashboard
  * the main process settled on. Its lineage root goes with it, so a delete from the window finds its category (issue 3658).
@@ -31,6 +37,7 @@ export function openedChatWindow(request: ChatWindowRequest, host: string, call:
     author: typeof request.author === 'string' ? request.author : undefined,
     ...(request.botChat === true ? { botChat: true } : {}),
     ...(typeof request.lineageRoot === 'string' && request.lineageRoot ? { lineageRoot: request.lineageRoot } : {}),
+    ...(typeof request.work === 'number' ? { work: request.work } : {}),
     ...(call ? { call: true, fresh: true } : {})
   }
 }
@@ -54,6 +61,9 @@ export function chatWindowRequest(hash: string): ChatWindowRequest | null {
       ...(raw.docked === true && raw.studio === true ? { studio: true } : {}),
       ...(typeof raw.draft === 'string' && raw.draft ? { draft: raw.draft } : {}),
       ...(raw.fresh === true ? { fresh: true } : {}),
+      ...(typeof raw.work === 'number' ? { work: raw.work } : {}),
+      // Sent by itself only in a Bot Chat, the one New Bot opens for a bot it made on another dashboard.
+      ...(raw.botChat === true && typeof raw.ask === 'string' && raw.ask ? { ask: raw.ask } : {}),
       ...(raw.call === true ? { call: true } : {}),
       ...(raw.reopened === true ? { reopened: true } : {})
     }

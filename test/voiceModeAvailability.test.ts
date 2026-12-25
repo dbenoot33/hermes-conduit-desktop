@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import './hookHarness'
 import { noteDashboardProfiles, setDashboardProfilesHost } from '../src/renderer/src/state/dashboardProfile'
-import { voiceMode, VOICE_MODE_STORAGE_KEY, type Billing } from '../src/renderer/src/state/gptLive'
+import { gptLiveVoice, voiceMode, VOICE_MODE_STORAGE_KEY, type Billing } from '../src/renderer/src/state/gptLive'
 import { modesWithCurrent, useVoiceModeChoices, type VoiceModeChoices } from '../src/renderer/src/state/voiceModeAvailability'
 
 let ChatHeader: ComponentType<Record<string, unknown>>
@@ -95,6 +95,27 @@ describe('voice mode pickers', () => {
     await act(async () => qwen.click())
     expect(voiceMode()).toBe('classic')
     expect(settings.textContent).toContain('Qwen Live is not available on this Hermes server.')
+  })
+
+  it('takes a custom GPT-Live voice by its ID, for the billing it was typed on (desktop issue 2301)', async () => {
+    localStorage.setItem(VOICE_MODE_STORAGE_KEY, 'gpt')
+    vi.stubGlobal('conduit', { httpOutcome: vi.fn(async () => ({ ok: true, result: { ok: true, available: true, auth: 'subscription' } })) })
+    const settings = render(VoiceModeSettings, { host: 'https://custom-voice.example', speaksWith: '', onOpen: () => undefined })
+    await act(async () => undefined)
+    act(() => settings.querySelector<HTMLButtonElement>('[data-setting="voice.liveVoice"] button')!.click())
+    act(() => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(row => row.textContent?.includes('Custom voice…'))!.click())
+    const field = settings.querySelector<HTMLInputElement>('input[placeholder="voice_…"]')!
+    const type = (value: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    type('my voice')
+    expect(gptLiveVoice('subscription')).toBe('')
+    expect(field.getAttribute('aria-invalid')).toBe('true')
+    type(' voice_6b28b29734788191a58d43cbf8348781 ')
+    expect(gptLiveVoice('subscription')).toBe('voice_6b28b29734788191a58d43cbf8348781')
+    expect(gptLiveVoice('api')).toBe('')
   })
 
   it('keeps a saved mode the host hid in VOICE_MODES order and hides Set up while the first check runs', async () => {

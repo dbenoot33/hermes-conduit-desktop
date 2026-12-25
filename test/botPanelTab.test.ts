@@ -24,7 +24,7 @@ describe('side panel tab per bot', () => {
     expect(readBotPanelTab(elsewhere)).toBeUndefined()
     writeBotPanelTab(raiden, null)
     expect(readBotPanelTab(raiden)).toBeNull()
-    // the bot's Conduit Studio production is a tab like the rest
+    // the bot's CollaborativeIA Studio production is a tab like the rest
     writeBotPanelTab(elsewhere, 'studio')
     expect(readBotPanelTab(elsewhere)).toBe('studio')
   })

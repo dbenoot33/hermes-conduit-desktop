@@ -11,6 +11,7 @@
  *   files, for the Studio window's players (with byte ranges, for seeking).
  * - GET /h/<id>/file/<path>: the same for a film that lives on the Hermes
  *   host, fetched from there once and kept (hostFilms.ts).
+ * - GET /p/<id>/still/<path>: a still of a shelf clip, for its card.
  *
  * Everything an agent can do goes through the tools: get the person's
  * changes, close them, publish to the shelf and fetch from it, write the
@@ -20,6 +21,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { copyFileSync, createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { pipeline, Readable } from 'node:stream'
 import { cleanSteps, describeAnchor, filmChatTitle, roomTalk, type AgentDid, type AgentKind } from '../../shared/studio'
 import { KIT_FILE, KIT_SOURCE } from './kit'
 import { EditError } from './edits'
@@ -184,7 +186,7 @@ export const STUDIO_TOOLS = [
   {
     name: 'studio_publish',
     description:
-      'Put an asset you made for the production (image, clip, audio) on its shelf as soon as it exists, before asking the person about it: they review it in Studio, large and beside its other versions, and approve it, ask for changes (a note to you, on that version) or turn it down. A new version in the same slot never replaces an approved one.',
+      'Put an asset you made for the production (image, clip, audio) on its shelf as soon as it exists, before asking the person about it: they review it in Studio, large and beside its other versions, and approve it, ask for changes (a note to you, on that version) or turn it down. A new version in the same slot never replaces an approved one. When a generator made it (an image, video or music model), always give prompt and tool: the person sees what it was made from beside it. Give the slot its editorial role when you know it, independent of the file type: reference (a look or basis for shots), source (footage or a still meant as a shot), overlay (a picture layered over shots), audio (music or a sound under the Cut), review (a review-only export) or master (a finished cut; give source_cut, the Working Cut key it was exported from). Approved references, reviews and masters are never treated as footage to insert.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -193,10 +195,27 @@ export const STUDIO_TOOLS = [
         slot: { type: 'string', description: 'what it is for, e.g. "Closing card background"; versions share a slot' },
         note: { type: 'string' },
         approved_in_chat: { type: 'boolean', description: 'true only when the person told you in your chat that they approve this exact file; Studio shows it as approved in chat until they confirm it there' },
-        prompt: { type: 'string', description: 'the prompt you made it from, at most 4000 characters; the person sees it beside the version and in the shot list' },
-        tool: { type: 'string', description: 'the generator that prompt was for, e.g. Midjourney or Kling' }
+        prompt: { type: 'string', description: 'the prompt a generator made it from, at most 4000 characters, given every time one did; the person sees it beside the version and in the shot list' },
+        tool: { type: 'string', description: 'the generator that prompt was for, e.g. Midjourney or Kling' },
+        role: { type: 'string', enum: ['reference', 'source', 'overlay', 'audio', 'review', 'master'], description: 'what the slot is for editorially, independent of the file type; shared by every version of the slot' },
+        source_cut: { type: 'string', description: 'for a master: the Working Cut key it was exported from, tracked apart from approval' }
       },
       required: ['path', 'title']
+    }
+  },
+  {
+    name: 'studio_classify',
+    description:
+      'Give a shelf slot its editorial role, when its intent was missing or changed: reference (look/basis, never inserted), source (footage or a still meant as a shot), overlay (laid over shots), audio (music or sounds under the Cut), review (review-only export) or master (a finished cut, with source_cut: the Working Cut key it was exported from). Roles are independent of file extensions and shared by every version of the slot. Classifying changes no approval and inserts nothing into the Cut.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slot: { type: 'string', description: 'the shelf slot to classify' },
+        role: { type: 'string', enum: ['reference', 'source', 'overlay', 'audio', 'review', 'master'] },
+        source_cut: { type: 'string', description: 'for role master: the Working Cut key it was exported from' },
+        version: { type: 'number', description: 'for role master with source_cut: the version it belongs to (default the approved version, else the newest)' }
+      },
+      required: ['slot', 'role']
     }
   },
   {
@@ -252,7 +271,7 @@ export const STUDIO_TOOLS = [
   {
     name: 'studio_plan',
     description:
-      "Read the Cut's plan, or change it. Scenes play in order, each a scene written in code (just its id), a clip or a still (from the shelf, asset: its slot, optionally version, or a file in this folder; a still shows for out_s seconds), or a scene another tool renders (render: its command, which the person allows once per production; the plan answers how each stands). A scene's in and out are where it starts and stops in its clip: in_s and out_s in seconds, or in and out as the clip's own frames, counted from 0 as the person sees them in the Shelf, { value: 37, rate: 24 } (a plain number is frames at the Cut's rate). xfade_s crossfades it over the scene before. Studio itself flips, crops, moves, retimes, shakes, dips and lays pictures over a scene (ops), so change those numbers here rather than render the shot again; colour, keying, text animation and effects belong to the tools that render scenes. The Cut runs at rate frames a second (30 unless set; set it to the footage's rate, which studio_sources gives, so cuts land on its exact frames). Change one or a few scenes with edit (each scene's id and only what changes; after places it, or a new scene) and take scenes out with remove; scenes replaces the whole plan. music is a shelf audio slot or a file, or null, at musicGain dB with musicFadeIn and musicFadeOut seconds; audio is the sounds under the Cut (effects, a voice), each placed at seconds into the Cut, or into a scene so it moves with it. The plan keeps the exact version it names, so a newer version on the shelf never replaces one silently. Answers with the plan, each time as given and in seconds, and its version: send it back as base_version so a change made against an older plan is refused.",
+      "Read the Cut's plan, or change it. Scenes play in order, each a scene written in code (just its id), a clip or a still (from the shelf, asset: its slot, optionally version, or a file in this folder; a still shows for out_s seconds), or a scene another tool renders (render: its command, which the person allows once per production; the plan answers how each stands). A scene's in and out are where it starts and stops in its clip: in_s and out_s in seconds, or in and out as the clip's own frames, counted from 0 as the person sees them in the Shelf, { value: 37, rate: 24 } (a plain number is frames at the Cut's rate). xfade_s crossfades it over the scene before. Studio itself flips, crops, moves, retimes, shakes, dips and lays pictures over a scene (ops), so change those numbers here rather than render the shot again; colour, keying, text animation and effects belong to the tools that render scenes. The Cut runs at rate frames a second (30 unless set; set it to the footage's rate, which studio_sources gives, so cuts land on its exact frames). Change one or a few scenes with edit (each scene's id and only what changes; after places it, or a new scene) and take scenes out with remove; scenes replaces the whole plan. music is a shelf audio slot or a file, or null, at musicGain dB with musicFadeIn and musicFadeOut seconds; audio is the sounds under the Cut (effects, a voice), each placed at seconds into the Cut, or into a scene so it moves with it. The plan keeps the exact version it names, so a newer version on the shelf never replaces one silently. Answers with the plan, each time as given and in seconds, and its version: send it back as base_version so a change made against an older plan is refused. link connects Board beats to scenes in one transaction with this change: each { beat, scene, ...the scene's fields } makes or changes that scene (a source range: asset, in_s, out_s, xfade_s...) and sets the beat's scene, validated whole before anything is written. dry_run=true checks the same change and returns the diff (scenes added, removed, reordered or changed; duplicate_ids when the plan lists a scene id more than once; beats linked; settings_changed) without writing the plan or the Board.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -300,6 +319,22 @@ export const STUDIO_TOOLS = [
           description: 'values changed alone, each { scene, op (the operation\'s id), param, value } or { sound (its id), param, value }; value a number, keys [{t, v, ease}], or null to take it away. E.g. { "scene": "s12", "op": "transform1", "param": "scale", "value": [{"t":0,"v":1},{"t":3,"v":1.1,"ease":"easeInOut"}] }',
           items: { type: 'object', properties: { scene: { type: 'string' }, op: { type: 'string' }, sound: { type: 'string' }, param: { type: 'string' }, value: { type: ['number', 'array', 'string', 'boolean', 'null'] } }, required: ['param'] }
         },
+        link: {
+          type: 'array',
+          description: 'beats linked to scenes in the same transaction: each names a Board beat (beat) and the scene it makes or changes (scene), plus any scene fields (asset, version, file, in_s, out_s, xfade_s, in, out, xfadeIn, ops, render); validated whole with the rest of the change before anything is written',
+          items: {
+            type: 'object',
+            properties: {
+              beat: { type: 'string', description: 'the Board beat id' },
+              scene: { type: 'string', description: 'the scene id to make or change' },
+              asset: { type: 'string' }, version: { type: 'number' }, file: { type: 'string' },
+              in_s: { type: ['number', 'null'] }, out_s: { type: ['number', 'null'] }, xfade_s: { type: ['number', 'null'] },
+              in: TIME, out: TIME, xfadeIn: TIME, render: RENDER, ops: OPS
+            },
+            required: ['beat', 'scene']
+          }
+        },
+        dry_run: { type: 'boolean', description: 'true: check the change and return its diff without writing the plan or the Board' },
         base_version: { type: 'string', description: 'the plan version (from the last answer) this change is made against: refused if the plan changed since, so two agents never undo each other' },
         page: { type: ['string', 'null'], description: 'the scene page\'s address (your dev server); null for none' }
       }
@@ -308,18 +343,26 @@ export const STUDIO_TOOLS = [
   {
     name: 'studio_frames',
     description:
-      "Look at a Cut: its frames at given seconds (at_s, up to 12), each from its scene's own clip or page at the production's full size when that is what the Cut shows, or a contact sheet of a stretch (from_s, to_s, count up to 48) from the Cut itself. Each picture says which scene and how far into it. Check a trim, a crossfade or a whole pass without copying the Cut anywhere.",
+      "Look at a Cut: its frames at given seconds (at_s, up to 12), each from its scene's own clip or page at the production's full size when that is what the Cut shows, or a contact sheet of a stretch (from_s, to_s, count up to 48) from the Cut itself. Each picture says which scene and how far into it. Check a trim, a crossfade or a whole pass without copying the Cut anywhere. With scene, look at that scene's own frames instead, at scene-local seconds (at_s) or 0-based frames (frame, at the Cut's rate; frame needs scene): read-only, it never moves the Stage's playhead. Read the Stage's selected scene with studio_stage_state.",
     inputSchema: {
       type: 'object',
       properties: {
         cut: { type: 'string', description: 'working (default), approved, or a saved pass by its name' },
-        at_s: { type: ['number', 'array'], items: { type: 'number' }, description: 'seconds in the Cut' },
+        scene: { type: 'string', description: 'a scene id from the plan: return that scene\'s own frames at scene-local at_s or frame' },
+        at_s: { type: ['number', 'array'], items: { type: 'number' }, description: 'seconds in the Cut, or with scene, seconds into that scene' },
+        frame: { type: ['number', 'array'], items: { type: 'number' }, description: 'with scene (required for frame): a 0-based frame in that scene at the Cut\'s rate, or a list (up to 12)' },
         full: { type: 'boolean', description: 'false: the Cut’s own frames at its preview size, as assembled' },
         from_s: { type: 'number' },
         to_s: { type: 'number' },
         count: { type: 'number', description: 'frames on the contact sheet (default 12)' }
       }
     }
+  },
+  {
+    name: 'studio_stage_state',
+    description:
+      "Read what the Stage has selected, without changing it: the scene id and its version, the Stage URL, the scene page address, the frame size, duration and Cut rate, and every scene in the plan with the one on the Stage marked. The playhead is not persisted: to look at a scene-local moment use studio_frames with scene and at_s or frame; use studio_notes for the person's changes pinned to the live Stage.",
+    inputSchema: { type: 'object', properties: {} }
   },
   {
     name: 'studio_rhythm',
@@ -355,7 +398,7 @@ export const STUDIO_TOOLS = [
       type: 'object',
       properties: {
         source: { type: 'string', description: 'the source as studio_sources names it (its file, or a shelf slot)' },
-        segments: { type: 'array', items: { type: 'object', properties: { start: { type: 'number' }, end: { type: 'number' }, text: { type: 'string' }, speaker: { type: 'string' } }, required: ['start', 'end', 'text'] } }
+        segments: { type: 'array', minItems: 1, items: { type: 'object', properties: { start: { type: 'number' }, end: { type: 'number' }, text: { type: 'string' }, speaker: { type: 'string' } }, required: ['start', 'end', 'text'] } }
       },
       required: ['source']
     }
@@ -484,6 +527,8 @@ export class StudioServer {
 
   /** A file of a film that lives on the Hermes host, fetched to this computer (hostFilms.ts), else null. */
   hostFile: ((id: string, rel: string) => Promise<string | null>) | null = null
+  /** A host film's video or sound, streamed from the host as the player asks for it (hostFilms.ts), else null. */
+  hostStream: ((id: string, rel: string, range: string, signal: AbortSignal) => Promise<{ file: string } | { response: Response } | null>) | null = null
 
   constructor(private hub: StudioHub) {}
 
@@ -543,11 +588,33 @@ export class StudioServer {
     if (!this.authorized(req, url)) return send(res, 401, { error: 'Studio needs its key' })
     const file = /^\/p\/([^/]+)\/file\/(.+)$/.exec(url.pathname)
     if (req.method === 'GET' && file) return this.serveFile(req, res, decodeURIComponent(file[1]), file[2].split('/').map(decodeURIComponent).join('/'))
+    const still = /^\/p\/([^/]+)\/still\/(.+)$/.exec(url.pathname)
+    if (req.method === 'GET' && still) {
+      const f = await this.hub.byId(decodeURIComponent(still[1]))?.shelfStill(still[2].split('/').map(decodeURIComponent).join('/'))
+      if (!f) return send(res, 404, { error: 'no still of that clip' })
+      return this.serveAbs(req, res, f)
+    }
     const hosted = /^\/h\/([^/]+)\/file\/(.+)$/.exec(url.pathname)
     if (req.method === 'GET' && hosted) {
+      const id = decodeURIComponent(hosted[1])
+      const rel = hosted[2].split('/').map(decodeURIComponent).join('/')
+      // a video or a sound plays as it arrives from the host, never copied down whole first
+      const stop = new AbortController()
+      res.on('close', () => stop.abort())
+      let streamed: { file: string } | { response: Response } | null = null
+      try {
+        streamed = (await this.hostStream?.(id, rel, String(req.headers.range ?? ''), stop.signal)) ?? null
+      } catch (e) {
+        const code = (e as { code?: number }).code
+        if (code === 404) return send(res, 404, { error: 'no such file' })
+        if (code === 416) return send(res, 416, { error: 'range not satisfiable' })
+        return send(res, 502, { error: (e as Error).message })
+      }
+      if (streamed && 'file' in streamed) return this.serveAbs(req, res, streamed.file)
+      if (streamed) return relay(res, streamed.response, MIME[extname(rel).toLowerCase()] ?? 'application/octet-stream')
       let f: string | null = null
       try {
-        f = (await this.hostFile?.(decodeURIComponent(hosted[1]), hosted[2].split('/').map(decodeURIComponent).join('/'))) ?? null
+        f = (await this.hostFile?.(id, rel)) ?? null
       } catch (e) {
         return send(res, 502, { error: (e as Error).message })
       }
@@ -612,11 +679,11 @@ export class StudioServer {
         return
       }
       res.writeHead(206, { 'content-type': type, 'content-length': b - a + 1, 'content-range': `bytes ${a}-${b}/${size}`, 'accept-ranges': 'bytes', 'cache-control': 'no-cache' })
-      createReadStream(f, { start: a, end: b }).pipe(res)
+      answer(res, f, a, b)
       return
     }
     res.writeHead(200, { 'content-type': type, 'content-length': size, 'accept-ranges': 'bytes', 'cache-control': 'no-cache' })
-    createReadStream(f).pipe(res)
+    answer(res, f)
   }
 
   /** One JSON-RPC message; null for a notification. */
@@ -733,8 +800,8 @@ export class StudioServer {
         const page = str('page')?.trim()
         if (a.text !== undefined && typeof a.text !== 'string') throw new Error('text is the page in Markdown, as text')
         if (page && typeof a.text === 'string') {
-          const by = p.touch(agent)?.name ?? 'an agent'
-          const r = p.writePage(by, page, a.text, { append: a.append === true })
+          const writer = p.touch(agent)
+          const r = p.writePage(writer?.name ?? 'an agent', page, a.text, { append: a.append === true, agent: writer?.id })
           return { ok: true, ...r }
         }
         if (!page && typeof a.text === 'string') throw new Error('page is the page to write, e.g. "Start here"')
@@ -767,8 +834,32 @@ export class StudioServer {
         const f = resolve(cwd, str('path') ?? '')
         if (!existsSync(f) || !statSync(f).isFile()) throw new Error(`no such file: ${f}`)
         const by = p.touch(agent)?.name ?? 'an agent'
-        const e = p.publish(by, f, { title: str('title') || basename(f), slot: str('slot'), note: str('note'), agent, saidApproved: a.approved_in_chat === true, prompt: str('prompt'), tool: str('tool') })
-        return { id: e.id, slot: e.slot, title: e.title, version: e.version, unchanged: e.unchanged ?? false, approved: e.approved }
+        const e = p.publish(by, f, { title: str('title') || basename(f), slot: str('slot'), note: str('note'), agent, saidApproved: a.approved_in_chat === true, prompt: str('prompt'), tool: str('tool'), role: str('role'), sourceCut: str('source_cut') })
+        return {
+          id: e.id,
+          slot: e.slot,
+          title: e.title,
+          version: e.version,
+          unchanged: e.unchanged ?? false,
+          approved: e.approved,
+          ...(e.role ? { role: e.role } : {}),
+          ...(e.sourceCut ? { source_cut: e.sourceCut } : {}),
+          // agents leave the optional prompt out more often than not, and the person then never sees what made it
+          ...(e.mine
+            ? {}
+            : !e.prompt
+              ? { prompt_missing: 'No prompt given. If a generator made this, publish the same file again with prompt (and tool): it is kept on this version, and the person sees it beside it.' }
+              : !e.tool
+                ? { prompt_missing: 'No tool given. Publish the same file again with tool, the generator the prompt was for: it is kept on this version, beside the prompt.' }
+                : {})
+        }
+      }
+      case 'studio_classify': {
+        const by = p.touch(agent)?.name ?? 'an agent'
+        const c = p.classify(str('slot') ?? '', str('role'), { sourceCut: str('source_cut'), version: a.version })
+        p.log(`${by} classified “${c.slot}” as ${c.role}${c.sourceCut ? ` (from Cut ${c.sourceCut})` : ''}`)
+        const { sourceCut, ...rest } = c
+        return { ok: true, ...rest, ...(sourceCut ? { source_cut: sourceCut } : {}) }
       }
       case 'studio_need': {
         p.touch(agent)
@@ -781,7 +872,7 @@ export class StudioServer {
           assets: p
             .shelfView()
             .filter(e => !q || `${e.title} ${e.slot} ${e.note} ${e.by} ${e.prompt ?? ''}`.toLowerCase().includes(q))
-            .map(e => ({ title: e.title, slot: e.slot, version: e.version, approved: e.approved, by: e.by, kind: e.kind, note: e.note || undefined, ...(e.prompt ? { prompt: e.prompt } : {}), ...(e.tool ? { tool: e.tool } : {}), ...(e.fps ? { fps: e.fps } : {}) }))
+            .map(e => ({ title: e.title, slot: e.slot, version: e.version, approved: e.approved, by: e.by, kind: e.kind, note: e.note || undefined, ...(e.prompt ? { prompt: e.prompt } : {}), ...(e.tool ? { tool: e.tool } : {}), ...(e.fps ? { fps: e.fps } : {}), ...(e.role ? { role: e.role } : {}), ...(e.sourceCut ? { source_cut: e.sourceCut } : {}) }))
         }
       }
       case 'studio_fetch': {
@@ -821,17 +912,22 @@ export class StudioServer {
         if (a.beats !== undefined || a.idea !== undefined) return p.setBoardFrom(a.beats, p.touch(agent)?.name ?? 'an agent', a.idea) as unknown as Out
         return p.boardView() as unknown as Out
       case 'studio_plan': {
+        const by = p.touch(agent)?.name ?? 'an agent'
+        if (a.dry_run === true) return p.dryRunPlan(a, { files: !remote }) as unknown as Out
         const before = p.plan().scenes.map(x => x.id)
-        if (changesPlan(a, remote)) p.setPlanFrom(a, { files: !remote, by: p.touch(agent)?.name ?? 'an agent' })
+        const linked = changesPlan(a, remote) ? p.setPlanFrom(a, { files: !remote, by }) : {}
         // a whole-plan replace (or a remove) says which scenes it took out, so a dropped one is never a surprise
         const now = new Set(p.plan().scenes.map(x => x.id))
         const dropped = before.filter(id => !now.has(id))
-        return { ...(p.planView() as unknown as Out), ...(dropped.length ? { dropped } : {}) }
+        const lag = p.outOfStep()
+        return { ...(p.planView() as unknown as Out), ...(dropped.length ? { dropped } : {}), ...(lag.length ? { out_of_step: lag } : {}), ...('linked' in linked && linked.linked ? { linked: linked.linked } : {}) }
       }
       case 'studio_rhythm':
         return (await p.rhythmView(a, { files: !remote })) as unknown as Out
       case 'studio_frames':
         return (await p.framesFor(a)) as unknown as Out
+      case 'studio_stage_state':
+        return p.stageState() as unknown as Out
       case 'studio_kit': {
         if (remote) throw new Error('Scenes written in code need an agent on the person\'s computer for now: publish clips and lay them out with plan.')
         const dest = resolve(cwd, str('dest') ?? join('src', KIT_FILE))
@@ -856,7 +952,7 @@ export class StudioServer {
 }
 
 /** The studio_plan keys that change the plan; a call with none of them only reads it. */
-const PLAN_KEYS = ['scenes', 'edit', 'remove', 'rate', 'music', 'page', 'musicIn', 'musicGain', 'musicFadeIn', 'musicFadeOut', 'audio', 'set']
+const PLAN_KEYS = ['scenes', 'edit', 'remove', 'link', 'rate', 'music', 'page', 'musicIn', 'musicGain', 'musicFadeIn', 'musicFadeOut', 'audio', 'set']
 /** A bot on another computer can't give a scene a page (a file), so `page` alone from it changes nothing. */
 const changesPlan = (a: Record<string, unknown>, remote: boolean) => PLAN_KEYS.some(k => a[k] !== undefined && !(remote && k === 'page'))
 
@@ -877,7 +973,9 @@ export function didOf(name: string, a: Record<string, unknown>, out: Out, remote
     case 'studio_need':
       return { kind: 'need', what: s(a.slot) }
     case 'studio_plan':
-      return changesPlan(a, remote) ? { kind: 'plan' } : null
+      return out.dry_run === true ? null : changesPlan(a, remote) ? { kind: 'plan' } : null
+    case 'studio_classify':
+      return { kind: 'plan', what: `classified ${s(a.slot) ?? ''} as ${s(a.role) ?? ''}` }
     case 'studio_board':
       return a.beats !== undefined || a.idea !== undefined ? { kind: 'board' } : null
     case 'studio_page':
@@ -919,6 +1017,34 @@ addEventListener('message', e => {
 </script>`
 }
 
+
+/**
+ * Sends a file (or a stretch of it), and closes it once the answer ends or the player leaves partway, as it does at
+ * each seek and clip change. A file left open can't be deleted on Windows, where the Cuts tidied away piled up.
+ */
+function answer(res: ServerResponse, file: string, start = 0, end = Infinity): void {
+  pipeline(createReadStream(file, { start, end }), res, e => {
+    if (e && e.code !== 'ERR_STREAM_PREMATURE_CLOSE') console.warn(`Conduit Studio: ${basename(file)} stopped partway:`, e.message)
+  })
+}
+
+/** The host's answer to a streamed stretch, passed on to the window's player as it arrives. */
+function relay(res: ServerResponse, response: Response, type: string): void {
+  const headers: Record<string, string> = { 'content-type': response.headers.get('content-type') ?? type, 'accept-ranges': 'bytes', 'cache-control': 'no-cache' }
+  for (const name of ['content-length', 'content-range']) {
+    const value = response.headers.get(name)
+    if (value) headers[name] = value
+  }
+  res.writeHead(response.status, headers)
+  if (!response.body) {
+    res.end()
+    return
+  }
+  const body = Readable.fromWeb(response.body as import('node:stream/web').ReadableStream<Uint8Array>)
+  body.on('error', () => res.destroy())
+  res.on('close', () => body.destroy())
+  body.pipe(res)
+}
 function send(res: ServerResponse, status: number, b: object): void {
   if (res.headersSent) return void res.end()
   res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(b))

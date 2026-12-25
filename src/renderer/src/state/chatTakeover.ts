@@ -80,7 +80,7 @@ export function openElsewhereMessage(who: Owner): string {
     case 'terminal':
       return t('This chat is open in a Hermes terminal. Take it over to send from here.')
     case 'otherBot':
-      return t('This agent is answering a message from another agent. Take the chat over, and Conduit sends yours when it finishes.')
+      return t('This agent is answering a message from another agent. Take the chat over, and CollaborativeIA sends yours when it finishes.')
     default:
       return t('This chat is open in another Hermes window. Take it over to send from here.')
   }
@@ -89,13 +89,13 @@ export function openElsewhereMessage(who: Owner): string {
 export function takingOverMessage(who: Owner): string {
   switch (who) {
     case 'desktop':
-      return t("Taking this chat over from Hermes Desktop. If it's replying, Conduit waits for the reply to finish.")
+      return t("Taking this chat over from Hermes Desktop. If it's replying, CollaborativeIA waits for the reply to finish.")
     case 'terminal':
-      return t("Taking this chat over from a Hermes terminal. If it's replying, Conduit waits for the reply to finish.")
+      return t("Taking this chat over from a Hermes terminal. If it's replying, CollaborativeIA waits for the reply to finish.")
     case 'otherBot':
-      return t('This agent is answering a message from another agent. Conduit sends yours when it finishes.')
+      return t('This agent is answering a message from another agent. CollaborativeIA sends yours when it finishes.')
     default:
-      return t("Taking this chat over from another Hermes window. If it's replying, Conduit waits for the reply to finish.")
+      return t("Taking this chat over from another Hermes window. If it's replying, CollaborativeIA waits for the reply to finish.")
   }
 }
 
@@ -113,7 +113,7 @@ export function stillReplyingMessage(who: Owner): string {
 }
 
 export const heldHereMessage = () =>
-  t('This chat is open in Conduit on another device or in the Hermes web chat. Send from there, or close it there and try again.')
+  t('This chat is open in CollaborativeIA on another device or in the Hermes web chat. Send from there, or close it there and try again.')
 
 export type TakeoverAnswer = { kind: 'ready' } | { kind: 'busy'; surface?: string } | { kind: 'sameHost' }
 
@@ -130,7 +130,7 @@ export function takeoverAnswer(body: unknown): TakeoverAnswer {
     case 'same_host':
       return { kind: 'sameHost' }
     default:
-      throw Object.assign(new Error(t('The Conduit notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.')), { code: -1 })
+      throw Object.assign(new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.')), { code: -1 })
   }
 }
 
@@ -146,7 +146,7 @@ const isTransient = (error: unknown) => {
 
 function failureMessage(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code
-  if (code === 404 || code === 405) return t('Update the Conduit notifier plugin on your Hermes host to take chats over.')
+  if (code === 404 || code === 405) return t('Update the CollaborativeIA notifier plugin on your Hermes host to take chats over.')
   if (code === 501) return t("This Hermes version can't hand a chat over.")
   if (code === -1 && error instanceof Error) return error.message
   const detail = error instanceof Error ? error.message.trim() : String(error).trim()

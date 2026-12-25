@@ -514,10 +514,10 @@ describe('bot categories: visible ⋯ button on headings and Manage Categories (
   })
 })
 
-describe('App and ChatWindow wiring for Manage Categories (desktop#1287)', () => {
-  it('wires Manage Categories into App and ChatWindow', () => {
+describe('App and ChatScreen wiring for Manage Categories (desktop#1287)', () => {
+  it('wires Manage Categories into App and the chat screen (chat windows and the side panel)', () => {
     const app = readFileSync(join(__dirname, '../src/renderer/src/App.tsx'), 'utf8')
-    const chatWindow = readFileSync(join(__dirname, '../src/renderer/src/components/ChatWindow.tsx'), 'utf8')
+    const chatWindow = readFileSync(join(__dirname, '../src/renderer/src/components/ChatScreen.tsx'), 'utf8')
     expect(app).toContain('onManageCategories={() => setManagingChatCategories(true)}')
     expect(app).toContain('ManageCategoriesSheet')
     expect(chatWindow).toContain('categories: chatCategories')

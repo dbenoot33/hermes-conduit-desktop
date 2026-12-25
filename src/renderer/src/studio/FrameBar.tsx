@@ -6,6 +6,7 @@
 import { useEffect, useState, type RefObject } from 'react'
 import { clipFrame, frameTime, lastFrame } from '@shared/studio'
 import { t } from '@shared/i18n'
+import { nextBeat } from '../state/motionBeat'
 import { Ic } from './icons'
 
 type FrameVideo = HTMLVideoElement & {
@@ -48,8 +49,11 @@ export function FrameBar({ video, fps, src, marks }: { video: RefObject<HTMLVide
     let id: number | null = null
     // the last frame presented while it played: on a pause the player's time can sit a frame short of the picture
     let shown: number | null = null
+    let waiting: (() => void) | null = null
     // the frame on screen while it plays (where Chromium says which it presented), else at each move
     const read = (time = v.currentTime) => {
+      waiting?.()
+      waiting = null
       setFrame(clipFrame(time, fps, v.duration))
       // a clip not read yet (a source just swapped in) has no range, never the last one's
       setSeconds(Number.isFinite(v.duration) ? v.duration : 0)
@@ -58,7 +62,9 @@ export function FrameBar({ video, fps, src, marks }: { video: RefObject<HTMLVide
       if (!v.requestVideoFrameCallback) return
       id = v.requestVideoFrameCallback((_now, meta) => {
         if (!v.paused) shown = meta.mediaTime
-        read(meta.mediaTime)
+        // drawn with whatever else moves in the window, never in a frame of its own (motionBeat.ts)
+        waiting?.()
+        waiting = nextBeat(() => read(meta.mediaTime))
         watch()
       })
     }
@@ -84,6 +90,7 @@ export function FrameBar({ video, fps, src, marks }: { video: RefObject<HTMLVide
       v.removeEventListener('pause', paused)
       v.removeEventListener('play', played)
       if (id !== null) v.cancelVideoFrameCallback?.(id)
+      waiting?.()
     }
   }, [video, fps, src])
 

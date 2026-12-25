@@ -15,6 +15,7 @@ import { useRoomCopies } from '../state/useRoomCopies'
 import { useRoomLooks } from '../state/useRoomLooks'
 import { GlowContext, useGlowColors } from './GlowColors'
 import { RoomView } from './RoomView'
+import { WEBVIEW_POPUPS } from '../state/webviewPopups'
 
 /**
  * Another combined dashboard's group chat, in a frame in the main window's
@@ -82,6 +83,7 @@ export function DockedRoom({ request }: { request: DockedRoomRequest }) {
             looks={looks.looks[copy.roomId]}
             onOpenRoomChat={onOpenRoomChat}
             bots={roster.bots ?? []}
+            rosterNames={glowBots.map(b => b.name)}
             connected={connected}
             canStop={false}
             canAttach={false}
@@ -117,12 +119,13 @@ export function DockedRoom({ request }: { request: DockedRoomRequest }) {
             key={room.roomId}
             room={room}
             storesFiles={caps.includes(ROOM_FILES_CAPABILITY)}
-            people={{ canSetChoices: caps.includes(ROOM_RULES_CAPABILITY), freeBusy: invites.freeBusy, canLeave: caps.includes(ROOM_LEAVE_CAPABILITY), onChanged: () => void rooms.refresh() }}
+            people={{ canSetChoices: caps.includes(ROOM_RULES_CAPABILITY), freeBusy: invites.freeBusy, canLeave: caps.includes(ROOM_LEAVE_CAPABILITY), onChanged: () => rooms.refresh() }}
             readsStoredFiles={caps.includes(ROOM_FILE_PICTURES_CAPABILITY)}
             opensStoredFiles={caps.includes(ROOM_FILE_READS_CAPABILITY)}
             looks={looks.looks[room.roomId]}
             onOpenRoomChat={onOpenRoomChat}
             bots={roster.bots ?? []}
+            rosterNames={glowBots.map(b => b.name)}
             connected={connected}
             canStop={rooms.capabilities?.canStop === true}
             canAttach={rooms.capabilities?.attachments === true}
@@ -152,5 +155,5 @@ export function DockedRoomFrame({ room, onClosed }: { room: DockedRoomRequest; o
     el.addEventListener('ipc-message', heard)
     return () => el.removeEventListener('ipc-message', heard)
   }, [onClosed])
-  return <webview ref={frame} className="docked-chat-frame" src={dockedRoomUrl(window.location.href, room)} />
+  return <webview ref={frame} className="docked-chat-frame" {...WEBVIEW_POPUPS} src={dockedRoomUrl(window.location.href, room)} />
 }

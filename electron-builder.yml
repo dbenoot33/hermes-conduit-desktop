@@ -29,7 +29,7 @@ afterPack: ./scripts/mac-executable-uuid.mjs
 protocols:
   - name: CollaborativeIA Link
     schemes: [conduit]
-# The tray's icons and the app icon's dark and light versions, read from the resources folder at run time.
+# The tray and app icon choices, read from the resources folder at run time.
 # studio-mcp.cmd starts Studio's bridge on Windows PCs without Node (src/main/studio/bridgeLaunch.ts).
 extraResources:
   - from: resources
@@ -79,7 +79,7 @@ nsis:
 # (not secret: it ships inside the package). DisplayName must be the name
 # reserved in the Store.
 appx:
-  artifactName: Conduit-Store-${arch}.${ext}
+  artifactName: CollaborativeIA-Store-${arch}.${ext}
   identityName: Milim.HermesConduit
   publisher: CN=92D09677-83F4-4D47-B55F-22F31F2EF929
   publisherDisplayName: Milim
@@ -88,8 +88,25 @@ appx:
   # Windows' Startup apps (src/main/loginItem.ts). The file is XML put inside the
   # package's <Extensions>; its Executable is app\<productName>.exe.
   customExtensionsPath: build/appx-extensions.xml
+# The default toolset dlopens libfuse.so.2, absent on modern Ubuntu.
+toolsets:
+  appimage: '1.0.3'
+deb:
+  maintainer: Hermes Conduit <kaishi00@users.noreply.github.com>
+  # Native installations update via their package manager, never the AppImage feed.
+  publish:
+    provider: github
+    owner: kaishi00
+    repo: hermes-conduit-desktop
+    releaseType: draft
+    publishAutoUpdate: false
 linux:
-  target: [AppImage]
+  target: [AppImage, deb]
+  # Override builder's generated AppRun: it otherwise disables the sandbox
+  # automatically when its user-namespace probe fails.
+  extraFiles:
+    - from: build/AppRun
+      to: AppRun
   artifactName: CollaborativeIA-linux-${arch}.${ext}
   category: Utility
   # Electron takes its Linux app_id (Wayland) and WM_CLASS (X11) from desktopName in

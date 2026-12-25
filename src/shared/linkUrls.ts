@@ -18,12 +18,15 @@ export function linkUrlFromArgs(argv: readonly string[]): string | null {
   return null
 }
 
-/** The text when it's a Link invite or a new chat link, trimmed; null otherwise. */
+/** The text when it's a Link invite, a guest invite or a new chat link, trimmed; null otherwise. */
 export function linkUrl(text: string): string | null {
   const trimmed = text.trim()
-  if (/^conduit:\/\/link\/\S+$/i.test(trimmed)) return trimmed
+  if (/^conduit:\/\/link\/\S+$/i.test(trimmed) || isGuestUrl(trimmed)) return trimmed
   return newChatLink(trimmed) ? trimmed : null
 }
+
+/** A guest invite (`conduit://guest#…`): it opens Join as guest, beside whatever else is on screen. */
+export const isGuestUrl = (text: string) => /^conduit:\/\/guest#\S+$/i.test(text.trim())
 
 /** Whether the text is shaped as a new chat link, read or refused: never a Link invite. */
 export const isNewChatUrl = (text: string) => /^conduit:\/\/new(?:[/?]|$)/i.test(text.trim())

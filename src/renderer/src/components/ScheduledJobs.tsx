@@ -23,6 +23,7 @@ import {
   nextRunLine,
   pinsModel,
   previewSchedule,
+  pushOutcomeText,
   runTime,
   scheduleText,
   statusLabel,
@@ -35,6 +36,8 @@ import {
 } from '../state/cron'
 import { useCron, type CronSource } from '../state/useCron'
 import { ProfileColumn } from './ProfileColumn'
+import { ProfileMenu } from './ProfileMenu'
+import { useProfileSwitch } from '../state/profileColumn'
 import type { MixedTile } from '../state/botOrder'
 import type { HostBadge } from '../state/keptHosts'
 import { Icon } from './icons'
@@ -152,7 +155,8 @@ export function ScheduledJobs({ bots, connected, profile, onProfile, tiles = [],
   }
   // The list names each job's bot while it holds more than one profile's.
   const namesBots = !profile && !shownFar && Math.max(tiles.length, bots?.length ?? 0) > 1
-  const showColumn = tiles.length > 1
+  const profileSwitch = useProfileSwitch()
+  const showColumn = tiles.length > 1 && profileSwitch === 'column'
 
   function togglePin(job: CronJob) {
     const key = pinKey(job)
@@ -284,6 +288,9 @@ export function ScheduledJobs({ bots, connected, profile, onProfile, tiles = [],
             <Icon name="plus" />
           </button>
         </div>
+        {tiles.length > 1 && !showColumn ? (
+          <ProfileMenu tiles={tiles} profile={shownFar ? null : profile} otherProfile={shownFar} onProfile={pickProfile} onOther={pickFar} badgeFor={badgeFor} />
+        ) : null}
         <div className="chatlist-scroll">
           {cron.jobs === null && !cron.error ? <PageLoading /> : null}
           {cron.error ? <div className="empty">{cron.error}</div> : null}
@@ -360,7 +367,7 @@ export function ScheduledJobs({ bots, connected, profile, onProfile, tiles = [],
                   const followUp = createFollowUpUpdates(draft)
                   if (followUp) {
                     try {
-                      if (!made) throw new Error(t("Hermes sent a reply Conduit didn't understand. Updating Hermes and Conduit usually fixes this."))
+                      if (!made) throw new Error(t("Hermes sent a reply CollaborativeIA didn't understand. Updating Hermes and CollaborativeIA usually fixes this."))
                       await cron.update(made, followUp)
                     } catch (e) {
                       setNote(t('The job is saved, but not its advanced settings: {reason}', { reason: e instanceof Error ? e.message : String(e) }))
@@ -500,6 +507,7 @@ function JobDetails({
               {/* Named by its title alone: the output is shown below, once. */}
               <RunTop run={run} title={run.title ?? t('Run')} />
               <span className="job-run-output-peek">{run.preview ?? t('No output recorded.')}</span>
+              <RunPushOutcome run={run} />
             </summary>
             <p className="job-run-output-text">{run.preview ?? t('No output recorded.')}</p>
           </details>
@@ -509,12 +517,19 @@ function JobDetails({
               <RunTop run={run} title={run.title ?? run.preview ?? t('Run')} />
               {/* The model, as the phone shows it: a run's preview is Hermes' own instructions to the job. */}
               {run.model ? <span className="meta">{run.model}</span> : null}
+              <RunPushOutcome run={run} />
             </span>
           </button>
         ))}
       </section>
     </>
   )
+}
+
+/** What a run's notification came to (notifier issue 1490), when the plugin has a record of it. */
+function RunPushOutcome({ run }: { run: CronRun }) {
+  if (!run.pushOutcome) return null
+  return <span className={`meta job-run-push job-run-push-${run.pushOutcome.kind}`}>{pushOutcomeText(run.pushOutcome)}</span>
 }
 
 /** A Run history row's name and when it ran. */

@@ -29,11 +29,11 @@ export function ProviderConsentSheet({ mode, onAllow, onCancel }: { mode: LiveMo
         <h2 id="consent-title">{t('Send your voice to {company}?', { company: who })}</h2>
         <p>
           {t(
-            'During a {mode} call, Conduit sends your microphone audio, the transcript, and the context and tool results Hermes adds to {company}. Their terms and privacy policy apply.',
+            'During a {mode} call, CollaborativeIA sends your microphone audio, the transcript, and the context and tool results Hermes adds to {company}. Their terms and privacy policy apply.',
             { mode: modeName(mode), company: who }
           )}
         </p>
-        <p className="meta">{t('Conduit asks once for each provider. You can take it back in Settings > Voice.')}</p>
+        <p className="meta">{t('CollaborativeIA asks once for each provider. You can take it back in Settings > Voice.')}</p>
         <div className="consent-actions">
           <button className="secondary" onClick={onCancel}>
             {t('Not Now')}

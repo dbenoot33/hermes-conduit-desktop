@@ -19,6 +19,24 @@ export const MAX_INVITE_LENGTH = 2048
 export const MAX_NAME_LENGTH = 64
 export const NAME_KEY = 'conduit.roomLinks.name'
 
+/** The name this person goes by in Links and guest invites, as last typed; '' when none. */
+export function readLinkName(): string {
+  try {
+    return localStorage.getItem(NAME_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+/** Keeps the name for Links and guest invites (Multiplayer's name). */
+export function keepLinkName(name: string): void {
+  try {
+    localStorage.setItem(NAME_KEY, name)
+  } catch {
+    // Kept for this invite only.
+  }
+}
+
 import { t } from '../../../shared/i18n'
 
 const PAYLOAD = /^[A-Za-z0-9_-]+$/
@@ -99,7 +117,7 @@ const obj = (value: unknown): Row | null => (value && typeof value === 'object' 
 const str = (value: unknown): string | null => (typeof value === 'string' ? value : null)
 
 function bad(): never {
-  throw new Error(t('The Conduit notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
+  throw new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
 }
 
 /** Four words, or null. */

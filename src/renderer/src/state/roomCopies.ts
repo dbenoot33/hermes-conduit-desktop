@@ -354,7 +354,7 @@ export function roomCopiesClient(http: Http) {
   return {
     list: async (): Promise<RoomCopy[]> => {
       const copies = parseCopies(await http('GET', COPIES_PATH))
-      if (!copies) throw new Error(t('The Conduit notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
+      if (!copies) throw new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
       return copies
     },
     /** The copy's events after `sinceSeq`, as a `groups.log` page. */
@@ -362,7 +362,7 @@ export function roomCopiesClient(http: Http) {
       const bounded = Math.min(Math.max(1, limit), MAX_COPY_LOG_LIMIT)
       const body = await http('GET', `${COPIES_PATH}/log?room_id=${query(roomId)}&since_seq=${Math.max(0, sinceSeq)}&limit=${bounded}`)
       const page = obj(body)?.ok === true ? logPage(body) : null
-      if (!page) throw new Error(t('The Conduit notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
+      if (!page) throw new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
       return page
     },
     /** What the host calls you, to take your name off your own posts. */
@@ -376,25 +376,25 @@ export function roomCopiesClient(http: Http) {
     post: async (roomId: string, eventId: string, value: string): Promise<RoomPost> => {
       const body = obj(await http('POST', POSTS_PATH, { room_id: roomId, event_id: eventId, text: value }, MAILBOX_TIMEOUT_MS))
       const post = body?.ok === true ? parsePost(body.message) : null
-      if (!post) throw new Error(t('The Conduit notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
+      if (!post) throw new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
       return post
     },
     /** What you posted in the room, oldest first. */
     posts: async (roomId: string): Promise<RoomPost[]> => {
       const body = obj(await http('GET', `${POSTS_PATH}?room_id=${query(roomId)}`))
-      if (body?.ok !== true || !Array.isArray(body.messages)) throw new Error(t('The Conduit notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
+      if (body?.ok !== true || !Array.isArray(body.messages)) throw new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
       return body.messages.map(parsePost).filter((p): p is RoomPost => p !== null)
     },
     /** Your agents' approvals in rooms other people host, the oldest turn's first. */
     approvals: async (): Promise<CopyApproval[]> => {
       const body = obj(await http('GET', APPROVALS_PATH))
-      if (body?.ok !== true || !Array.isArray(body.approvals)) throw new Error(t('The Conduit notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
+      if (body?.ok !== true || !Array.isArray(body.approvals)) throw new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
       return body.approvals.map(parseCopyApproval).filter((a): a is CopyApproval => a !== null)
     },
     /** Answers an approval, once or deny. */
     answer: async (approval: CopyApproval, choice: 'once' | 'deny'): Promise<void> => {
       const body = obj(await http('POST', `${APPROVALS_PATH}/answer`, { run_id: approval.runId, request_id: approval.requestId, choice }, APPROVAL_ANSWER_TIMEOUT_MS))
-      if (body?.ok !== true) throw new Error(t('The Conduit notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
+      if (body?.ok !== true) throw new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
     },
     /**
      * Your agents of `profiles`, or all still in (null), out of the room.
@@ -403,7 +403,7 @@ export function roomCopiesClient(http: Http) {
     leave: async (copy: RoomCopy, profiles: string[] | null): Promise<{ kind: 'left'; invite: RoomInvite } | { kind: 'sending' }> => {
       try {
         const invite = parseInvite(obj(await http('POST', LEAVE_PATH, { link: copy.link, room_id: copy.roomId, agents: profiles }, MAILBOX_TIMEOUT_MS))?.invite)
-        if (!invite) throw new Error(t('The Conduit notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
+        if (!invite) throw new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
         return { kind: 'left', invite }
       } catch (error) {
         if ((error as { code?: unknown })?.code === 504) return { kind: 'sending' }

@@ -10,7 +10,13 @@
  * While running. Open thinking (issue 4257) is Conduit's own
  * `display.conduit_open_thinking`, Always, While running (the thoughts of
  * the turn Hermes is on open, then fold) or When I open them; unset or
- * anything else reads as When I open them.
+ * anything else reads as When I open them. Fold progress notes is Conduit's
+ * own `display.conduit_fold_progress_notes`: on, a turn's notes, thinking and
+ * tools fold into one "Worked for 1m 12s" row; unset or anything else is off.
+ * Proactive boards is Conduit's own `display.conduit_proactive_boards`,
+ * which the plugin reads each turn: on, Hermes draws a board or a diagram
+ * without being asked when it makes an answer clearly easier to understand;
+ * unset or anything else is off.
  */
 import { useEffect, useState } from 'react'
 import { gateway } from '../gateway'
@@ -28,6 +34,12 @@ export type ThinkingOpen = 'always' | 'running' | 'never'
 /** The settings row's key, the config value itself. */
 export const THINKING_OPEN_KEY = 'display.conduit_open_thinking'
 
+/** The settings row's key, the config value itself. */
+export const FOLD_NOTES_KEY = 'display.conduit_fold_progress_notes'
+
+/** The settings row's key, the config value itself. */
+export const PROACTIVE_BOARDS_KEY = 'display.conduit_proactive_boards'
+
 export interface ChatDisplay {
   thinking: ThinkingMode
   /** `display.tool_progress` other than "off". */
@@ -38,6 +50,8 @@ export interface ChatDisplay {
   openRunningSteps: boolean
   /** Settings > Chat's Open thinking: when a thought's text opens by itself. */
   openThinking: ThinkingOpen
+  /** Settings > Chat's Fold progress notes: a turn's notes fold with its steps, behind its worked row. */
+  foldNotes: boolean
   /** `display.memory_notifications` other than off: self-improvement reviews show in chats. */
   showReviews: boolean
 }
@@ -45,7 +59,7 @@ export interface ChatDisplay {
 type Row = Record<string, unknown>
 const object = (v: unknown): Row | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Row) : null)
 
-export const DEFAULT_DISPLAY: ChatDisplay = { thinking: 'show', toolCards: true, expandTools: false, openRunningSteps: true, openThinking: 'never', showReviews: true }
+export const DEFAULT_DISPLAY: ChatDisplay = { thinking: 'show', toolCards: true, expandTools: false, openRunningSteps: true, openThinking: 'never', foldNotes: false, showReviews: true }
 
 export function thinkingMode(config: unknown): ThinkingMode {
   const display = object(object(config)?.display) ?? {}
@@ -90,6 +104,7 @@ export function chatDisplay(config: unknown): ChatDisplay {
     expandTools: display.expand_tools === true,
     openRunningSteps: toolCardsOpen(config) !== 'never',
     openThinking: thinkingOpen(config),
+    foldNotes: display.conduit_fold_progress_notes === true,
     showReviews: showsReviews(display.memory_notifications)
   }
 }

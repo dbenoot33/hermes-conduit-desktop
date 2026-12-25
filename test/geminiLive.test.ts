@@ -16,8 +16,9 @@ import {
   withoutScheduling,
   ThinkingStall
 } from '../src/renderer/src/state/geminiLive'
-import { MAX_SCREEN_CARD_CHARACTERS, joinSpoken, recallAnswer, screenCard, withCard, type ScreenCard } from '../src/renderer/src/state/liveCall'
-import { ACKNOWLEDGEMENT, FIRST_PERSON, TOOL_RUN, briefing as gptBriefing } from '../src/renderer/src/state/gptLive'
+import { MAX_SCREEN_CARD_CHARACTERS, QUEUED, SENT, joinSpoken, recallAnswer, screenCard, withCard, type ScreenCard } from '../src/renderer/src/state/liveCall'
+import { JOB_STARTED, STARTED_SAY } from '../src/renderer/src/state/voiceJobs'
+import { ACKNOWLEDGEMENT, FIRST_PERSON, SENT_TO_CHAT, TOOL_RUN, briefing as gptBriefing } from '../src/renderer/src/state/gptLive'
 import { DELEGATED_ASK_FIRST_RULE } from '../src/renderer/src/state/askFirst'
 import { instructions as grokInstructions } from '../src/renderer/src/state/grokLive'
 import { callBrowserBlock } from '../src/renderer/src/state/callBrowser'
@@ -223,6 +224,22 @@ describe('one assistant', () => {
       expect(text.toLowerCase()).not.toContain("what you'll send")
     }
     expect(DELEGATED_ASK_FIRST_RULE).toContain("what you'll do and ask whether to go ahead")
+  })
+
+  // Desktop issue 2041: "it's on its way" after a request started sounded like a messenger, and followed the
+  // voice's own acknowledgement. What the voice may say then is nothing, or a few words in the first person.
+  it('tells the voice what it may say once work starts, never that something is on its way', () => {
+    expect(STARTED_SAY).toContain('If you already acknowledged it, say nothing more now.')
+    expect(STARTED_SAY).toContain('in the first person')
+    for (const note of [SENT_TO_CHAT, JOB_STARTED]) {
+      expect(note).toContain(STARTED_SAY)
+      expect(note.split(STARTED_SAY).join('')).not.toMatch(/on its way|it's running|tell the user in a few words/i)
+    }
+    // The answers the other modes may repeat name no worker and claim nothing went anywhere.
+    for (const answer of [SENT.message, QUEUED.message]) {
+      expect(answer).not.toContain('Hermes')
+      expect(answer).not.toMatch(/^Sent/)
+    }
   })
 })
 

@@ -100,3 +100,34 @@ describe('the passkey note (desktop#1143)', () => {
     hook.unmount()
   })
 })
+
+describe('the recovery reload note', () => {
+  const RELOADED = 'The page was reloaded because it stopped responding'
+
+  it('stays once the page is back and when marking starts', () => {
+    const hook = renderHook(({ active }: { active: BrowserTab | null }) => useBrowserNote(active), { active: tab() })
+    act(() => hook.result()[1](RELOADED, 'recovery'))
+    expect(hook.result()[2]).toBe('recovery')
+    hook.rerender({ active: tab({ loading: false }) })
+    expect(hook.result()[0]).toBe(RELOADED)
+    hook.rerender({ active: tab({ loading: false, marking: true }) })
+    expect(hook.result()[0]).toBe(RELOADED)
+    hook.unmount()
+  })
+
+  it('gives way to an error line when the recovery reload failed', () => {
+    const hook = renderHook(({ active }: { active: BrowserTab | null }) => useBrowserNote(active), { active: tab() })
+    act(() => hook.result()[1](RELOADED, 'recovery'))
+    hook.rerender({ active: tab({ loading: false, error: 'This page stopped working. Reload it to try again.' }) })
+    expect(hook.result()[0]).toBeNull()
+    hook.unmount()
+  })
+
+  it('goes with another tab or address', () => {
+    const hook = renderHook(({ active }: { active: BrowserTab | null }) => useBrowserNote(active), { active: tab() })
+    act(() => hook.result()[1](RELOADED, 'recovery'))
+    hook.rerender({ active: tab({ url: 'https://cabins.example/next' }) })
+    expect(hook.result()[0]).toBeNull()
+    hook.unmount()
+  })
+})

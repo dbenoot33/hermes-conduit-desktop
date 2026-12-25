@@ -53,8 +53,8 @@ export function ProfileColumn({
   waits: (tile: MixedTile) => number
   /** Show in All: from a right-click on All, or a click on All while it's chosen. */
   onShowInAll?: () => void
-  /** Edit profile from a face's right-click, this dashboard's profiles only. */
-  onEditProfile?: (bot: Bot) => void
+  /** Edit profile from a face's right-click: this dashboard's opens here, another dashboard's goes there (`host`). */
+  onEditProfile?: (bot: Bot, host?: string) => void
   /** A face dropped on another's key (null: past the last one), among every face's key in the column's order. */
   onMove?: (dragged: string, target: string | null, shown: string[]) => void
 }) {
@@ -154,7 +154,7 @@ export function ProfileColumn({
                 // phone's strip, where a tap on the chosen profile never leaves it).
                 onClick={() => (chosen ? undefined : tile.own ? onProfile(bot.name) : onOther?.(tile))}
                 onContextMenu={
-                  (tile.own && onEditProfile) || canMove
+                  onEditProfile || canMove
                     ? e => {
                         e.preventDefault()
                         setNamed(null)
@@ -200,8 +200,8 @@ export function ProfileColumn({
             <strong>{menu.tile.bot.title}</strong>
             {menu.tile.bot.model ? <span>{menu.tile.bot.model}</span> : null}
           </div>
-          {menu.tile.own && onEditProfile ? (
-            <button role="menuitem" onClick={() => onEditProfile(menu.tile.bot)}>
+          {onEditProfile ? (
+            <button role="menuitem" onClick={() => onEditProfile(menu.tile.bot, menu.tile.own ? undefined : menu.tile.host)}>
               {t('Edit profile')}
             </button>
           ) : null}

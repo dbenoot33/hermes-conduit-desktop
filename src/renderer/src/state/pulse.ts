@@ -139,6 +139,35 @@ export interface PulseFeed {
   /** Pulse's turns failing in a row, in the plugin's words (plugin 0.225.0):
    * how many and since when; "" while they get through or from an older plugin. */
   trouble: string
+  /** What Pulse lost sight of (plugin 0.293.0): a source shared with it that stopped syncing. */
+  lostAccess: LostAccess[]
+}
+
+/** A source Pulse lost sight of: the phone's calendar and reminders, or where you are, not synced for two days. */
+export interface LostAccess {
+  source: 'phone' | 'location'
+  device: string
+  /** Milliseconds. */
+  since: number
+}
+
+export function parseLostAccess(raw: unknown): LostAccess[] {
+  return (Array.isArray(raw) ? raw : []).flatMap(item => {
+    const o = (item ?? {}) as Record<string, unknown>
+    const since = when(o.since)
+    return (o.source === 'phone' || o.source === 'location') && since !== undefined
+      ? [{ source: o.source, device: str(o.device).trim(), since }]
+      : []
+  })
+}
+
+/** The banner's words for one. */
+export function lostAccessLine(lost: LostAccess, language?: string): string {
+  const device = lost.device || t('your phone')
+  const day = new Date(lost.since).toLocaleDateString(language, { weekday: 'short', day: 'numeric', month: 'short' })
+  return lost.source === 'phone'
+    ? t('Pulse hasn’t had an update from {device} since {day}, so it may have missed changes to your calendar or reminders. Opening CollaborativeIA there catches it up.', { device, day })
+    : t('Pulse hasn’t heard where you are from {device} since {day}. Opening CollaborativeIA there catches it up.', { device, day })
 }
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '')
@@ -198,7 +227,8 @@ export function parseFeed(raw: unknown): PulseFeed {
     profile: str(object.profile) || 'default',
     quietNow: quiet,
     quietEndsAt: quiet ? when(object.quiet_ends_at) : undefined,
-    trouble: str(object.trouble).trim()
+    trouble: str(object.trouble).trim(),
+    lostAccess: parseLostAccess(object.lost_access)
   }
 }
 
@@ -410,6 +440,8 @@ export function topicTitle(topic: string): string {
       return t('Deadline')
     case 'next':
       return t('Next step')
+    case 'prep':
+      return t('Getting ready')
     default:
       return t('Noticed')
   }
@@ -441,6 +473,8 @@ export function topicTint(topic: string): string {
       return '#f97316'
     case 'next':
       return '#6366f1'
+    case 'prep':
+      return 'var(--pulse-cyan)'
     default:
       return 'var(--text-3)'
   }

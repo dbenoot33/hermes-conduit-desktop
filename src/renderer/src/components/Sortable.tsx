@@ -21,7 +21,7 @@ import {
 } from '@dnd-kit/core'
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy, type SortingStrategy } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { useMemo, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react'
+import { useMemo, type ButtonHTMLAttributes, type CSSProperties, type HTMLAttributes, type ReactNode } from 'react'
 
 /** No words spoken for a pointer drag: the menus are the accessible way to move things. */
 const SILENT = {
@@ -31,6 +31,8 @@ const SILENT = {
 
 /** Keeps a drag on its list's axis. */
 export const onlyVertical: Modifier = ({ transform }) => ({ ...transform, x: 0 })
+/** Keeps a drag on a row's axis (a tab strip). */
+export const onlyHorizontal: Modifier = ({ transform }) => ({ ...transform, y: 0 })
 
 /** The pointer sensor every drag area uses: 5 px of movement starts a drag. */
 export function useDragSensors() {
@@ -75,6 +77,29 @@ export function droppedBeside<T extends UniqueIdentifier>(
   return { from: active.id as T, target: over.id as T, position: from < to ? 'after' : 'before' }
 }
 
+/**
+ * The item whose place the dragged one would take, for a vertical list whose
+ * items differ in height (a bot with its workstreams under it): the nearest of
+ * the places it could land in, each where it would sit once the others have
+ * slid over. With items of one height that's the closest center; by their
+ * centers, one let go on the top row of a tall item went above the item before.
+ */
+export const nearestPlace: CollisionDetection = ({ active, collisionRect, droppableContainers, droppableRects }) => {
+  const own = droppableRects.get(active.id)
+  if (!own) return []
+  const middle = collisionRect.top + collisionRect.height / 2
+  let nearest: { id: UniqueIdentifier; distance: number } | null = null
+  for (const { id } of droppableContainers) {
+    const rect = droppableRects.get(id)
+    if (!rect) continue
+    // It takes an item's top from below, and its bottom from above.
+    const top = rect.top <= own.top ? rect.top : rect.bottom - own.height
+    const distance = Math.abs(top + own.height / 2 - middle)
+    if (!nearest || distance < nearest.distance) nearest = { id, distance }
+  }
+  return nearest ? [{ id: nearest.id }] : []
+}
+
 /** A sortable list: its items slide apart around the dragged one. One list per DragArea. */
 export function SortableList({
   ids,
@@ -109,6 +134,9 @@ export function SortableList({
   )
 }
 
+/** dnd kit's own transition, set on the element, with a press's easing beside it (styles/press.css), which it would replace. */
+const withPress = (transition: string | undefined) => (transition ? `${transition}, var(--press-ease)` : undefined)
+
 /**
  * What a sortable item spreads on its element: the ref, the pointer listener
  * and the transform that slides it. dnd kit's own role and tabindex are left
@@ -119,9 +147,38 @@ export function useSortableItem(id: UniqueIdentifier, disabled = false) {
   const css = CSS.Translate.toString(transform)
   // One object while nothing changes, so a memoized row that takes it doesn't redraw with its list.
   return useMemo(() => {
-    const style: CSSProperties = { transform: css, transition, ...(isDragging ? { position: 'relative', zIndex: 5 } : null) }
+    const style: CSSProperties = { transform: css, transition: withPress(transition), ...(isDragging ? { position: 'relative', zIndex: 5 } : null) }
     return { ref: setNodeRef, listeners: disabled ? undefined : listeners, style, isDragging, isSorting }
   }, [css, transition, isDragging, isSorting, setNodeRef, listeners, disabled])
+}
+
+/**
+ * A block that sorts within its SortableContext, picked up by its first row:
+ * `children` draws that row with the listeners it's given, and whatever
+ * follows it (a bot's workstreams under it) rides along.
+ */
+export function SortableBlock({
+  id,
+  data,
+  disabled = false,
+  children,
+  ...rest
+}: {
+  id: UniqueIdentifier
+  data?: Record<string, unknown>
+  disabled?: boolean
+  children: (row: { listeners: ReturnType<typeof useSortable>['listeners']; dragging: boolean }) => ReactNode
+} & Omit<HTMLAttributes<HTMLDivElement>, 'children' | 'id'>) {
+  const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({ id, data, disabled })
+  return (
+    <div
+      ref={setNodeRef}
+      style={{ transform: CSS.Translate.toString(transform), transition, ...(isDragging ? { position: 'relative', zIndex: 5 } : null) }}
+      {...rest}
+    >
+      {children({ listeners: disabled ? undefined : listeners, dragging: isDragging })}
+    </div>
+  )
 }
 
 /**
@@ -143,7 +200,7 @@ export function SortableButton({
     <button
       ref={setNodeRef}
       className={isDragging ? `${className ?? ''} dragging`.trim() : className}
-      style={{ ...style, transform: CSS.Translate.toString(transform), transition, ...(isDragging ? { position: 'relative', zIndex: 5 } : null) }}
+      style={{ ...style, transform: CSS.Translate.toString(transform), transition: withPress(transition), ...(isDragging ? { position: 'relative', zIndex: 5 } : null) }}
       {...rest}
       {...(disabled ? null : listeners)}
     >

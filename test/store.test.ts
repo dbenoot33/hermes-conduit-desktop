@@ -9,6 +9,7 @@ vi.mock('electron', () => ({
   app: { getPath: () => state.dir },
   safeStorage: {
     // As on Windows: nothing decrypts until the app is ready.
+    getSelectedStorageBackend: () => 'gnome_libsecret',
     isEncryptionAvailable: () => state.ready,
     encryptString: (text: string) => Buffer.from(`enc:${text}`),
     decryptString: (data: Buffer) => {
@@ -49,6 +50,15 @@ describe('the saved hosts file', () => {
     const again = createFileStore()
     expect(again.load()).toMatchObject({ url: 'http://one', token: 'a' })
     expect(again.list!().map(h => h.url)).toEqual(['http://one', 'http://two'])
+  })
+
+  it('keeps a Hermes Cloud agent with its host through a restart, and drops it on a sign-in that is not one', () => {
+    state.ready = true
+    const store = createFileStore()
+    store.save({ url: 'https://agent.example', method: 'oidc', cloudAgent: 'agent-1' })
+    expect(createFileStore().get!('https://agent.example')).toMatchObject({ cloudAgent: 'agent-1' })
+    store.save({ url: 'https://agent.example', method: 'token', token: 'a' })
+    expect(createFileStore().get!('https://agent.example')?.cloudAgent).toBeUndefined()
   })
 
   it('keeps a name the person gave and one its Hermes gave through a sign-in again and a restart', () => {

@@ -80,3 +80,45 @@ describe('a failure to ask is asked again (desktop#223)', () => {
     expect(asked).toHaveLength(1)
   })
 })
+
+describe("a card's picture the plugin is still finding", () => {
+  const path = '/home/me/.hermes/cache/conduit-pictures/0123.jpg'
+  afterEach(() => void vi.useRealTimers())
+
+  it('waits for it, and is not asked for again once read', async () => {
+    vi.useFakeTimers()
+    const pictures = await load()
+    pictures.setPictureHost('https://a')
+    answers.push(status(404), status(404), picture('QUFB'))
+    const read = pictures.readGatewayPicture(path)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(await read).toBe('data:image/png;base64,QUFB')
+    expect(asked).toHaveLength(3)
+    expect(pictures.keptPicture(path)).toBe('data:image/png;base64,QUFB')
+  })
+
+  it('gives up in time, and a later look asks again', async () => {
+    vi.useFakeTimers()
+    const pictures = await load()
+    pictures.setPictureHost('https://a')
+    answers.push(...Array.from({ length: 8 }, () => status(404)))
+    const read = pictures.readGatewayPicture(path)
+    await vi.advanceTimersByTimeAsync(40_000)
+    expect(await read).toBeNull()
+    expect(asked).toHaveLength(8)
+    expect(pictures.keptPicture(path)).toBeUndefined()
+  })
+
+  it('stops when the window shows another dashboard', async () => {
+    vi.useFakeTimers()
+    const pictures = await load()
+    pictures.setPictureHost('https://a')
+    answers.push(status(404))
+    const read = pictures.readGatewayPicture(path)
+    await vi.advanceTimersByTimeAsync(500)
+    pictures.setPictureHost('https://b')
+    await vi.advanceTimersByTimeAsync(40_000)
+    expect(await read).toBeNull()
+    expect(asked).toHaveLength(1)
+  })
+})

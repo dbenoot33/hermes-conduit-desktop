@@ -10,7 +10,7 @@
  */
 import type { ToolItem } from './transcript'
 import type { StepItem } from './runs'
-import { isStep } from './runs'
+import { isStep, workFlags } from './runs'
 import type { TranscriptItem } from './transcript'
 
 export const SIDE_QUESTION_CAPABILITY = 'side-question'
@@ -39,16 +39,21 @@ export function runKey(steps: StepItem[]): string | null {
   return first && isDistinct(first) ? first : null
 }
 
-/** The finished turn's last run of steps after your last message, when it folds and has a tool call to describe. */
-export function lastRun(items: TranscriptItem[]): StepItem[] | null {
+/**
+ * The finished turn's last run of steps after your last message, when it folds and has a tool call to describe.
+ * With Fold progress notes the run is the worked section's steps, whatever notes stand between them.
+ */
+export function lastRun(items: TranscriptItem[], foldNotes = false): StepItem[] | null {
+  const work = foldNotes ? workFlags(items) : null
+  const joins = (index: number) => (work ? work[index]! : isStep(items[index]!))
   let end = items.length
-  while (end > 0 && !isStep(items[end - 1]!)) {
+  while (end > 0 && !joins(end - 1)) {
     if (items[end - 1]!.kind === 'user') return null
     end--
   }
   let start = end
-  while (start > 0 && isStep(items[start - 1]!)) start--
-  const run = items.slice(start, end) as StepItem[]
+  while (start > 0 && joins(start - 1)) start--
+  const run = items.slice(start, end).filter(isStep)
   const tools = run.filter((s): s is ToolItem => s.kind === 'tool')
   if (tools.some(s => s.status === 'running')) return null
   return run.length >= MINIMUM_STEPS && tools.length ? run : null

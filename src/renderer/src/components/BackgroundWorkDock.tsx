@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { t } from '@shared/i18n'
-import { isActive, type DelegateAgent } from '../state/agents'
+import { isActive, type AgentTail, type DelegateAgent } from '../state/agents'
 import { isRunningProcess, type BackgroundProcess } from '../state/processes'
 import type { Bot } from '../state/bots'
 import { isBlockedTask, isOpenTask, type ChatTask } from '../state/chatTasks'
@@ -9,6 +9,7 @@ import { backgroundWorkLine } from '../state/backgroundWork'
 import { AgentCard, ProcessCard } from './BackgroundWorkCards'
 import { ChatTaskPanel } from './ChatTaskPanel'
 import { Icon } from './icons'
+import { Unfold } from './Unfold'
 import { Orb } from './Orb'
 
 interface Props {
@@ -18,7 +19,7 @@ interface Props {
   chatKey: string
   steer: (id: string, text: string) => Promise<boolean>
   stop: (id: string) => Promise<void>
-  tail: (id: string) => Promise<{ text: string; truncated: boolean } | null>
+  tail: (id: string) => Promise<AgentTail | null>
   processes: BackgroundProcess[]
   kill: (id: string) => Promise<string | null>
   tasks: ChatTask[]
@@ -79,7 +80,7 @@ export function BackgroundWorkDock({ agents, running, chatKey, steer, stop, tail
 
   return (
     <div className={`plan-dock agents-dock background-work-dock${open ? ' open' : ''}${line.blocked ? ' blocked' : ''}`}>
-      {open ? (
+      <Unfold open={open}>
         <ul className="plan-items agent-cards" aria-label={t('Background work')}>
           {agents.length ? (
             <>
@@ -117,7 +118,7 @@ export function BackgroundWorkDock({ agents, running, chatKey, steer, stop, tail
             </li>
           ))}
         </ul>
-      ) : null}
+      </Unfold>
       <div className="plan-line">
         <button className="plan-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
           {line.working ? <Orb state="working" /> : null}

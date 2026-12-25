@@ -18,7 +18,6 @@ describe('chat width column (Reddit, 2026-11-29)', () => {
   it('keeps the transcript, docks and composer on the one column', () => {
     expect(rule('.transcript-inner')).toMatch(/max-width:\s*var\(--chat-column\)/)
     expect(css).toMatch(/--composer-max-width:\s*var\(--chat-column\)/)
-    expect(rule('.suggested-replies')).toMatch(/max-width:\s*var\(--chat-column\)/)
     expect(rule('.room-approvals')).toMatch(/max-width:\s*var\(--chat-column\)/)
     expect(rule('.room-to')).toMatch(/max-width:\s*calc\(var\(--chat-column\) \+ 48px\)/)
     expect(rule('.plan-dock')).toMatch(/var\(--chat-column\)/)

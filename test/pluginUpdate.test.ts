@@ -39,6 +39,20 @@ describe("the update's run: only the host's answers count as word from it (deskt
     expect(done).toBe(true)
     expect(currentUpdate().phase).toBe('runningOnHost')
   })
+
+  // notifier issue 1628 (DeepSeek on desktop#1979): the restarted dashboard losing the job keeps the stash note.
+  it('a restarted dashboard that lost the job still says the pull stashed the plugin’s edits', async () => {
+    const http: UpdateHttp = async (method, path) => {
+      if (method === 'POST') return { job: { id: 'j1', step: 'restarting_dashboard', local_edits_stashed: true } }
+      if (path.includes('/self/update')) return { job: null }
+      return { version: '0.3.0', loaded_version: '0.3.0' }
+    }
+    let done = false
+    void runUpdate(() => (done = true), false, null, http)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(done).toBe(true)
+    expect(currentUpdate()).toEqual({ phase: 'updated', version: '0.3.0', stashedEdits: true })
+  })
 })
 
 describe('the update row on opening the page (desktop#289)', () => {

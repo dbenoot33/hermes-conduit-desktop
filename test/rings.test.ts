@@ -1,5 +1,25 @@
 import { describe, expect, it } from 'vitest'
-import { declineBody, freshRings, holdCallPresence, PRESENCE_CAPABILITY, PRESENCE_S, ringChanges, ringsFrom, startOver } from '../src/renderer/src/state/rings'
+import {
+  ANSWER_RETRY_MS,
+  answerBody,
+  isAnsweredHere,
+  MAX_ANSWERED,
+  PRESENCE_S,
+  PRESENCE_CAPABILITY,
+  declineBody,
+  freshRings,
+  holdCallPresence,
+  pruneAnsweredForRead,
+  rememberAnswered,
+  ringChanges,
+  ringKey,
+  ringMissedWhileBusy,
+  ringsFrom,
+  settleAnswer,
+  startOver,
+  type AnsweredRing,
+  type Ring
+} from '../src/renderer/src/state/rings'
 import { askPluginStatus, type PluginStatus } from '../src/renderer/src/state/plugin'
 
 describe('calls from Hermes on this computer', () => {
@@ -75,6 +95,7 @@ describe('calls from Hermes on this computer', () => {
 
   it('declines as the iPhone reports a decline', () => {
     const [ring] = ringsFrom({ now: 1, rings: [{ id: 'watch_a', kind: 'done', title: 'Deploy', reason: 'Shipped', session_ids: ['s1'], at: 1 }] }).rings
+    expect(answerBody(ring)).toEqual({ call_id: 'watch_a', device: 'computer', hold_s: PRESENCE_S })
     expect(declineBody(ring)).toEqual({
       call_id: 'watch_a',
       session_ids: ['s1'],
@@ -150,5 +171,90 @@ describe('call presence', () => {
     expect(await askPluginStatus(() => Promise.reject(new Error('timed out')))).toBeNull()
     expect(await askPluginStatus(() => Promise.resolve('<html>'))).toBeNull()
     expect(await askPluginStatus(() => Promise.resolve({ capabilities: ['x'] }))).toMatchObject({ state: 'reported', capabilities: ['x'] })
+  })
+})
+
+describe('a ring during a call here (desktop issue 2040)', () => {
+  const ring = ringsFrom({ ok: true, now: 1, rings: [{ id: 'r1', kind: 'done', name: 'Atlas', body: 'Done', session_ids: ['s1'], at: 1 }] }, 'work').rings[0]
+  it('is missed while a call is on, whichever profile calls', () => {
+    expect(ring?.id).toBe('r1')
+    expect(ringMissedWhileBusy(ring, true)).toBe(ring)
+  })
+  it('rings when no call is on', () => {
+    expect(ringMissedWhileBusy(ring, false)).toBeUndefined()
+    expect(ringMissedWhileBusy(undefined, true)).toBeUndefined()
+  })
+})
+
+describe('rings answered here (desktop#1237)', () => {
+  const ringAt = (id: string, host?: string, profile?: string, state: Ring['state'] = 'ringing'): Ring =>
+    ringsFrom(
+      { now: 100, rings: [{ id, at: 98, state, session_ids: ['s1'] }] },
+      profile,
+      host
+    ).rings[0]!
+  it('carries an optional host and keys per host/profile', () => {
+    const far = ringAt('r1', 'https://far.example', 'atlas')
+    const own = ringAt('r1', undefined, undefined)
+    expect(far.host).toBe('https://far.example')
+    expect(ringKey(far)).not.toBe(ringKey(own))
+  })
+
+  it('remembers answered rings by host/profile/id, capped at 64', () => {
+    const answered = new Map<string, AnsweredRing>()
+    for (let i = 0; i < MAX_ANSWERED + 2; i++) rememberAnswered(answered, ringAt(`r${i}`, 'https://far.example', 'atlas'))
+    expect(answered.size).toBe(MAX_ANSWERED)
+    expect(isAnsweredHere(answered, ringAt('r0', 'https://far.example', 'atlas'))).toBe(false)
+    expect(isAnsweredHere(answered, ringAt(`r${MAX_ANSWERED + 1}`, 'https://far.example', 'atlas'))).toBe(true)
+    // The same id on another host or profile is a separate answered ring.
+    rememberAnswered(answered, ringAt('same', 'https://far.example', 'atlas'))
+    rememberAnswered(answered, ringAt('same', 'https://other.example', 'atlas'))
+    rememberAnswered(answered, ringAt('same', 'https://far.example', 'bob'))
+    expect(isAnsweredHere(answered, ringAt('same', 'https://far.example', 'atlas'))).toBe(true)
+    expect(isAnsweredHere(answered, ringAt('same', 'https://other.example', 'atlas'))).toBe(true)
+    expect(isAnsweredHere(answered, ringAt('same', 'https://far.example', 'bob'))).toBe(true)
+    expect(isAnsweredHere(answered, ringAt('same', 'https://far.example', 'carol'))).toBe(false)
+  })
+
+  it('prunes settled rings on any read and missing ones on a full read', () => {
+    const answered = new Map<string, AnsweredRing>()
+    const settled = ringAt('settled', 'https://far.example', 'atlas')
+    const stillRinging = ringAt('ringing', 'https://far.example', 'atlas')
+    const missing = ringAt('missing', 'https://far.example', 'atlas')
+    const otherHost = ringAt('other', 'https://other.example', 'atlas')
+    for (const ring of [settled, stillRinging, missing, otherHost]) rememberAnswered(answered, ring)
+
+    pruneAnsweredForRead(answered, { host: 'https://far.example', profile: 'atlas' }, [ringAt('settled', 'https://far.example', 'atlas', 'answered')], false)
+    expect(isAnsweredHere(answered, settled)).toBe(false)
+    expect(isAnsweredHere(answered, stillRinging)).toBe(true)
+    expect(isAnsweredHere(answered, missing)).toBe(true)
+
+    pruneAnsweredForRead(answered, { host: 'https://far.example', profile: 'atlas' }, [stillRinging], true)
+    expect(isAnsweredHere(answered, stillRinging)).toBe(true)
+    expect(isAnsweredHere(answered, missing)).toBe(false)
+    expect(isAnsweredHere(answered, otherHost)).toBe(true)
+  })
+
+  it('sends the answer once and retries once after ~1s only when the first send fails', async () => {
+    const ring = ringAt('r1', 'https://far.example', 'atlas')
+    const waits: number[] = []
+    let calls = 0
+    const sent = await settleAnswer(
+      ring,
+      async () => {
+        calls += 1
+        if (calls === 1) throw new Error('offline')
+      },
+      async ms => void waits.push(ms)
+    )
+    expect(sent).toBe(true)
+    expect(calls).toBe(2)
+    expect(waits).toEqual([ANSWER_RETRY_MS])
+
+    let okCalls = 0
+    const okWait: number[] = []
+    expect(await settleAnswer(ring, async () => void (okCalls += 1), async ms => void okWait.push(ms))).toBe(true)
+    expect(okCalls).toBe(1)
+    expect(okWait).toEqual([])
   })
 })

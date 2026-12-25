@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { mintedSocket } from '../src/shared/ipc'
-import { KEEPALIVE_MS, QwenAdapter, QwenIdleClose, QwenLiveError, availability, searchAnswer, sessionUpdate, validVoice } from '../src/renderer/src/state/qwenLive'
+import {
+  KEEPALIVE_MS,
+  QwenAdapter,
+  QwenIdleClose,
+  QwenLiveError,
+  availability,
+  callVoice,
+  searchAnswer,
+  sessionUpdate,
+  tokenPlanSessionUpdate,
+  validVoice
+} from '../src/renderer/src/state/qwenLive'
 import { isRefusalClose } from '../src/shared/liveReconnect'
 import { decode, instructions, setupMessage, toolResponse } from '../src/renderer/src/state/geminiLive'
 
@@ -16,7 +27,12 @@ const QWEN_TOKEN = {
 
 describe('Qwen Live on the host', () => {
   it('reads the status', () => {
-    expect(availability({ ok: true, provider: 'qwen', available: true, model: 'qwen-x-realtime' })).toEqual({ ok: true, model: 'qwen-x-realtime' })
+    expect(availability({ ok: true, provider: 'qwen', available: true, model: 'qwen-audio-3.0-realtime-plus', token_plan: true })).toEqual({
+      ok: true,
+      model: 'qwen-audio-3.0-realtime-plus',
+      tokenPlan: true
+    })
+    expect(availability({ ok: true, provider: 'qwen', available: true, model: 'qwen-x-realtime' })).toEqual({ ok: true, model: 'qwen-x-realtime', tokenPlan: false })
     expect(availability({ ok: true, available: false, reason: 'no_api_key' })).toEqual({ ok: false, reason: 'no_api_key' })
     expect(availability(null)).toEqual({ ok: false, reason: null })
   })
@@ -27,7 +43,8 @@ describe('Qwen Live on the host', () => {
       url: QWEN_TOKEN.websocket_url,
       headers: { Authorization: 'Bearer st-abc' },
       model: 'qwen3.8-omni-flash-realtime',
-      voice: 'Tina'
+      voice: 'Tina',
+      tokenPlan: false
     })
     const invalid = { ok: false, error: 'Invalid Qwen Live credential.' }
     expect(mintedSocket({ ...QWEN_TOKEN, websocket_url: 'wss://evil.example/api-ws/v1/realtime' })).toEqual(invalid)
@@ -205,5 +222,86 @@ describe('Qwen Live keepalive and idle close (issue 4307)', () => {
     expect(isRefusalClose(1007, 'invalid frame')).toBe(true)
     // Only Qwen's 1007 is its idle close: another provider's refusal with those words still ends the call.
     expect(isRefusalClose(1008, 'no response was generated')).toBe(true)
+  })
+})
+
+const PLAN_TOKEN = {
+  ...QWEN_TOKEN,
+  token: 'sk-sp-plan',
+  model: 'qwen-audio-3.0-realtime-plus',
+  websocket_url: 'wss://token-plan.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime?model=qwen-audio-3.0-realtime-plus',
+  voice: 'longanqian',
+  token_plan: true
+}
+
+describe('Qwen Live on a Bailian Token Plan', () => {
+  it("sends the plan key only to the plan's own host, in the Authorization header", () => {
+    expect(mintedSocket(PLAN_TOKEN)).toEqual({
+      ok: true,
+      url: PLAN_TOKEN.websocket_url,
+      headers: { Authorization: 'Bearer sk-sp-plan' },
+      model: 'qwen-audio-3.0-realtime-plus',
+      voice: 'longanqian',
+      tokenPlan: true
+    })
+    expect(mintedSocket({ ...PLAN_TOKEN, token: 'st-plan' })).toMatchObject({ ok: true, tokenPlan: true, headers: { Authorization: 'Bearer st-plan' } })
+    const invalid = { ok: false, error: 'Invalid Qwen Live credential.' }
+    expect(mintedSocket({ ...QWEN_TOKEN, token: 'sk-sp-plan' })).toEqual(invalid)
+    expect(mintedSocket({ ...PLAN_TOKEN, token: 'sk-other' })).toEqual(invalid)
+  })
+
+  it("speaks the plan's longan voices: an omni pick gives way to the host's", () => {
+    expect(callVoice('', null, true)).toBe('longanqian')
+    expect(callVoice('', 'longanlufeng', true)).toBe('longanlufeng')
+    expect(callVoice('Cherry', 'longanlufeng', true)).toBe('longanlufeng')
+    expect(callVoice('longanxiaoxin', 'longanlufeng', true)).toBe('longanxiaoxin')
+    expect(callVoice('Longanqian', 'longanlufeng', true)).toBe('longanqian')
+    expect(callVoice('Cherry', 'Tina', false)).toBe('Cherry')
+    expect(callVoice('', null, false)).toBe('Tina')
+    expect(validVoice('longanqian_v3.1')).toBe(true)
+  })
+
+  it("sets up with qwen-audio's flat settings and the same tools", () => {
+    const setup = (setupMessage('qwen-audio-3.0-realtime-plus', 'Use Hermes.', 'longanqian', true) as { setup: Record<string, unknown> }).setup
+    const update = tokenPlanSessionUpdate(setup, 'longanqian') as { type: string; session: Record<string, any> }
+    expect(update.type).toBe('session.update')
+    expect(update.session.voice).toBe('longanqian')
+    expect(update.session.input_audio_format).toBe('pcm')
+    expect(update.session.output_audio_format).toBe('pcm')
+    expect(update.session.turn_detection.type).toBe('server_vad')
+    expect(update.session.audio).toBeUndefined()
+    expect(update.session.input_audio_transcription).toBeUndefined()
+    expect(update.session.tools).toEqual((sessionUpdate(setup, 'longanqian').session as Record<string, unknown>).tools)
+  })
+
+  it('runs a call on a mock socket: a tool call, speech, no picture, and a keepalive without the voice', () => {
+    const sent: Record<string, any>[] = []
+    let clock = 0
+    const adapter = new QwenAdapter('longanqian', event => sent.push(event), () => 'id', () => clock, true)
+    adapter.send(setupMessage('qwen-audio-3.0-realtime-plus', 'Be brief.', 'longanqian', false) as Record<string, unknown>)
+    expect(sent[0].session.voice).toBe('longanqian')
+    expect(adapter.receive(JSON.stringify({ type: 'session.updated' }))).toBe(JSON.stringify({ setupComplete: {} }))
+    adapter.receive(JSON.stringify({ type: 'response.created' }))
+    adapter.receive(JSON.stringify({ type: 'response.output_item.added', item: { type: 'function_call', call_id: 'c1', name: 'start_job' } }))
+    const call = adapter.receive(JSON.stringify({ type: 'response.function_call_arguments.done', call_id: 'c1', arguments: '{"request":"weather"}' }))
+    expect(JSON.parse(call!).toolCall.functionCalls[0]).toEqual({ id: 'c1', name: 'start_job', args: { request: 'weather' } })
+    adapter.receive(JSON.stringify({ type: 'response.done', response: { status: 'completed' } }))
+    adapter.send(toolResponse('c1', 'start_job', { result: 'Sunny' }) as Record<string, unknown>)
+    expect(sent.slice(-2).map(e => e.type)).toEqual(['conversation.item.create', 'response.create'])
+    adapter.receive(JSON.stringify({ type: 'response.created' }))
+    expect(adapter.receive(JSON.stringify({ type: 'response.audio_transcript.delta', delta: '晴' }))).toContain('晴')
+    adapter.receive(JSON.stringify({ type: 'response.done' }))
+
+    const before = sent.length
+    adapter.send({ realtimeInput: { video: { mimeType: 'image/jpeg', data: 'AAAA' } } })
+    expect(sent.length).toBe(before)
+
+    clock = KEEPALIVE_MS
+    expect(adapter.keepAlive()).toBe(true)
+    const keepalive = sent[sent.length - 1]
+    expect(keepalive.type).toBe('session.update')
+    expect(keepalive.session.instructions).toBe(sent[0].session.instructions)
+    expect(keepalive.session.voice).toBeUndefined()
+    expect(keepalive.session.turn_detection).toBeUndefined()
   })
 })

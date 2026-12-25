@@ -157,6 +157,24 @@ export function writeLeftOut(profiles: string[]): void {
   } catch {
     // Kept for this window only.
   }
+  window.dispatchEvent(new Event(LEFT_OUT_EVENT))
+}
+
+/** Sent in this window when Show in All changes, so what reads it (the Inbox's profiles) reads it again. */
+export const LEFT_OUT_EVENT = 'conduit-left-out'
+
+/** Calls `changed` when Show in All changes in this window or another (its storage key); returns the unsubscribe. */
+export function onLeftOutChange(changed: () => void): () => void {
+  const again = (e: Event) => {
+    if (e instanceof StorageEvent && e.key !== null && e.key !== LEFT_OUT_KEY) return
+    changed()
+  }
+  window.addEventListener(LEFT_OUT_EVENT, again)
+  window.addEventListener('storage', again)
+  return () => {
+    window.removeEventListener(LEFT_OUT_EVENT, again)
+    window.removeEventListener('storage', again)
+  }
 }
 
 /**

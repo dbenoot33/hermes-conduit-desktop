@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { settle } from './hookHarness'
 import { namesHostFile } from '../src/renderer/src/state/text'
-import { joinedWithPaste, pastePreview, restagePaste, stagePaste } from '../src/renderer/src/state/attachments'
+import { attachmentLimitBytes, joinedWithPaste, pastePreview, restagePaste, setAttachmentLimitMB, stagePaste } from '../src/renderer/src/state/attachments'
 
 vi.mock('../src/renderer/src/gateway', () => ({ gateway: { http: async () => ({}) } }))
 
@@ -142,6 +142,53 @@ describe('a long paste in the composer can be opened and read', () => {
     await settle()
     expect(c.area().readOnly).toBe(true)
     expect([...c.editor()!.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Done'])
+    act(() => c.root.unmount())
+  })
+})
+
+// hermes-conduit#5326: a huge paste never fills the message box.
+describe('a huge paste in the composer', () => {
+  it('goes as one attachment, every character of it, on one line or many', async () => {
+    const c = await draw()
+    c.type(c.field(), 'See below')
+    const line = '{"symbol":"größe 漢 👩‍👩‍👧","offset":4096},'
+    const report = line.repeat(Math.ceil(790_608 / line.length))
+    const timeline = `${'t'.repeat(46)}\n`.repeat(616)
+    c.paste(report)
+    c.paste(timeline)
+    await settle()
+    expect(c.chips()).toHaveLength(2)
+    expect(c.field().value).toBe('See below')
+    act(() => c.host.querySelector<HTMLButtonElement>('button[aria-label="Send"]')!.click())
+    await settle()
+    const words = c.sent[0].attachments.map(a => new TextDecoder().decode(Uint8Array.from(atob(a.base64), ch => ch.charCodeAt(0))))
+    expect(words[0] === report).toBe(true)
+    expect(words[1] === timeline).toBe(true)
+    act(() => c.root.unmount())
+  })
+
+  it('is left out with a notice over the attachment limit, the message as it was', async () => {
+    setAttachmentLimitMB(8)
+    const c = await draw()
+    c.type(c.field(), 'See below')
+    c.paste('x'.repeat(attachmentLimitBytes() + 3))
+    await settle()
+    expect(c.field().value.length).toBe('See below'.length)
+    expect(c.chips()).toHaveLength(0)
+    expect(c.host.querySelector('.composer-notice')?.textContent).toContain('Pasted text is larger than the 8 MB attachment limit.')
+    // One that fits goes in as ever, and the notice goes.
+    c.paste(LONG)
+    await settle()
+    expect(c.chips()).toHaveLength(1)
+    expect(c.host.querySelector('.composer-notice')).toBeNull()
+    act(() => c.root.unmount())
+  })
+
+  it('leaves a short one to the field', async () => {
+    const c = await draw()
+    c.paste('a'.repeat(3000))
+    await settle()
+    expect(c.chips()).toHaveLength(0)
     act(() => c.root.unmount())
   })
 })

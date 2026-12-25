@@ -1,8 +1,8 @@
 {
   "name": "conduit-desktop",
   "productName": "Conduit",
-  "desktopName": "fr.collaborativeia",
-  "version": "1.2.0",
+"desktopName": "fr.collaborativeia",
+  "version": "1.2.5",
   "private": true,
   "description": "CollaborativeIA for Mac, Windows and Linux: a desktop client for Hermes Agent",
   "license": "MIT",
@@ -29,6 +29,7 @@
     "package:linux": "npm run build && electron-builder --linux --publish never"
   },
   "dependencies": {
+    "@noble/ciphers": "^1.3.0",
     "@tanstack/react-query": "5.108.7",
     "@vscode/codicons": "0.0.46-24",
     "class-variance-authority": "0.7.1",
@@ -40,6 +41,7 @@
     "radix-ui": "1.7.0",
     "tailwind-merge": "3.7.0",
     "tailwindcss": "4.3.3",
+    "undici": "7.30.2",
     "ws": "8.22.1"
   },
   "devDependencies": {

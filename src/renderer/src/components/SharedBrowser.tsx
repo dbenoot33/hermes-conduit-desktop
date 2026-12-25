@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { t } from '@shared/i18n'
 import { browserKey, drawnPageName, shownUrl, tabTitle, type BrowserBot, type BrowserPlace, type BrowserState, type BrowserTab } from '@shared/sharedBrowser'
-import { barLine, botAtWork, zoomChip, coverPoints, drawnBox, OVER_PAGE, reachesOver, useBrowserNote, useBrowserState } from '../state/sharedBrowser'
+import { barLine, botAtWork, botElsewhere, zoomChip, coverPoints, drawnBox, OVER_PAGE, reachesOver, useBrowserNote, useBrowserState } from '../state/sharedBrowser'
 import { Icon } from './icons'
 import { Orb } from './Orb'
 
@@ -137,7 +137,7 @@ export function SharedBrowserPanel({
   return (
     <aside className={ownWindow ? 'ws-panel sb-panel sb-window' : 'ws-panel sb-panel'} aria-label={t('Browser')}>
       {tabs}
-      <BrowserTabs state={state} onPick={id => command(key, { kind: 'activate', tabId: id })} onClose={id => command(key, { kind: 'close', tabId: id })} onNew={() => {
+      <BrowserTabs state={state} botName={botName} onPick={id => command(key, { kind: 'activate', tabId: id })} onClose={id => command(key, { kind: 'close', tabId: id })} onNew={() => {
         command(key, { kind: 'new' })
         address.current?.focus()
       }} />
@@ -224,7 +224,12 @@ export function SharedBrowserPanel({
       {state && barLine(state, active) === 'working' ? (
         <div className="sb-working" role="status">
           {botAtWork(state) ? <Orb state="searching" /> : <span className={state.paused ? 'sb-working-dot paused' : 'sb-working-dot'} />}
-          <span className="sb-working-text">{state.paused ? t('{agent} is paused here', { agent: botName }) : state.asking ? t('{agent} is waiting for your OK in the chat', { agent: botName }) : t('{agent} is working here', { agent: botName })}</span>
+          <span className="sb-working-text">{state.paused ? (botElsewhere(state) ? t('{bot} is paused in another tab', { bot: botName }) : t('{bot} is paused here', { bot: botName })) : state.asking ? t('{bot} is waiting for your OK in the chat', { bot: botName }) : botElsewhere(state) ? t('{bot} is working in another tab', { bot: botName }) : t('{bot} is working here', { bot: botName })}</span>
+          {botElsewhere(state) ? (
+            <button type="button" className="link" onClick={() => command(key, { kind: 'activate', tabId: botElsewhere(state)! })}>
+              {t('Show Tab')}
+            </button>
+          ) : null}
           <button type="button" className="link" onClick={() => command(key, { kind: 'pause', paused: !state.paused })}>
             {state.paused ? t('Resume') : t('Pause')}
           </button>
@@ -246,6 +251,13 @@ export function SharedBrowserPanel({
           <span>{note}</span>
           <button type="button" className="link" onClick={() => command(key, { kind: 'outside', tabId: active.id })}>
             {t('Open in Browser')}
+          </button>
+        </div>
+      ) : !note && active?.untrusted ? (
+        <div className="bench-note bench-note-action" role="status">
+          <span>{active.error}</span>
+          <button type="button" className="link" title={t('Until you quit CollaborativeIA')} onClick={() => command(key, { kind: 'trust', tabId: active.id, host: active.untrusted! })}>
+            {t('Open Anyway')}
           </button>
         </div>
       ) : note || active?.error ? (
@@ -287,12 +299,12 @@ export function SharedBrowserPanel({
   )
 }
 
-function BrowserTabs({ state, onPick, onClose, onNew }: { state: BrowserState | null; onPick: (id: string) => void; onClose: (id: string) => void; onNew: () => void }) {
+function BrowserTabs({ state, botName, onPick, onClose, onNew }: { state: BrowserState | null; botName: string; onPick: (id: string) => void; onClose: (id: string) => void; onNew: () => void }) {
   const tabs = state?.tabs ?? []
   return (
     <div className="sb-tabs" role="tablist" aria-label={t('Tabs')}>
       {tabs.map(tab => (
-        <BrowserTabButton key={tab.id} tab={tab} on={tab.id === state?.activeId} onPick={() => onPick(tab.id)} onClose={() => onClose(tab.id)} />
+        <BrowserTabButton key={tab.id} tab={tab} on={tab.id === state?.activeId} botName={botName} botHere={!!state?.botTabId && state.botTabId === tab.id} onPick={() => onPick(tab.id)} onClose={() => onClose(tab.id)} />
       ))}
       <button type="button" className="staged-remove sb-tab-new" aria-label={t('New Tab')} title={t('New Tab')} onClick={onNew}>
         <Icon name="plus" />
@@ -301,7 +313,7 @@ function BrowserTabs({ state, onPick, onClose, onNew }: { state: BrowserState | 
   )
 }
 
-function BrowserTabButton({ tab, on, onPick, onClose }: { tab: BrowserTab; on: boolean; onPick: () => void; onClose: () => void }) {
+function BrowserTabButton({ tab, on, botName, botHere, onPick, onClose }: { tab: BrowserTab; on: boolean; botName: string; botHere: boolean; onPick: () => void; onClose: () => void }) {
   const title = tabTitle(tab, t('New Tab'))
   return (
     <div
@@ -324,7 +336,11 @@ function BrowserTabButton({ tab, on, onPick, onClose }: { tab: BrowserTab; on: b
     >
       {tab.loading ? <span className="sb-tab-loading" aria-hidden="true" /> : null}
       <span className="sb-tab-title">{title}</span>
-      {tab.byBot ? <span className="sb-tab-bot" title={t('Opened by the agent')} aria-label={t('Opened by the agent')} /> : null}
+      {botHere ? (
+        <span className="sb-tab-bot using" title={t('{bot} is using this tab', { bot: botName })} aria-label={t('{bot} is using this tab', { bot: botName })} />
+      ) : tab.byBot ? (
+        <span className="sb-tab-bot" title={t('Opened by the agent')} aria-label={t('Opened by the agent')} />
+      ) : null}
       <button
         type="button"
         className="sb-tab-close"

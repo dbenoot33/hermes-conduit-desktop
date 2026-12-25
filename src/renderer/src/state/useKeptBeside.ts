@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 
 /**
  * The workstream open in a Bot Chat's Work panel, kept for that Bot Chat
@@ -11,9 +11,13 @@ export function useKeptBeside<Chat>(host: string | null | undefined, chatId: str
   const [beside, setBeside] = useState<Chat | null>(null)
   const kept = useRef(new Map<string, Chat>())
   const key = host && chatId ? `${host}\n${chatId}` : null
-  useLayoutEffect(() => {
+  // Taken up as the chat changes, not in an effect after it: one draw without it, while the bot's work is still being
+  // read, had the side panel close and slide back in on every return to the chat.
+  const [shownFor, setShownFor] = useState(key)
+  if (shownFor !== key) {
+    setShownFor(key)
     setBeside(key ? (kept.current.get(key) ?? null) : null)
-  }, [key])
+  }
   const keep = useCallback(
     (next: Chat | null) => {
       setBeside(next)

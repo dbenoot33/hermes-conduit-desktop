@@ -417,6 +417,12 @@ describe('a chat opened on its newest stored page (desktop#291)', () => {
 describe('the stored page before the drawn rows (desktop#291)', () => {
   const http = async (_method: 'GET', path: string) => ({ messages: pages[Number(/offset=(\d+)/.exec(path)?.[1] ?? 0)] ?? [] })
 
+  it('reads back to the prompt through a full page of progress notes', async () => {
+    pages[0] = page(2, 500).map(row => ({ ...row, role: 'assistant', content: '', display_commentary: ['Checking'] }))
+    pages[500] = [{ role: 'user', content: 'Start' }]
+    expect((await newestPages(http, 'big')).rows[0]).toMatchObject({ role: 'user', content: 'Start' })
+  })
+
   it('says whether the newest read reached the first row', async () => {
     pages[0] = page(201, 500)
     expect((await newestPages(http, 'big')).more).toBe(true)

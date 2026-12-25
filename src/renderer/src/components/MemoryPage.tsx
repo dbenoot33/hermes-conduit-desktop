@@ -278,7 +278,7 @@ function PauseDelegation() {
         </div>
       ) : failed ? (
         <div className="pset-row">
-          <span className="meta">{t("This Hermes can't pause delegation, or Conduit isn't connected.")}</span>
+          <span className="meta">{t("This Hermes can't pause delegation, or CollaborativeIA isn't connected.")}</span>
           <button className="secondary" onClick={() => void read()}>
             {t('Try Again')}
           </button>

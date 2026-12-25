@@ -1,6 +1,7 @@
 import { t } from '@shared/i18n'
 import type { PcControlState } from '@shared/ipc'
 import { pcAllowed } from '@shared/pcControl'
+import { TalkControlSetting } from './TalkControlSetting'
 
 /**
  * Settings › Browser & this computer › Control from Hermes: bots drive this computer from wherever
@@ -41,7 +42,12 @@ export function PcControlSetting({ state, bots, host }: { state: PcControlState 
             <input type="checkbox" role="switch" checked={state.on} onChange={e => set({ on: e.target.checked })} />
             {t('Agents you pick can see this screen, click and type, wherever their Hermes runs')}
           </label>
-          <p className="meta">{t('Each chat asks you here first. A bar on top of your screen shows while an agent is in control, with Stop ({keys}).', { keys: state.platform === 'mac' ? '⌘⌥⇧S' : 'Ctrl+Alt+Shift+S' })}</p>
+          <p className="meta">{t('Each chat asks you here first. A bar on top of your screen shows while a agent is in control, with Stop ({keys}).', { keys: state.platform === 'mac' ? '⌘⌥⇧S' : 'Ctrl+Alt+Shift+S' })}</p>
+          {state.platform === 'mac' && (
+            <p className="meta">
+              {t('The first time a agent uses this Mac, Cua Driver, which runs its actions, asks for Accessibility and Screen Recording in System Settings › Privacy & Security.')}
+            </p>
+          )}
           {state.platform === 'linux' && (
             <p className="meta">
               {t('On Linux, agents see X11 and XWayland windows; an app that draws only through Wayland isn’t visible. The driver needs AT-SPI, and libxi6 on a minimal install.')}
@@ -92,6 +98,7 @@ export function PcControlSetting({ state, bots, host }: { state: PcControlState 
             </dd>
           </>
         )}
+        {state.on && state.driver === 'ready' && <TalkControlSetting key={host} host={host} />}
       </dl>
     </section>
   )

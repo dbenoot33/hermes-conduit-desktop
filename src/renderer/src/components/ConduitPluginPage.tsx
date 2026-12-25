@@ -6,11 +6,14 @@ import {
   REPOSITORY,
   STEP_COUNT,
   canUpdateHere,
+  heldVersion,
+  offeredVersion,
   parseChangelog,
   releaseNotes,
   restartPending,
   runningVersion,
   serves,
+  stashedEditsNote,
   stepNumber,
   updateAvailable,
   type ChangeKind,
@@ -35,6 +38,8 @@ import {
   type HostPluginRow
 } from '../state/otherHostsPluginUpdate'
 import type { KeptHost } from '@shared/ipc'
+import { onChannelTold, pickChannelHere, shownChannel, type ChannelChoice } from '../state/pluginChannel'
+import { Select } from './Select'
 import { SettingsBack } from './SettingsBack'
 
 function featureTitle(id: string): string {
@@ -56,7 +61,7 @@ function featureTitle(id: string): string {
     case 'encryptedNotifications':
       return t('Encrypted notifications')
     case 'pairing':
-      return t('Pairing from Conduit')
+      return t('Pairing from CollaborativeIA')
     case 'hermesCalls':
       return t('Calls from Hermes')
     case 'agentSettings':
@@ -64,7 +69,7 @@ function featureTitle(id: string): string {
     case 'healthSync':
       return t('Health data')
     default:
-      return t('Updates from Conduit')
+      return t('Updates from CollaborativeIA')
   }
 }
 
@@ -89,7 +94,7 @@ function degradedText(code: string): string {
       "A workstream that a Hermes restart stops stays interrupted instead of picking up again, because the plugin couldn't find how this Hermes stops its turns."
     )
   if (code === 'workspace-files') return t("The Folder is closed: Hermes couldn't say which folder it keeps files in. Check the files settings on the host.")
-  return t("The plugin reports a limit on this host that this version of Conduit doesn't know ({code}).", { code })
+  return t("The plugin reports a limit on this host that this version of CollaborativeIA doesn't know ({code}).", { code })
 }
 
 const kindTitle = (kind: ChangeKind) => (kind === 'security' ? t('Security fixes') : kind === 'fixes' ? t('Fixes') : t('New and improved'))
@@ -109,7 +114,7 @@ export function ConduitPluginPage({ onBack }: { onBack: () => void }) {
   useMouseBack(onBack)
   const [status, setStatus] = useState<PluginStatus>({ state: 'unknown' })
   const [checking, setChecking] = useState(true)
-  const [release, setRelease] = useState<PluginRelease>({ version: null, changelog: null })
+  const [release, setRelease] = useState<PluginRelease>({ version: null, stable: null, changelog: null })
   const [confirming, setConfirming] = useState(false)
   const [showsCommands, setShowsCommands] = useState(false)
   const [, tick] = useState(0)
@@ -134,6 +139,8 @@ export function ConduitPluginPage({ onBack }: { onBack: () => void }) {
       .then(setRelease)
       .catch(() => undefined)
   }, [refresh])
+  // Told which versions to install: what it keeps now decides what's on offer.
+  useEffect(() => onChannelTold(host => void (host === own && refresh())), [own, refresh])
   useEffect(() => {
     if (current.phase !== 'updating') return
     const timer = setInterval(() => tick(n => n + 1), 1000)
@@ -149,7 +156,10 @@ export function ConduitPluginPage({ onBack }: { onBack: () => void }) {
     if (status.state === 'missing' || current.phase === 'failed') setShowsCommands(true)
   }, [status.state, current.phase])
 
+  // The newest one, and what an update brings here: a host on Stable versions only stays on its own.
   const latest = release.version
+  const offered = offeredVersion(status, latest)
+  const update = (acceptScan = false) => void runUpdate(() => void refresh(), acceptScan, latest, undefined, heldVersion(status))
   useEffect(() => {
     // A finished outcome a later report settles goes, its own and one brought home, as the phone's do (hermes-conduit#3477).
     if (status.state !== 'reported') return
@@ -161,7 +171,7 @@ export function ConduitPluginPage({ onBack }: { onBack: () => void }) {
   const managed = status.state === 'reported' && status.managedBy !== null
   const running = runningVersion(status)
   const notes =
-    available && latest ? releaseNotes(parseChangelog(release.changelog), running ?? (status.state === 'reported' ? status.version : null), latest) : null
+    available && offered ? releaseNotes(parseChangelog(release.changelog), running ?? (status.state === 'reported' ? status.version : null), offered) : null
   const canUpdate = canUpdateHere(status)
   const showsAction = current.phase !== 'updating' && !farBusy && (available || restart)
 
@@ -170,7 +180,7 @@ export function ConduitPluginPage({ onBack }: { onBack: () => void }) {
       return checking ? t("Checking this dashboard's notifier…") : t("Couldn't reach this dashboard's notifier. Open this page again to retry.")
     if (status.state === 'missing')
       return t("Missing or out of date on this dashboard's host, so features like taking chats over from Hermes Desktop won't work.")
-    if (available && latest) return t('Version {version} is available.', { version: latest })
+    if (available && offered) return t('Version {version} is available.', { version: offered })
     if (restart) return t('The new plugin is on the host. Hermes needs a restart to use it.')
     if (managed)
       return status.managedBy ? t('{name} keeps the plugin up to date.', { name: status.managedBy }) : t("This dashboard's host keeps the plugin up to date.")
@@ -180,17 +190,17 @@ export function ConduitPluginPage({ onBack }: { onBack: () => void }) {
   const confirmText = managed
     ? t('The new plugin is already on the host. Hermes restarts its gateway and dashboard to run it, once running chats finish.')
     : t(
-        "Hermes updates the plugin on the host, then restarts its gateway and dashboard once running chats finish. You can close Conduit: you'll get a notification when it's done."
+        "Hermes updates the plugin on the host, then restarts its gateway and dashboard once running chats finish. You can close CollaborativeIA: you'll get a notification when it's done."
       )
 
   return (
     <div className="pset">
       <div className="pulse-head">
         <SettingsBack onBack={onBack} />
-        <h1>{t('Conduit plugin')}</h1>
+        <h1>{t('CollaborativeIA plugin')}</h1>
       </div>
       <p className="meta">
-        {t("The plugin on your Hermes host serves Conduit's notifications, live voice, calls from Hermes and more. Each dashboard's host has its own copy.")}
+        {t("The plugin on your Hermes host serves CollaborativeIA's notifications, live voice, calls from Hermes and more. Each dashboard's host has its own copy.")}
       </p>
 
       <section className="pset-section">
@@ -243,7 +253,7 @@ export function ConduitPluginPage({ onBack }: { onBack: () => void }) {
             {confirming ? (
               <div className="plugin-confirm">
                 <p>
-                  <strong>{managed || (restart && !available) ? t('Finish the update?') : t('Update the Conduit plugin?')}</strong>
+                  <strong>{managed || (restart && !available) ? t('Finish the update?') : t('Update the CollaborativeIA plugin?')}</strong>
                 </p>
                 <p className="meta">{confirmText}</p>
                 <div className="pset-actions">
@@ -254,7 +264,7 @@ export function ConduitPluginPage({ onBack }: { onBack: () => void }) {
                     className="primary"
                     onClick={() => {
                       setConfirming(false)
-                      void runUpdate(() => void refresh(), false, latest)
+                      update()
                     }}
                   >
                     {managed || (restart && !available) ? t('Restart Hermes') : t('Update and Restart Hermes')}
@@ -263,7 +273,7 @@ export function ConduitPluginPage({ onBack }: { onBack: () => void }) {
               </div>
             ) : (
               <button className="primary" disabled={!canUpdate} onClick={() => setConfirming(true)}>
-                {restart && !available ? t('Finish Update') : t('Update to {version}', { version: latest ?? '' })}
+                {restart && !available ? t('Finish Update') : t('Update to {version}', { version: offered ?? '' })}
               </button>
             )}
             {!canUpdate ? <p className="meta">{t('Update Hermes, or run the commands under Do it manually.')}</p> : null}
@@ -273,7 +283,7 @@ export function ConduitPluginPage({ onBack }: { onBack: () => void }) {
           state={current}
           capabilities={status.state === 'reported' ? status.capabilities : null}
           onDismiss={() => setUpdate({ phase: 'idle' })}
-          onAcceptScan={canUpdate ? () => void runUpdate(() => void refresh(), true, latest) : null}
+          onAcceptScan={canUpdate ? () => update(true) : null}
         />
         {farHere && farHere.update.phase !== 'idle' ? (
           <UpdateRow
@@ -290,8 +300,10 @@ export function ConduitPluginPage({ onBack }: { onBack: () => void }) {
       <OtherDashboards
         latest={latest}
         thisNeedsUpdate={canUpdate && current.phase !== 'updating' && !farBusy && current.phase !== 'scanHeld' && (available || restart)}
-        onUpdateThis={() => void runUpdate(() => void refresh(), false, latest)}
+        onUpdateThis={() => update()}
       />
+
+      <PluginUpdates status={status} managed={managed} />
 
       {status.state === 'reported' ? (
         <section className="pset-section">
@@ -315,7 +327,7 @@ export function ConduitPluginPage({ onBack }: { onBack: () => void }) {
         <section className="pset-section">
           <h2>{t('Do it manually')}</h2>
           <details open={showsCommands} onToggle={e => setShowsCommands((e.target as HTMLDetailsElement).open)}>
-            <summary className="meta">{t("Run these on the dashboard's host when Conduit can't update it, such as on an older Hermes.")}</summary>
+            <summary className="meta">{t("Run these on the dashboard's host when CollaborativeIA can't update it, such as on an older Hermes.")}</summary>
             <ol className="plugin-commands">
               <li>
                 <span>{status.state === 'missing' ? t('Install the notifier') : t('Update the notifier')}</span>
@@ -331,6 +343,45 @@ export function ConduitPluginPage({ onBack }: { onBack: () => void }) {
         </section>
       ) : null}
     </div>
+  )
+}
+
+/** Which versions this Hermes installs, the phone's Update notices without its notices, which this app doesn't have (state/pluginChannel.ts). */
+function PluginUpdates({ status, managed }: { status: PluginStatus; managed: boolean }) {
+  // What was picked here, until the plugin says what it keeps.
+  const [picked, setPicked] = useState<ChannelChoice | null>(null)
+  useEffect(() => setPicked(null), [status])
+  const held = heldVersion(status)
+  const shown = picked ?? shownChannel(status)
+  // Stable just picked, and its Hermes hasn't answered yet: nothing to say of it so far. None without a plugin either.
+  const says = managed || (status.state === 'reported' && (shown === 'latest' || !!held || !status.channel))
+  return (
+    <section className="pset-section">
+      <h2>{t('Plugin updates')}</h2>
+      <div className="pset-row">
+        <span data-setting="plugin.updates">{t('Versions to install')}</span>
+        <Select
+          value={shown}
+          onChange={next => {
+            setPicked(next as ChannelChoice)
+            pickChannelHere(next as ChannelChoice)
+          }}
+          aria-label={t('Versions to install')}
+        >
+          <option value="stable">{t('Stable versions only')}</option>
+          <option value="latest">{t('Every new version')}</option>
+        </Select>
+      </div>
+      {says && <p className="meta">
+        {managed
+          ? t("This dashboard's host keeps the plugin up to date, so this choice is for your other dashboards.")
+          : shown === 'latest'
+            ? t("On this dashboard, Hermes' own nightly plugin update brings the newest version.")
+            : held
+              ? t("On this dashboard, Hermes' own nightly plugin update stops at {version} until you update CollaborativeIA.", { version: held })
+              : t("Stable versions only stays on the plugin version that came with your CollaborativeIA. This dashboard's plugin needs one update first; until then Hermes installs the newest.")}
+      </p>}
+    </section>
   )
 }
 
@@ -361,7 +412,8 @@ function UpdateRow({
       title = stepTitle(state.step, state.chats)
       break
     case 'updated':
-      title = state.version ? t('Conduit plugin {version} is ready', { version: state.version }) : t('The Conduit plugin is up to date')
+      title = state.version ? t('CollaborativeIA plugin {version} is ready', { version: state.version }) : t('The CollaborativeIA plugin is up to date')
+      if (state.stashedEdits) detail = stashedEditsNote()
       tone = 'ok'
       break
     case 'needsDashboardRestart':
@@ -380,7 +432,7 @@ function UpdateRow({
       tone = 'warn'
       break
     case 'failed':
-      title = t("Couldn't update the Conduit plugin")
+      title = t("Couldn't update the CollaborativeIA plugin")
       detail = state.detail
       tone = 'bad'
       break
@@ -458,6 +510,7 @@ function OtherDashboards({ latest, thisNeedsUpdate, onUpdateThis }: { latest: st
     // Asked on every visit, and as each one connects; a run going reads it when it ends.
     for (const host of liveKey ? liveKey.split('\n') : []) if (!hostUpdateRunning(host)) void readHostPlugin(host, latest)
   }, [liveKey, latest])
+  useEffect(() => onChannelTold(host => void (host !== own && !hostUpdateRunning(host) && readHostPlugin(host, latest))), [own, latest])
   const keptKey = kept.map(h => h.url).join('\n')
   // The one on screen keeps a row it brought home (a run started before the switch).
   useEffect(() => forgetHostPluginRows([...(keptKey ? keptKey.split('\n') : []), own]), [keptKey, own])
@@ -528,6 +581,7 @@ function OtherDashboardRow({ host, row, latest }: { host: KeptHost; row: HostPlu
   const status = row?.status ?? { state: 'unknown' as const }
   const update = row?.update ?? { phase: 'idle' as const }
   const available = updateAvailable(status, latest)
+  const offered = offeredVersion(status, latest)
   const restart = restartPending(status)
   const running = runningVersion(status)
   const canUpdate = host.state === 'live' && canUpdateHere(status)
@@ -540,7 +594,7 @@ function OtherDashboardRow({ host, row, latest }: { host: KeptHost; row: HostPlu
     if (host.state !== 'live') return keptStateLabel(host.state)
     if (status.state === 'unknown') return row?.checking ? t("Checking this dashboard's notifier…") : t("Couldn't reach this dashboard's notifier.")
     if (status.state === 'missing') return t('Missing or out of date on this host. Open this dashboard to install it.')
-    if (available && latest) return t('Version {version} is available.', { version: latest })
+    if (available && offered) return t('Version {version} is available.', { version: offered })
     if (restart) return t('The new plugin is on the host. Hermes needs a restart to use it.')
     if (status.managedBy !== null)
       return status.managedBy ? t('{name} keeps the plugin up to date.', { name: status.managedBy }) : t("This dashboard's host keeps the plugin up to date.")
@@ -564,13 +618,13 @@ function OtherDashboardRow({ host, row, latest }: { host: KeptHost; row: HostPlu
         confirming ? (
           <div className="plugin-confirm">
             <p>
-              <strong>{restart && !available ? t('Finish the update?') : t('Update the Conduit plugin?')}</strong>
+              <strong>{restart && !available ? t('Finish the update?') : t('Update the CollaborativeIA plugin?')}</strong>
             </p>
             <p className="meta">
               {status.state === 'reported' && status.managedBy !== null
                 ? t('The new plugin is already on the host. Hermes restarts its gateway and dashboard to run it, once running chats finish.')
                 : t(
-                    "Hermes updates the plugin on the host, then restarts its gateway and dashboard once running chats finish. You can close Conduit: you'll get a notification when it's done."
+                    "Hermes updates the plugin on the host, then restarts its gateway and dashboard once running chats finish. You can close CollaborativeIA: you'll get a notification when it's done."
                   )}
             </p>
             <div className="pset-actions">
@@ -590,7 +644,7 @@ function OtherDashboardRow({ host, row, latest }: { host: KeptHost; row: HostPlu
           </div>
         ) : (
           <button className="secondary" disabled={!canUpdate} onClick={() => setConfirming(true)}>
-            {restart && !available ? t('Finish Update') : t('Update to {version}', { version: latest ?? '' })}
+            {restart && !available ? t('Finish Update') : t('Update to {version}', { version: offered ?? '' })}
           </button>
         )
       ) : null}

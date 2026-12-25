@@ -72,7 +72,7 @@ function ApprovalCard({ request, chatTitle, arrives = false }: CardProps) {
   }
 
   return (
-    <section className="ask" aria-label={t('Approval needed')} aria-live="off">
+    <section className="ask" data-request aria-label={t('Approval needed')} aria-live="off">
       <header className="ask-head">
         <span className="ask-icon">
           <Icon name="code" />
@@ -151,7 +151,7 @@ function ClarifyCard({ request, chatTitle, arrives = false }: CardProps) {
   }
 
   return (
-    <section className="ask" aria-label={t('Question from Hermes')} aria-live="off">
+    <section className="ask" data-request aria-label={t('Question from Hermes')} aria-live="off">
       <header className="ask-head">
         <span className="ask-icon">
           <Icon name="chats" />
@@ -336,7 +336,7 @@ function InputPromptCard({ request, view, chatTitle, arrives = false }: CardProp
   }
 
   return (
-    <section className="ask input-ask" aria-label={view.title} aria-live="off">
+    <section className="ask input-ask" data-request aria-label={view.title} aria-live="off">
       <header className="ask-head">
         <span className="ask-icon">
           <Icon name="lock" />

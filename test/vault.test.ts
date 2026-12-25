@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { draftRequest, emptyDraft, itemDetails, normalizedOrigin, sourceStatus, vaultItems, vaultSources } from '../src/renderer/src/state/vault'
+import { canEdit, draftRequest, emptyDraft, itemDetails, itemDraft, normalizedOrigin, sourceStatus, updateParams, vaultItems, vaultSources } from '../src/renderer/src/state/vault'
 
 describe('normalizedOrigin', () => {
   it('keys a site by scheme and host', () => {
@@ -41,6 +41,56 @@ describe('draftRequest', () => {
     const address = { ...emptyDraft(), kind: 'address' as const, label: 'Home', addressLine1: '1 Main St', city: 'Town', postalCode: '123', country: 'US' }
     expect(draftRequest(address).ok).toBe(true)
     expect(draftRequest({ ...address, city: ' ' }).ok).toBe(false)
+  })
+})
+
+describe('editing a saved item (5065)', () => {
+  const [login, card, manager, newKind, older] = vaultItems({
+    items: [
+      { id: '1', kind: 'login', label: 'Work', origin: 'https://github.com', identifier: 'me', identifier_type: 'username', backend: 'local', revision: 2 },
+      { id: '2', kind: 'payment', label: 'Visa', origin: 'https://shop.com', backend: 'local', revision: 0 },
+      { id: '3', kind: 'login', label: 'Bank', origin: 'https://bank.com', identifier: 'me', backend: 'bitwarden' },
+      { id: '4', kind: 'passkey', label: 'Key', backend: 'local' },
+      { id: '5', kind: 'login', label: 'Old', origin: 'https://old.com', identifier: 'me@x.org', identifier_type: 'email', backend: 'local' }
+    ]
+  }) as [never, never, never, never, never]
+  const saved = (item: never, change: object) => {
+    const outcome = draftRequest({ ...itemDraft(item), ...change }, true)
+    if (!outcome.ok) throw new Error(outcome.problem)
+    return updateParams(item, outcome.request)
+  }
+
+  it("edits Hermes' own items of a kind the form knows", () => {
+    expect([login, card, manager, newKind].map(canEdit)).toEqual([true, true, false, false])
+  })
+  it('opens on what Hermes describes and leaves out the secrets left blank', () => {
+    expect(itemDraft(login)).toMatchObject({ label: 'Work', origin: 'https://github.com', identifierType: 'username', identifier: 'me', password: '', otpSecret: '' })
+    expect(saved(login, { label: 'Home' })).toEqual({
+      id: '1',
+      label: 'Home',
+      origin: 'https://github.com',
+      secret: { identifier_type: 'username', identifier: 'me' },
+      expected_revision: 2
+    })
+    expect(saved(login, { password: 'new ' }).secret.password).toBe('new ')
+  })
+  it('sends no revision to a Hermes that gives none', () => {
+    expect(saved(older, {})).not.toHaveProperty('expected_revision')
+  })
+  it('still needs what a login or a card can not do without', () => {
+    expect(draftRequest({ ...itemDraft(login), identifier: ' ' }, true).ok).toBe(false)
+    expect(draftRequest({ ...itemDraft(login), origin: '' }, true).ok).toBe(false)
+    expect(draftRequest({ ...itemDraft(card), cardNumber: '42x' }, true).ok).toBe(false)
+    expect(draftRequest({ ...itemDraft(card), expMonth: '3' }, true).ok).toBe(false)
+  })
+  it("changes a card's expiry alone, and clears its site", () => {
+    expect(saved(card, { expMonth: '3', expYear: '30', origin: '' })).toEqual({
+      id: '2',
+      label: 'Visa',
+      origin: '',
+      secret: { exp_month: '03', exp_year: '30' },
+      expected_revision: 0
+    })
   })
 })
 

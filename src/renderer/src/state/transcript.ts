@@ -3,7 +3,7 @@
  * `session.resume`, then the live turn's events folded in as they arrive.
  * Pure functions, so the tests can play a turn's events through them.
  */
-import { cleanUserText, isContextEngineSummary, withoutCompaction, type Attachment } from './text'
+import { cleanUserText, isContextEngineSummary, joinClipParts, liftClipHints, withoutCompaction, type Attachment } from './text'
 
 export { isContextEngineSummary, withoutCompaction }
 import { isPlanTool, parsePlan, type Plan } from './plan'
@@ -14,13 +14,23 @@ import { isQuestion } from './stepSummaries'
 import { SHOW_TOOL, boardFrom, type Board } from './boards'
 import { appliedOver, connectionFrom, type ConnectionCard } from './connections'
 import { TIMELINE_KINDS, delegationReport, timelineNotice, type DelegationEntry } from './timeline'
-import { silenceShown, streamShown } from './silence'
+import { silenceShown, streamShown, withoutLead } from './silence'
 import { shownToolName } from './liveDoing'
+import { lookedAt } from './lookedAt'
+import { connectorEvent, type ConnectorEvent } from './connectorEvents'
+import { handoffNote, type HandoffNote } from './handoffNotes'
+import { askAnswer, askStatus, holdsNote, peerFact, quotedWords, steerWords, withoutNewerRule, withoutTracking, workResultNote, type WorkResultNote } from './workNotes'
+import { isAutomated, type QueuedPrompt } from './chatQueue'
+import { inboundDMRow } from './inboundDMAuthor'
 
 export interface UserItem {
   kind: 'user'
   key: string
   text: string
+  /** The row's exact words where the bubble shows fewer, kept only for one Conduit may have written: its proof counts them. */
+  carrier?: string
+  /** A clip marker survived without a playable file. It still isn't a typed-only turn. */
+  clipRemnant?: true
   /** Files and links the message named on its first lines. */
   attachments?: Attachment[]
   at?: number
@@ -28,6 +38,12 @@ export interface UserItem {
   pending?: boolean
   /** Hermes took it into a running turn (Steer): part of that turn, not the start of a new one. */
   steer?: true
+  /**
+   * A stored row the gateway brought in, not a client's submission (inboundDMAuthor.ts): in a
+   * gateway direct message it takes the other writer's name, so their words don't read as the
+   * operator's. Never a live row, and never one whose payload carried no evidence to check.
+   */
+  inbound?: true
   /** Its stored row, which the agent's reaction names. */
   rowId?: number
   /** The agent's tapbacks on it (Hermes' display_metadata.reactions), drawn as the phone does (issue 1020). */
@@ -35,6 +51,14 @@ export interface UserItem {
 }
 
 export interface AssistantItem {
+  /** The source row key for a projected progress note. Not itself a reply or reaction target. */
+  commentaryOf?: string
+  /**
+   * Words said on the way to more work: live, Hermes' `message.interim`; in history, a row whose tool calls
+   * came next. Fold progress notes (runs.ts) folds it; everywhere else the row is a reply like any other.
+   * `whole` came at once, not streamed, so the turn's own answer may still come whole too.
+   */
+  interim?: 'streamed' | 'whole'
   kind: 'assistant'
   key: string
   text: string
@@ -46,6 +70,8 @@ export interface AssistantItem {
   rowId?: number
   /** Tapbacks on it, yours and the agent's, in the order they came (Hermes' display_metadata.reactions). */
   reactions?: Reaction[]
+  /** Hermes' own turn duration in seconds (`_turnDuration`), for the worked row. */
+  turnDuration?: number
 }
 
 /** One reaction on a reply: one per author, the same emoji again takes it back (Hermes' Tapback rules). */
@@ -96,7 +122,7 @@ export function applyingReaction(reactions: readonly Reaction[], emoji: string |
 /** What a reaction on `key` addresses: its row, or the newest reply while no turn writes newer rows; null when it can't be named yet. */
 export function reactionTarget(state: TranscriptState, key: string): { row_id: number } | { newest_role: 'assistant' } | null {
   const item = state.items.find(i => i.key === key)
-  if (!item || item.kind !== 'assistant' || !item.text.trim()) return null
+  if (!item || item.kind !== 'assistant' || item.commentaryOf || !item.text.trim()) return null
   if (item.rowId) return { row_id: item.rowId }
   const newest = [...state.items].reverse().find(i => i.kind === 'assistant')
   return !state.running && !state.newestUndrawn && newest?.key === key ? { newest_role: 'assistant' } : null
@@ -145,6 +171,8 @@ export interface ToolItem {
   /** The call's arguments and result, cut to a readable length, for the card's details. */
   args?: string
   result?: string
+  /** The picture the call looked at: a path on the Hermes host or a web address (lookedAt.ts). */
+  picture?: string
   /** The call is known to have taken no arguments (an envelope that names its tool and gives none), unlike arguments not read yet. */
   noArgs?: true
 }
@@ -182,6 +210,8 @@ export function onUserComputer(args: unknown): boolean {
     return false
   }
 }
+
+const withPicture = (picture: string | undefined): { picture?: string } => (picture ? { picture } : {})
 
 export function toolDetail(value: unknown, limit = 4000): string | undefined {
   if (value == null) return undefined
@@ -290,6 +320,27 @@ export interface CronReportItem {
   at?: number
 }
 
+/** An email or chat message one of the bot's event rules brought to its Bot Chat (Edit Bot > Events), notice or turn. */
+export interface ConnectorEventItem extends ConnectorEvent {
+  kind: 'event'
+  key: string
+  at?: number
+}
+
+/** A one-way handoff another bot's chat passed to this Bot Chat, or its receipt in the source chat (W13). */
+export interface HandoffItem extends HandoffNote {
+  kind: 'handoff'
+  key: string
+  at?: number
+}
+
+/** A finished workstream's result, posted in its Bot Chat: not something the user or the bot wrote. */
+export interface WorkResultItem extends WorkResultNote {
+  kind: 'result'
+  key: string
+  at?: number
+}
+
 /** A workstream's first message, the brief its coordinating bot wrote (the plugin's WORKER_PROMPT): not something the user typed. */
 export interface BriefItem {
   kind: 'brief'
@@ -302,6 +353,8 @@ export interface BriefItem {
   words?: string
   /** What the bot passed on after the brief (the plugin's FOLLOW_UP), drawn as its note rather than the brief. */
   followUp?: true
+  /** Another bot's answer to what this work asked it; `bot` is the one that answered. */
+  answer?: true
   at?: number
 }
 
@@ -332,6 +385,9 @@ export type TranscriptItem =
   | OutputItem
   | ReviewItem
   | CronReportItem
+  | ConnectorEventItem
+  | HandoffItem
+  | WorkResultItem
   | BriefItem
   | DelegationItem
   | CallItem
@@ -368,6 +424,10 @@ export function cronReport(raw: string): { job: string; report: string; acted?: 
 
 const BRIEF_OPENING = "You're working on a task for "
 const BRIEF_TASK = '\n\nTask:\n'
+const MANAGED_TASK = '\n\nOriginal assignment (later direction may amend it):\n'
+/** In the first line of every brief in the new way of working, and how each closes. */
+const MANAGED_OPENING = 'Use work_ask(bot,text) only for scoped dependencies'
+const MANAGED_RULES = '\n\nAssignment runtime: '
 /** Where the plugin's go-ahead rules begin, after the task. */
 const BRIEF_RULES = ["\nBefore a step that can't be undone", "\nHermes' approvals decide which steps"]
 const BRIEF_WORDS = "\n\nThe user's message that "
@@ -378,17 +438,27 @@ export function workstreamBrief(raw: string): { bot: string; task: string; words
   if (!text.startsWith(BRIEF_OPENING)) return null
   // The user's words are quoted last, right before the task: their own "Task:" lines stay inside the quote.
   // A quote is read only ahead of the first ordinary mark: one in the task is the task's own text.
-  const first = text.indexOf(BRIEF_TASK)
-  if (first < 0) return null
+  // A brief in the new way of working says so in its first line, so a "Task:" in the notes above its task isn't its mark.
+  // Otherwise whichever mark comes first: the other one is then the task's own words.
+  const marks = text.split('\n', 1)[0]!.includes(MANAGED_OPENING) ? [MANAGED_TASK] : [MANAGED_TASK, BRIEF_TASK]
+  const earliest = (before: string, from = 0) =>
+    marks
+      .map(marker => ({ marker, at: text.indexOf(before + marker, from) }))
+      .filter(m => m.at >= 0)
+      .sort((a, b) => a.at - b.at)[0]
+  const plain = earliest('')
+  if (!plain) return null
+  const first = plain.at
   const quoted = text.indexOf(BRIEF_WORDS)
-  const afterQuote = quoted >= 0 && quoted < first ? text.indexOf('»' + BRIEF_TASK, quoted) : -1
-  const mark = afterQuote >= 0 ? afterQuote + 1 : first
+  const afterQuote = quoted >= 0 && quoted < first ? earliest('»', quoted) : undefined
+  const mark = afterQuote ? afterQuote.at + 1 : first
+  const { marker } = afterQuote ?? plain
   const head = text.slice(BRIEF_OPENING.length, mark)
   const comma = head.indexOf(', who coordinates')
   if (comma < 0) return null
   const bot = head.slice(0, comma).trim()
-  let task = text.slice(mark + BRIEF_TASK.length)
-  const rules = BRIEF_RULES.map(r => task.indexOf(r)).filter(i => i >= 0)
+  let task = text.slice(mark + marker.length)
+  const rules = [...BRIEF_RULES, '\nDirection order: current user instructions supersede', MANAGED_RULES].map(r => task.indexOf(r)).filter(i => i >= 0)
   if (rules.length) task = task.slice(0, Math.min(...rules))
   task = task.trim()
   if (!bot || !task) return null
@@ -417,36 +487,154 @@ export function coordinatorFollowUp(raw: string): { bot: string; task: string; w
   const head = text.slice(0, end)
   if (!head.endsWith(FOLLOW_UP_HEAD)) return null
   const bot = head.slice(0, -FOLLOW_UP_HEAD.length).trim()
-  let task = text.slice(end + 1).trimEnd()
+  let task = withoutNewerRule(text.slice(end + 1)).trimEnd()
   let words: string | undefined
   // The plugin quotes the user's message last, in «»: one earlier in the text is the bot's own.
   const quoted = task.lastIndexOf(BRIEF_WORDS)
   const open = quoted >= 0 ? task.indexOf('«', quoted) : -1
   if (open >= 0 && task.endsWith('»')) {
-    words = task.slice(open + 1, -1).trim() || undefined
+    words = quotedWords(task.slice(open + 1, -1)) || undefined
     task = task.slice(0, quoted)
   }
-  task = task.trim()
+  task = withoutTracking(task).trim()
   if (!bot || !task) return null
   return words ? { bot, task, words } : { bot, task }
 }
 
 /** Whether the row says it is Hermes' summary (`_compressed_summary`, on the row or its metadata). */
-function flaggedSummary(row: HistoryRow): boolean {
+export function flaggedSummary(row: HistoryRow): boolean {
   const flag = (value: unknown) => value === true || value === 1
   return flag(row._compressed_summary) || flag(metadataOf(row.metadata)?._compressed_summary)
 }
 
+/** A user row's own words as the transcript draws them (Edit and resend, `/undo`'s prefill): the
+ *  compaction scaffolding and a summary carrier dropped, Hermes' `typed_ask` preferred, stored
+ *  attachment markers cleaned. Null when nothing of the person's is left. */
+export function userWords(row: HistoryRow): string | null {
+  const own = withoutCompaction(rowText(row), flaggedSummary(row))
+  if (own === null) return null
+  const asked = metadataOf(row.display_metadata)?.typed_ask
+  if (typeof asked === 'string' && asked.trim()) return cleanUserText(asked).text
+  return cleanUserText(own, true).text
+}
+
 /** A user row: a cron report's note, a workstream's brief or what its bot passed on after it, or a message of yours. */
-function userRow(key: string, raw: string, at?: number, typed?: string, stored = false): UserItem | CronReportItem | BriefItem | null {
+function userRow(key: string, raw: string, at?: number, typed?: string, stored = false): UserItem | CronReportItem | ConnectorEventItem | BriefItem | HandoffItem | null {
   if (isContextEngineSummary(raw)) return null
+  const handoff = handoffNote(raw.trim())
+  if (handoff) return { kind: 'handoff', key, ...handoff, at }
   const cron = cronReport(raw)
   if (cron) return { kind: 'cron', key, ...cron, at }
-  const brief = workstreamBrief(raw)
-  if (brief) return { kind: 'brief', key, ...brief, at }
-  const followUp = coordinatorFollowUp(raw)
-  if (followUp) return { kind: 'brief', key, ...followUp, followUp: true, at }
+  const event = connectorEvent(raw.trim())
+  if (event) return { kind: 'event', key, ...event, at }
   return userItem(key, raw, at, typed, stored)
+}
+
+export type NoteKind = 'start' | 'send' | 'answer' | 'peer'
+/** `joined`: Hermes put several messages in one row, each of its `parts` a note of Conduit's or the user's own words. */
+export type CoordinatorReceipt = { row_id: number; bytes: number; kind: NoteKind | 'joined'; parts?: { kind: NoteKind | 'user'; bytes: number }[] }
+
+// Presentation only. Keep the user carrier intact for queue reconciliation, history and retry.
+export function attributedItem(item: TranscriptItem, rows?: CoordinatorReceipt[]): TranscriptItem {
+  const card = provenItem(item, rows ?? [])
+  // A host that proves any of its coordinator's rows is believed about the rest; other bots' answers alone say nothing of
+  // them. Nor is a row it did speak of read by its words: a joined one's would put the user's into a bot's card.
+  const told = (r: CoordinatorReceipt) => r.kind === 'start' || r.kind === 'send' || (item.kind === 'user' && r.row_id === item.rowId)
+  return card !== item || rows?.some(told) ? card : wordedItem(item)
+}
+
+/** The host's proof for a row and the exact words it counted; null without exactly one, of the same size. */
+function proofOf(item: TranscriptItem, rows: CoordinatorReceipt[]): { item: UserItem; carrier: string; receipt: CoordinatorReceipt } | null {
+  if (item.kind !== 'user' || !item.rowId || item.pending || (item.attachments?.length && item.carrier === undefined)) return null
+  const carrier = item.carrier ?? item.text
+  const matches = rows.filter(r => r.row_id === item.rowId)
+  return matches.length === 1 && matches[0]!.bytes === new TextEncoder().encode(carrier).length ? { item, carrier, receipt: matches[0]! } : null
+}
+
+function noteCard(kind: NoteKind, words: string, key: string, at?: number): BriefItem | null {
+  const answer = kind === 'answer' ? askAnswer(words) : null
+  const brief = kind === 'start' ? workstreamBrief(words) : kind === 'send' ? coordinatorFollowUp(words) : kind === 'answer' ? (answer ?? askStatus(words)) : peerFact(words)
+  const mark = kind === 'start' ? {} : answer ? { answer: true as const } : { followUp: true as const }
+  return brief ? { kind: 'brief', key, ...brief, ...mark, at } : null
+}
+
+function provenItem(item: TranscriptItem, rows: CoordinatorReceipt[]): TranscriptItem {
+  const proof = proofOf(item, rows)
+  return (proof && proof.receipt.kind !== 'joined' && noteCard(proof.receipt.kind, proof.carrier, item.key, proof.item.at)) || item
+}
+
+/** A row Hermes joined from several messages, as those: Conduit's notes as cards, the user's words as theirs. Null unless every part reads. */
+function joinedItems(item: TranscriptItem, rows: CoordinatorReceipt[]): TranscriptItem[] | null {
+  const proof = proofOf(item, rows)
+  if (proof?.receipt.kind !== 'joined' || !proof.receipt.parts) return null
+  const bytes = new TextEncoder().encode(proof.carrier)
+  const drawn: TranscriptItem[] = []
+  const files = new Set<string>()
+  let notes = ''
+  let from = 0
+  for (const [n, part] of proof.receipt.parts.entries()) {
+    // One line break between two parts, as Hermes joins them.
+    if (n && bytes[from++] !== 10) return null
+    const words = new TextDecoder().decode(bytes.subarray(from, (from += part.bytes)))
+    // The first keeps the row's key: a jump to the row lands there.
+    const key = drawn.length ? `${item.key}-part${from - part.bytes}` : item.key
+    if (part.kind !== 'user') {
+      const card = noteCard(part.kind, words, key, proof.item.at)
+      if (!card) return null
+      drawn.push(card)
+      notes += `${words}\n`
+    } else if (words.trim()) {
+      const own = userItem(key, words, proof.item.at, undefined, true)
+      for (const file of own?.attachments ?? []) files.add(file.value)
+      // The agent's tapbacks sit once, on the first of the user's words.
+      const reactions = drawn.some(i => i.kind === 'user') ? undefined : proof.item.reactions
+      if (own) drawn.push({ ...own, ...(proof.item.steer ? { steer: true as const } : {}), ...(reactions ? { reactions } : {}) })
+    }
+  }
+  // A file of the row's that no piece draws and no note names is the user's: whole, the row still shows it.
+  if (proof.item.attachments?.some(a => !files.has(a.value) && !(a.value && notes.includes(a.value)))) return null
+  return from === bytes.length && drawn.length ? drawn : null
+}
+
+const worded = new WeakMap<TranscriptItem, TranscriptItem>()
+
+/** A host that proves none of its rows (a plugin before `coordinator_rows`): a brief or what its bot passed on is known by its words. The same item gives the same card, so its row isn't drawn again. */
+function wordedItem(item: TranscriptItem): TranscriptItem {
+  if (item.kind !== 'user') return item
+  const known = worded.get(item)
+  if (known) return known
+  const carrier = item.carrier ?? item.text
+  const brief = workstreamBrief(carrier)
+  const followUp = brief ? null : coordinatorFollowUp(carrier)
+  const card: TranscriptItem = brief
+    ? { kind: 'brief', key: item.key, ...brief, at: item.at }
+    : followUp
+      ? { kind: 'brief', key: item.key, ...followUp, followUp: true, at: item.at }
+      : item
+  worded.set(item, card)
+  return card
+}
+
+/** A chat's rows as drawn; the same list when none is a card. */
+export function attributedItems(items: TranscriptItem[], rows?: CoordinatorReceipt[]): TranscriptItem[] {
+  // With every proof, not only the joined ones: a row with two is refused, as anywhere.
+  const joined = rows?.some(r => r.kind === 'joined') ? rows : undefined
+  const drawn = items.flatMap(item => (joined && joinedItems(item, joined)) || [attributedItem(item, rows)])
+  return drawn.length === items.length && drawn.every((item, n) => item === items[n]) ? items : drawn
+}
+
+/** The transcript as it's drawn. `turnFrom` is a place in its items, so it moves with the rows above it that draw as several. */
+export function attributedState(state: TranscriptState, rows?: CoordinatorReceipt[]): TranscriptState {
+  const items = attributedItems(state.items, rows)
+  if (items === state.items) return state
+  const { turnFrom } = state
+  return { ...state, items, ...(turnFrom === undefined ? {} : { turnFrom: attributedItems(state.items.slice(0, turnFrom), rows).length }) }
+}
+
+/** The exact words of a row Conduit may have written, when the bubble would show fewer. */
+function carrierOf(raw: string, shown: string): { carrier?: string } {
+  const text = raw.trim()
+  return text !== shown && (workstreamBrief(text) || coordinatorFollowUp(text) || askAnswer(text) || peerFact(text) || holdsNote(text)) ? { carrier: text } : {}
 }
 
 const REVIEW_PREFIX = '💾 self-improvement review:'
@@ -483,7 +671,12 @@ export function reviewFromText(raw: string, unprefixed = false): { summary: stri
   return { summary, details, body }
 }
 
+/** How a turn ended: `cut` when it was stopped or failed, so what it had written is no reply. */
+export type TurnEnd = 'finished' | 'cut'
+
 export interface TranscriptState {
+  /** How the newest turn ended, from its own events; unset while one runs, or when only a read said it was over. */
+  turnEnd?: TurnEnd
   items: TranscriptItem[]
   running: boolean
   /** The running turn's latest status line (`status.update`). */
@@ -515,6 +708,18 @@ export interface TranscriptState {
   otherStarts?: string[]
   /** The held sends brought back lately, by admission: a later read that names one doesn't draw it twice. */
   released?: string[]
+  /**
+   * The admission the running turn's `message.start` named, which a batch's later messages run with (joinBatched).
+   * It and `startedItems` stay past the turn's end: Hermes never names an admission twice, so a later push can't match.
+   */
+  turnAdmission?: string
+  /** The bubble each of those came back as, by admission: a later message Hermes ran in the same turn joins it (joinBatched). */
+  startedItems?: { admission: string; key: string }[]
+  /**
+   * A batched turn's later messages, by the admission heading it, with their place in Hermes' run (joinBatched). The
+   * last few turns' stay past the turn's end, as `startedItems` do: the first's receipt may come after it.
+   */
+  batches?: Batch[]
   /**
    * Where the running turn's rows begin, from its `message.start`. A turn
    * with no row of the user's (a hidden one) has nothing else to say which
@@ -561,9 +766,14 @@ function rowText(row: HistoryRow): string {
   if (typeof row.text === 'string') return row.text
   if (typeof row.content === 'string') return row.content
   if (Array.isArray(row.content)) {
-    return row.content
+    const parts = row.content
       .map(part => (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string' ? (part as { text: string }).text : ''))
-      .join('')
+    // Clip markers are whole lines even when Hermes stores each as a
+    // separate part. Don't insert whitespace in ordinary split words.
+    if (row.role === 'user' && parts.length > 1) {
+      return joinClipParts(parts)
+    }
+    return parts.join('')
   }
   return ''
 }
@@ -603,7 +813,9 @@ function userItem(key: string, raw: string, at?: number, typed?: string, stored 
     attachments = [...own.attachments, ...cleaned.attachments.filter(a => !seen.has(`${a.kind}:${a.value}`))]
   }
   if (!text && !attachments.length) return null
-  return { kind: 'user', key, text, at, ...(attachments.length ? { attachments } : {}) }
+  if (attachments.length) return { kind: 'user', key, text, at, attachments }
+  const clip = liftClipHints(raw).text !== raw || (typed && liftClipHints(typed).text !== typed)
+  return { kind: 'user', key, text, at, ...(clip ? { clipRemnant: true as const } : {}) }
 }
 
 /** A string that is itself JSON comes through, up to four levels of string-encoded JSON; anything else stands as it is. */
@@ -657,8 +869,12 @@ function unwrappedCall(envelope: unknown): { name: string; arguments: unknown } 
 
 export function fromHistory(rows: HistoryRow[]): TranscriptItem[] {
   const items: TranscriptItem[] = []
+  // The words of the row just read: a tool row straight after them is the call they led into.
+  let saidJustBefore: AssistantItem | null = null
   for (const row of rows) {
     if (row.display_kind === 'hidden') continue
+    const said: AssistantItem | null = saidJustBefore
+    saidJustBefore = null
     if (row.display_kind && TIMELINE_KINDS.has(row.display_kind)) {
       // A timeline event, its text written for the model: the notice, or the agents' report.
       const at = toMillis(row.timestamp)
@@ -672,6 +888,21 @@ export function fromHistory(rows: HistoryRow[]): TranscriptItem[] {
         items.push({ kind: 'cron', key, ...cron, at })
         continue
       }
+      const event = row.display_kind === 'internal_notification' ? connectorEvent((projected ?? raw).trim()) : null
+      if (event) {
+        items.push({ kind: 'event', key, ...event, at })
+        continue
+      }
+      const handoff = row.display_kind === 'internal_notification' ? handoffNote((projected ?? raw).trim()) : null
+      if (handoff) {
+        items.push({ kind: 'handoff', key, ...handoff, at })
+        continue
+      }
+      const result = row.display_kind === 'internal_notification' ? workResultNote(projected ?? raw, metadataOf(row.display_metadata)) : null
+      if (result) {
+        items.push({ kind: 'result', key, ...result, at })
+        continue
+      }
       const title = timelineNotice(row.display_kind, raw, row.display_metadata, projected)!
       const entries = row.display_kind === 'async_delegation_complete' && projected === null ? delegationReport(raw) : null
       items.push(entries ? { kind: 'delegation', key, title, entries, at } : { kind: 'notice', key, text: title, tone: 'info' })
@@ -681,7 +912,8 @@ export function fromHistory(rows: HistoryRow[]): TranscriptItem[] {
     const key = row.row_id != null ? `row-${row.row_id}` : nextKey('h')
     switch (row.role) {
       case 'user': {
-        const own = withoutCompaction(rowText(row), flaggedSummary(row))
+        const stored = withoutCompaction(rowText(row), flaggedSummary(row))
+        const own = stored !== null && row.display_kind === 'steer' ? steerWords(stored) : stored
         const meta = metadataOf(row.display_metadata)
         const asked = meta?.typed_ask
         const typed = typeof asked === 'string' && asked.trim() ? asked : undefined
@@ -691,7 +923,11 @@ export function fromHistory(rows: HistoryRow[]): TranscriptItem[] {
           const reactions = reactionsFrom(meta?.reactions)
           items.push({
             ...item,
+            ...carrierOf(own!, item.text),
             ...(row.display_kind === 'steer' ? { steer: true as const } : {}),
+            // A client's own submission, or a row the gateway brought in: what lets a DM's
+            // inbound rows take their writer's name and nothing else (inboundDMAuthor.ts).
+            ...(inboundDMRow(row) ? { inbound: true as const } : {}),
             ...(row.row_id != null ? { rowId: row.row_id } : {}),
             ...(reactions.length ? { reactions } : {})
           })
@@ -699,22 +935,35 @@ export function fromHistory(rows: HistoryRow[]): TranscriptItem[] {
         break
       }
       case 'assistant': {
-        if (typeof row.reasoning === 'string' && row.reasoning.trim()) {
-          items.push({ kind: 'thinking', key: `${key}-r`, text: row.reasoning.trim(), streaming: false })
+        const turnDuration =
+          typeof row._turnDuration === 'number' && Number.isFinite(row._turnDuration) && row._turnDuration >= 0 ? { turnDuration: row._turnDuration } : {}
+        // Hermes separates progress notes from reasoning for display. Even an empty projection wins.
+        const thought = 'display_reasoning' in row ? row.display_reasoning : row.reasoning
+        if (typeof thought === 'string' && thought.trim()) {
+          items.push({ kind: 'thinking', key: `${key}-r`, text: thought.trim(), streaming: false })
+        }
+        if (Array.isArray(row.display_commentary)) {
+          row.display_commentary.forEach((note, index) => {
+            const shown = typeof note === 'string' ? silenceShown(note).trim() : ''
+            if (shown) items.push({ kind: 'assistant', key: `${key}-commentary-${index}`, commentaryOf: key, text: shown, at, streaming: false, ...turnDuration })
+          })
         }
         // A reply that is only Hermes' silence marker shows nothing (issue 2700).
         const text = silenceShown(withoutCompaction(rowText(row), flaggedSummary(row)) ?? '').trim()
         const reactions = reactionsFrom(metadataOf(row.display_metadata)?.reactions)
-        if (text)
-          items.push({
+        if (text) {
+          saidJustBefore = {
             kind: 'assistant',
             key,
             text,
             at,
             streaming: false,
             ...(row.row_id != null ? { rowId: row.row_id } : {}),
-            ...(reactions.length ? { reactions } : {})
-          })
+            ...(reactions.length ? { reactions } : {}),
+            ...turnDuration
+          }
+          items.push(saidJustBefore)
+        }
         break
       }
       case 'system': {
@@ -737,6 +986,9 @@ export function fromHistory(rows: HistoryRow[]): TranscriptItem[] {
         const args = toolDetail(given)
         // An older gateway's row with no name keeps the one it gave as tool_name for its title, as live (desktop#844).
         const legacyTitleName = !wrapper && !row.name?.trim() ? row.tool_name?.trim() || undefined : undefined
+        const board = boardFrom(boardName, rowText(row), given) ?? undefined
+        // Words leading into a question or a board are part of what it says, not a note on the way.
+        if (said && !board && shownName.toLowerCase() !== 'clarify') said.interim = 'streamed'
         items.push({
           kind: 'tool',
           key,
@@ -748,9 +1000,10 @@ export function fromHistory(rows: HistoryRow[]): TranscriptItem[] {
           at,
           ...(onUserComputer(given) ? { onUser: true as const, ...(refusedOnUser(rowText(row)) ? { notRun: true as const } : {}) } : {}),
           // A show that answered only {ok: true} drew the cards it was given.
-          board: boardFrom(boardName, rowText(row), given) ?? undefined,
+          board,
           args,
           result: toolDetail(rowText(row)),
+          ...withPicture(lookedAt(shownName, given)),
           ...(wrapper && args === undefined ? { noArgs: true as const } : {})
         })
         break
@@ -768,6 +1021,18 @@ function ranFor(item: ToolItem): number | undefined {
   const seconds = (Date.now() - item.at) / 1000
   // Under a second the card never counted, so there is no count to land.
   return seconds >= 1 ? seconds : undefined
+}
+
+/** Commentary already drawn as it streamed: its row, sealed here or by the step before it, is marked as said on the way. */
+function sealInterim(state: TranscriptState, text: string): TranscriptItem[] {
+  const items = seal(state.items)
+  const from = Math.max(state.turnFrom ?? 0, items.findLastIndex(startsTurn) + 1)
+  const at = items.findLastIndex(i => i.kind === 'assistant')
+  const said = items[at]
+  if (at < from || said?.kind !== 'assistant' || said.commentaryOf || said.interim) return items
+  const wasStreaming = state.items.some(i => i.key === said.key && i.kind === 'assistant' && i.streaming)
+  if (!wasStreaming && said.text.trim() !== text.trim()) return items
+  return items.map((item, i) => (i === at ? { ...said, interim: 'streamed' as const } : item))
 }
 
 /** Stops whatever is still streaming: a tool line or the turn's end comes next. */
@@ -841,6 +1106,9 @@ function payloadOf(event: { payload?: unknown }): Record<string, unknown> {
 
 const str = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
 
+/** A message that began a turn: not a steer, nor one still waiting behind the turn that runs. */
+export const startsTurn = (item: TranscriptItem) => item.kind === 'user' && !item.steer && !item.pending
+
 /**
  * Where the running turn's rows begin: its `message.start` (turnFrom, with turnAt beside it), so a
  * turn with no message of the user's counts too. A turn already running when the chat opened has
@@ -849,7 +1117,22 @@ const str = (value: unknown): string | undefined => (typeof value === 'string' ?
  */
 export function runningTurnStart(state: Pick<TranscriptState, 'items' | 'turnFrom' | 'turnAt'>): number {
   if (state.turnFrom !== undefined && state.turnAt !== undefined) return state.turnFrom
-  return state.items.findLastIndex(i => i.kind === 'user' && !i.steer && !i.pending) + 1
+  return state.items.findLastIndex(startsTurn) + 1
+}
+
+/**
+ * A reply's final text without the words these rows of its turn already show. Some gateways send the turn's words
+ * whole, others only what followed the last tool. A note Hermes added on the way isn't in either.
+ */
+function withoutSaid(finalText: string, rows: TranscriptItem[]): string {
+  let rest = finalText
+  for (const row of rows) {
+    if (row.kind !== 'assistant' || row.interim === 'whole' || row.commentaryOf) continue
+    rest = rest.trimStart()
+    if (!rest.startsWith(row.text.trim())) return finalText
+    rest = rest.slice(row.text.trim().length)
+  }
+  return rest
 }
 
 /**
@@ -859,7 +1142,7 @@ export function runningTurnStart(state: Pick<TranscriptState, 'items' | 'turnFro
  */
 function drewSinceTurn(items: TranscriptItem[], turnFrom: number | undefined): boolean {
   const from = turnFrom ?? items.map(i => i.kind).lastIndexOf('user') + 1
-  return items.slice(from).some(i => i.kind === 'assistant')
+  return items.slice(from).some(i => i.kind === 'assistant' && !i.commentaryOf)
 }
 
 /**
@@ -896,8 +1179,8 @@ export function applyEvent(state: TranscriptState, event: { type: string; payloa
       // rows before it is confirmed, so its own row never sits between a board and the
       // reply that named it (issue 550).
       const items = promotePending(state.items)
-      const started = { ...state, running: true, status: undefined, items, turnFrom: items.length, turnAt: Date.now() }
       const admission = event.admission_id ?? str(payload.admission_id)
+      const started = { ...state, running: true, turnEnd: undefined, status: undefined, items, turnFrom: items.length, turnAt: Date.now(), turnAdmission: admission }
       if (admission) return releaseHeld(started, admission)
       // `hermes dashboard` relays a forwarded message's own turn without naming it: the oldest held one
       // (liveWork.ts). The Webapp names every turn's admission, so this never guesses there.
@@ -921,14 +1204,14 @@ export function applyEvent(state: TranscriptState, event: { type: string; payloa
     case 'reasoning.delta': {
       const text = str(payload.text)
       if (!text) return state
-      return { ...state, items: appendStreaming(state.items, 'thinking', text) }
+      return { ...state, running: true, items: appendStreaming(state.items, 'thinking', text) }
     }
     case 'message.interim': {
       const text = silenceShown(str(payload.text) ?? '')
-      if (!text.trim() || payload.already_streamed === true) return { ...state, items: seal(state.items) }
+      if (!text.trim() || payload.already_streamed === true) return { ...state, items: sealInterim(state, text) }
       return {
         ...state,
-        items: [...seal(state.items), { kind: 'assistant', key: nextKey('a'), text, at: Date.now(), streaming: false }]
+        items: [...seal(state.items), { kind: 'assistant', key: nextKey('a'), text, at: Date.now(), streaming: false, interim: 'whole' }]
       }
     }
     case 'tool.start': {
@@ -953,7 +1236,7 @@ export function applyEvent(state: TranscriptState, event: { type: string; payloa
           ...(legacyTitleName ? { legacyTitleName } : name?.trim() ? { legacyTitleName: undefined } : {}),
           context: str(payload.context) ?? str(payload.preview) ?? prior.context
         }
-        return { ...state, items }
+        return { ...state, running: true, items }
       }
       const item: ToolItem = {
         kind: 'tool',
@@ -966,7 +1249,7 @@ export function applyEvent(state: TranscriptState, event: { type: string; payloa
         at: Date.now(),
         ...(onUserComputer(payload.args) ? { onUser: true as const } : {})
       }
-      return { ...state, items: [...seal(state.items), item] }
+      return { ...state, running: true, items: [...seal(state.items), item] }
     }
     case 'tool.complete': {
       const toolId = str(payload.tool_id)
@@ -986,6 +1269,7 @@ export function applyEvent(state: TranscriptState, event: { type: string; payloa
               args: toolDetail(payload.args) ?? item.args,
               ...(onUserComputer(payload.args) || item.onUser ? { onUser: true as const, ...(refusedOnUser(payload.result) ? { notRun: true as const } : {}) } : {}),
               result: toolDetail(payload.result) ?? item.result,
+              ...withPicture(lookedAt(shownToolName(item), payload.args)),
               // No duration from Hermes: the time it ran here, so the card's count lands on a time instead of vanishing.
               durationS: typeof payload.duration_s === 'number' ? payload.duration_s : (item.durationS ?? ranFor(item))
             }
@@ -1010,11 +1294,32 @@ export function applyEvent(state: TranscriptState, event: { type: string; payloa
       const lastUser = items.map(i => i.kind).lastIndexOf('user')
       // A hidden turn has no row of the user's: its replies are the ones since its start, not since
       // the last message, or a reply sent whole (no deltas) after an earlier one is dropped (desktop#432).
-      const repliedThisTurn = drewSinceTurn(items, state.turnFrom)
-      const drew = repliedThisTurn || !!finalText?.trim()
+      // Commentary isn't the reply, streamed or whole, unless the reply is those same words or the turn was stopped.
+      const stopped = str(payload.status) === 'interrupted'
+      const repliedThisTurn = drewSinceTurn(
+        items.filter((i, at) => at < (state.turnFrom ?? 0) || stopped || i.kind !== 'assistant' || !i.interim || i.text.trim() === finalText?.trim()),
+        state.turnFrom
+      )
+      const drew = drewSinceTurn(items, state.turnFrom) || !!finalText?.trim()
       if (finalText?.trim() && !repliedThisTurn) {
         items = [...items, { kind: 'assistant', key: nextKey('a'), text: finalText.trim(), at: Date.now(), streaming: false }]
+      } else if (payload.response_transformed === true && finalText?.trim()) {
+        // The plugin changed the reply as it ended (what a card was filled with, a line it adds): Hermes keeps that text.
+        const from = runningTurnStart({ ...state, items })
+        const at = items.findLastIndex(i => i.kind === 'assistant')
+        const streamed = items[at]
+        if (at >= from && streamed?.kind === 'assistant' && !streamed.interim && !streamed.commentaryOf) {
+          const text = withoutSaid(finalText, items.slice(from, at)).trim()
+          if (text) items = items.map((item, i) => (i === at ? { ...streamed, text } : item))
+        }
       }
+      // The reply is words already said on the way: tools may have run since, so the turn is counted to now.
+      const said = items.findLastIndex(i => i.kind === 'assistant')
+      const settled = items[said]
+      // A turn already running when the chat opened has no turnAt: it's counted from its prompt.
+      const began = state.turnAt ?? items.findLast((i): i is Extract<TranscriptItem, { kind: 'user' }> => startsTurn(i))?.at
+      if (began != null && said >= (state.turnFrom ?? 0) && settled?.kind === 'assistant' && settled.interim && settled.text.trim() === finalText?.trim())
+        items = items.map((item, i) => (i === said ? { ...settled, turnDuration: Math.max(0, Date.now() - began) / 1000 } : item))
       // The reply's stored row, when the gateway names it: reply speeds and reactions find it by that.
       // Only a reply this turn drew: a hidden turn that drew none leaves an earlier turn's reply alone.
       const persisted = payload.persisted_turn as { final_assistant_row_id?: unknown } | null | undefined
@@ -1022,7 +1327,7 @@ export function applyEvent(state: TranscriptState, event: { type: string; payloa
       if (typeof finalRow === 'number' && Number.isInteger(finalRow) && finalRow > 0 && !items.some(i => i.kind === 'assistant' && i.rowId === finalRow)) {
         const at = items.map(i => i.kind === 'assistant').lastIndexOf(true)
         const last = items[at]
-        if (at > lastUser && at >= (state.turnFrom ?? 0) && last?.kind === 'assistant' && !last.rowId) items = items.map((item, i) => (i === at ? { ...last, rowId: finalRow } : item))
+        if (at > lastUser && at >= (state.turnFrom ?? 0) && last?.kind === 'assistant' && !last.commentaryOf && !last.rowId) items = items.map((item, i) => (i === at ? { ...last, rowId: finalRow } : item))
       }
       // Tools the turn ended without finishing (a stop) aren't running any more.
       items = items.map(item => (item.kind === 'tool' && item.status === 'running' ? { ...item, status: 'done' as const, durationS: item.durationS ?? ranFor(item) } : item))
@@ -1033,7 +1338,9 @@ export function applyEvent(state: TranscriptState, event: { type: string; payloa
       } else if (status === 'interrupted') {
         items = [...items, { kind: 'notice', key: nextKey('n'), text: t('Stopped'), tone: 'info' }]
       }
-      return { ...state, items, running: false, status: undefined, turnFrom: undefined, turnAt: undefined, newestUndrawn: drew ? undefined : true }
+      // An interrupt already said this turn was stopped: the complete that follows may not name it.
+      const turnEnd: TurnEnd = state.turnEnd === 'cut' || status === 'error' || status === 'interrupted' ? 'cut' : 'finished'
+      return { ...state, items, running: false, turnEnd, status: undefined, turnFrom: undefined, turnAt: undefined, newestUndrawn: drew ? undefined : true }
     }
     case 'message.reaction': {
       // The agent reacted (or a reaction changed elsewhere): the row's whole list. A live reply
@@ -1046,17 +1353,24 @@ export function applyEvent(state: TranscriptState, event: { type: string; payloa
       if (known) return setReactions(state, known.key, reactions)
       // A stored row drawn as a card (a brief, what its bot passed on, a job report) shows no reactions: one on it
       // is dropped here rather than falling to the newest row-less message, which isn't the row reacted to.
-      if (state.items.some(i => i.key === `row-${rowId}`)) return state
+      const storedKey = `row-${rowId}`
+      if (state.items.some(i => i.key === storedKey || (i.kind === 'assistant' && i.commentaryOf === storedKey))) return state
       const role = str(payload.role)
       if (role !== 'assistant' && role !== 'user') return state
-      const live = [...state.items].reverse().find(i => i.kind === role && !i.rowId && !(i.kind === 'user' && i.pending))
+      const live = [...state.items].reverse().find(i => i.kind === role && !i.rowId && !(i.kind === 'user' ? i.pending : i.commentaryOf))
       return live ? setReactions(state, live.key, reactions, rowId) : state
     }
     case 'user.message': {
       // Sent from another client of this chat (the phone).
-      const item = userRow(nextKey('u'), str(payload.text) ?? '', Date.now())
+      const kind = str(payload.display_kind)
+      const said = kind === 'steer' ? steerWords(str(payload.text) ?? '') : (str(payload.text) ?? '')
+      const result = kind === 'internal_notification' ? workResultNote(said, metadataOf(payload.display_metadata)) : null
+      if (result) return { ...state, items: [...seal(state.items), { kind: 'result', key: nextKey('w'), ...result, at: Date.now() }] }
+      const item = userRow(nextKey('u'), said, Date.now())
       if (!item) return state
-      const steer = item.kind === 'user' && str(payload.display_kind) === 'steer'
+      if (item.kind === 'user') Object.assign(item, carrierOf(said, item.text))
+      if (item.kind === 'user' && typeof payload.row_id === 'number' && Number.isSafeInteger(payload.row_id)) item.rowId = payload.row_id
+      const steer = item.kind === 'user' && kind === 'steer'
       return { ...state, items: [...seal(state.items), steer ? { ...item, steer: true } : item] }
     }
     case 'review.summary': {
@@ -1075,17 +1389,19 @@ export function applyEvent(state: TranscriptState, event: { type: string; payloa
     case 'session.interrupted': {
       // As at a turn's end: a stopped turn's tools aren't running any more, so the next turn's call under the same
       // id draws its own card.
-      const items = seal(state.items)
+      const stopped = state.running || state.turnFrom !== undefined
+      // The stopped turn took its prompt, as at `message.complete`.
+      const items = seal(stopped ? confirmPending(state.items, state.turnFrom) : state.items)
       // A turn stopped before it drew a reply leaves none of its own to name, as at `message.complete`: naming the
       // earlier turn's reply as "the newest" lands a reaction on the stopped turn's stored row (issue 1097).
       // Only a turn still open here has anything to recompute: a duplicate or late interrupt, after
       // `message.complete` cleared `turnFrom` and set the flag, must leave it as the turn's end set it.
       // `turnFrom` stays, since a `message.complete` for this same stop can still follow and needs where the turn began.
-      const stopped = state.running || state.turnFrom !== undefined
       const drew = stopped && drewSinceTurn(items, state.turnFrom)
       return {
         ...state,
         running: false,
+        turnEnd: stopped ? 'cut' : state.turnEnd,
         status: undefined,
         turnAt: undefined,
         newestUndrawn: stopped ? (drew ? undefined : true) : state.newestUndrawn,
@@ -1178,7 +1494,9 @@ export function olderPagesOf(kept: TranscriptState, state: TranscriptState): Tra
  * resume's `inflight.assistant` is everything the turn has streamed, and a
  * turn working through tools has stored its earlier parts as rows of their
  * own, so drawing it whole says them twice (seen on a reconnect mid-turn,
- * desktop#485's hand check). Rows that don't lead the text leave it whole.
+ * desktop#485's hand check). A row leaves off a silence marker its reply opened
+ * with, which the streamed text still has. Rows that don't lead the text leave
+ * it whole.
  */
 export function inflightRemainder(state: TranscriptState, text: string): string {
   let last = -1
@@ -1187,10 +1505,11 @@ export function inflightRemainder(state: TranscriptState, text: string): string 
   })
   let rest = text
   for (const item of state.items.slice(last + 1)) {
-    if (item.kind !== 'assistant') continue
+    if (item.kind !== 'assistant' || item.commentaryOf) continue
     const said = item.text.trim()
-    const ahead = rest.trimStart()
     if (!said) continue
+    let ahead = rest.trimStart()
+    if (!ahead.startsWith(said)) ahead = withoutLead(ahead)
     if (!ahead.startsWith(said)) break
     rest = ahead.slice(said.length)
   }
@@ -1229,11 +1548,11 @@ export function addPendingUser(state: TranscriptState, text: string, attachments
  * heard joins its bubble when the transcription comes back. Only the message `key`, pending or not: another turn's start
  * may have confirmed it meanwhile; anything else stands.
  */
-export function retextPendingUser(state: TranscriptState, key: string, text: string): TranscriptState {
+export function retextPendingUser(state: TranscriptState, key: string, text: string, attachments?: Attachment[]): TranscriptState {
   const index = state.items.findIndex(i => i.kind === 'user' && i.key === key)
   if (index < 0) return state
   const items = [...state.items]
-  items[index] = { ...(items[index] as UserItem), text: cleanUserText(text).text }
+  items[index] = { ...(items[index] as UserItem), text: cleanUserText(text).text, ...(attachments ? { attachments } : {}) }
   return { ...state, items }
 }
 
@@ -1335,13 +1654,16 @@ export function attachBoards(
     // that tool's arguments: the page's replace them, as they fill a row that had none.
     const renamed = !!named && named.toLowerCase() !== item.name.toLowerCase() && !isWrapperName(item.name) && rawArgs !== undefined
     const given = (renamed ? undefined : item.args) ?? (shownArgs !== undefined ? toolDetail(shownArgs) : undefined)
+    const picture = (renamed ? undefined : item.picture) ?? lookedAt(named ?? shownToolName(item), shownArgs)
     const noArgs = (renamed ? undefined : item.noArgs) ?? (verified && given === undefined ? (true as const) : undefined)
     // A resume that left the call's details out still marks where it ran, and that it was refused there.
     const onUser = item.onUser || onUserComputer(shownArgs)
     const notRun = item.notRun || (onUser && answer !== undefined && refusedOnUser(answer))
-    if ((!named || named === item.name) && board === (item.board ?? null) && result === item.result && given === item.args && noArgs === item.noArgs && onUser === !!item.onUser && notRun === !!item.notRun) return item
+    if ((!named || named === item.name) && board === (item.board ?? null) && result === item.result && given === item.args && noArgs === item.noArgs && onUser === !!item.onUser && notRun === !!item.notRun && picture === item.picture) return item
     changed = true
     const next: ToolItem = { ...item, ...(named && named !== item.name ? { name: named } : {}), ...(board ? { board } : {}), ...(onUser ? { onUser: true } : {}), ...(notRun ? { notRun: true as const } : {}), result, args: given }
+    if (picture) next.picture = picture
+    else delete next.picture
     if (noArgs) next.noArgs = noArgs
     else delete next.noArgs
     return next
@@ -1382,12 +1704,15 @@ export function withKeptDetails(state: TranscriptState, kept: TranscriptState | 
     // An envelope that named another tool gave that tool's arguments, not this one's.
     const args = diverged ? known.args : (item.args ?? known.args)
     const noArgs = diverged ? known.noArgs : (item.noArgs ?? known.noArgs)
+    const picture = diverged ? known.picture : (item.picture ?? known.picture)
     const onUser = !!(item.onUser || known.onUser)
     const notRun = !!(item.notRun || known.notRun)
-    if (name === item.name && board === item.board && result === item.result && args === item.args && noArgs === item.noArgs && legacyTitleName === item.legacyTitleName && onUser === !!item.onUser && notRun === !!item.notRun)
+    if (name === item.name && board === item.board && result === item.result && args === item.args && noArgs === item.noArgs && legacyTitleName === item.legacyTitleName && onUser === !!item.onUser && notRun === !!item.notRun && picture === item.picture)
       return item
     changed = true
     const next: ToolItem = { ...item, ...(name !== item.name ? { name } : {}), ...(board ? { board } : {}), ...(legacyTitleName ? { legacyTitleName } : {}), ...(onUser ? { onUser: true } : {}), ...(notRun ? { notRun: true as const } : {}), result, args }
+    if (picture) next.picture = picture
+    else delete next.picture
     if (noArgs) next.noArgs = noArgs
     else delete next.noArgs
     return next
@@ -1447,6 +1772,9 @@ export function otherStartAhead(state: TranscriptState, held: string | undefined
 export function holdSent(state: TranscriptState, key: string, admission: string): TranscriptState {
   const item = state.items.find((i): i is UserItem => i.kind === 'user' && i.key === key)
   if (!item) return state
+  // Its receipt came after its turn's `message.start` (hermes-conduit 4884): it already runs, so it stays where it
+  // is, and a later message of its batch drawn on its own meanwhile joins its bubble.
+  if (admission === state.turnAdmission) return startedLate(state, item, admission)
   const { items, turnFrom } = joinAround(state.items, state.items.indexOf(item), state.turnFrom)
   return {
     ...state,
@@ -1467,8 +1795,149 @@ export function releaseHeld(state: TranscriptState, admission: string, steer = f
     ...state,
     items: [...seal(state.items), { ...held.item, at: Date.now(), ...(steer ? { steer: true as const } : {}) }],
     held: state.held!.filter(h => h !== held),
-    released: [...(state.released ?? []).slice(-15), admission]
+    released: [...(state.released ?? []).slice(-15), admission],
+    ...(steer ? {} : { startedItems: [...(state.startedItems ?? []).slice(-15), { admission, key: held.item.key }] })
   }
+}
+
+/**
+ * Hermes 1.0.7 runs one sender's waiting messages as one turn (gateway/session_queue_batch.py): their words joined by
+ * a blank line, the turn's `message.start` naming only the first, and the queue then lists the rest `started` in that
+ * turn's generation. A held one of those comes back with the first: into its bubble, as Hermes stores the turn's one
+ * message, or below it on its own when the first isn't a message of ours drawn here or either is automated. Only the
+ * turn whose start this chat saw (`turnAdmission`): another brings back none, as it brings back no first message.
+ * Hermes 1.0.6 runs one message a turn, so nothing here changes for it.
+ */
+export function joinBatched(state: TranscriptState, rows: QueuedPrompt[]): TranscriptState {
+  if (!state.held?.length) return state
+  const inTurn = (row: QueuedPrompt) => row.status === 'started' && !row.steering && row.generation !== undefined
+  const head = rows.find(row => row.admissionId === state.turnAdmission && inTurn(row))
+  if (!head) return state
+  let next = state
+  for (const row of [...rows].sort((a, b) => a.sequence - b.sequence)) {
+    if (row === head || !inTurn(row) || row.generation !== head.generation || row.sequence < head.sequence) continue
+    const held = next.held?.find(h => h.admission === row.admissionId)
+    if (!held) continue
+    const key = isAutomated(head) || isAutomated(row) ? undefined : next.startedItems?.find(s => s.admission === head.admissionId)?.key
+    const at = key ? next.items.findIndex(item => item.kind === 'user' && item.key === key) : -1
+    const rest = { held: next.held!.filter(h => h !== held), released: [...(next.released ?? []).slice(-15), row.admissionId] }
+    const batch = next.batches?.find(b => b.head === head.admissionId)
+    if (at >= 0) {
+      // In Hermes' run order, even when this push lists it after one an earlier push joined.
+      const into = next.items[at] as UserItem
+      const joining: Batch = {
+        head: head.admissionId,
+        base: batch?.base ?? { text: into.text, attachments: into.attachments },
+        followers: [...(batch?.followers ?? []), { admission: row.admissionId, sequence: row.sequence, item: held.item }]
+      }
+      next = { ...next, ...rest, batches: withBatch(next.batches, joining), items: next.items.map((item, i) => (i === at ? joinedBubble(into, joining) : item)) }
+      continue
+    }
+    // On its own, below the turn's last message of the user's, above its replies: at the turn's first row when it
+    // has none of the user's yet, even if its reply began before this push came. Above a later one of its batch
+    // drawn on its own already, as Hermes ran them.
+    // The first's receipt may still come (holdSent): unless either is automated, it then takes this one in.
+    const own = (item: UserItem): Batch => ({
+      head: head.admissionId,
+      base: batch?.base,
+      followers: [...(batch?.followers ?? []), { admission: row.admissionId, sequence: row.sequence, item, own: true, ...(isAutomated(head) || isAutomated(row) ? { apart: true as const } : {}) }]
+    })
+    // After the turn's end, at the chat's end unless one of its batch Hermes ran later is drawn already.
+    const turnFrom = next.turnFrom
+    const from = turnFrom ?? 0
+    const later = (batch?.followers ?? [])
+      .filter(f => f.own && f.sequence > row.sequence)
+      .map(f => next.items.findIndex(i => i.kind === 'user' && i.key === f.item.key))
+      .filter(i => i >= from)
+    if (turnFrom === undefined && !later.length) {
+      next = { ...releaseHeld(next, row.admissionId), batches: withBatch(next.batches, own(held.item)) }
+      continue
+    }
+    const below = later.length
+      ? Math.min(...later)
+      : Math.max(next.items.findLastIndex((item, i) => item.kind === 'user' && i >= from) + 1, from)
+    const item: UserItem = { ...held.item, at: Date.now() }
+    next = {
+      ...next,
+      ...rest,
+      items: [...next.items.slice(0, below), item, ...next.items.slice(below)],
+      startedItems: [...(next.startedItems ?? []).slice(-15), { admission: row.admissionId, key: item.key }],
+      batches: withBatch(next.batches, own(item))
+    }
+  }
+  return next
+}
+
+/** One of a batched turn's later messages: `own` when it was drawn in a bubble of its own, `apart` when it stays there. */
+interface BatchFollower {
+  admission: string
+  sequence: number
+  item: UserItem
+  own?: true
+  apart?: true
+}
+
+/** A batched turn's later messages, and the first's own words they join (`base`, once one has). */
+export interface Batch {
+  head: string
+  base?: { text: string; attachments?: Attachment[] }
+  followers: BatchFollower[]
+}
+
+function withBatch(batches: Batch[] | undefined, batch: Batch): Batch[] {
+  return [...(batches ?? []).filter(b => b.head !== batch.head).slice(-7), batch]
+}
+
+/**
+ * The first message's bubble with the joined ones' words and files after its own, in Hermes' run order. The stored
+ * row and the agent's tapbacks one of them drew on its own bubble stay, as they name the turn's one message.
+ */
+function joinedBubble(into: UserItem, batch: Batch): UserItem {
+  const joined = batch.followers.filter(f => !f.own).sort((a, b) => a.sequence - b.sequence)
+  const base = batch.base ?? { text: into.text, attachments: into.attachments }
+  const attachments = [...(base.attachments ?? []), ...joined.flatMap(f => f.item.attachments ?? [])]
+  const rowId = into.rowId ?? joined.find(f => f.item.rowId !== undefined)?.item.rowId
+  const reactions = into.reactions ?? joined.find(f => f.item.reactions?.length)?.item.reactions
+  return {
+    ...into,
+    text: [base.text, ...joined.map(f => f.item.text)].join('\n\n'),
+    attachments: attachments.length ? attachments : undefined,
+    ...(rowId !== undefined ? { rowId } : {}),
+    ...(reactions ? { reactions } : {})
+  }
+}
+
+/**
+ * A queued send whose receipt came after its turn's `message.start`: its bubble stays where it is, as the turn's,
+ * and the later messages of its batch that came back on their own meanwhile join it (hermes-conduit 4884).
+ */
+function startedLate(state: TranscriptState, item: UserItem, admission: string): TranscriptState {
+  const head: UserItem = { ...item, pending: false }
+  const started = {
+    ...state,
+    items: state.items.map(i => (i === item ? head : i)),
+    released: [...(state.released ?? []).slice(-15), admission],
+    startedItems: [...(state.startedItems ?? []).slice(-15), { admission, key: item.key }]
+  }
+  const batch = state.batches?.find(b => b.head === admission)
+  const joining = new Set(batch?.followers.filter(f => f.own && !f.apart).map(f => f.item.key))
+  if (!batch || !joining.size) return started
+  const kept = started.items.filter(i => !(i.kind === 'user' && joining.has(i.key)))
+  // Each as its bubble is now, with what the agent's reply has put on it since.
+  const drawn = (key: string) => started.items.find((i): i is UserItem => i.kind === 'user' && i.key === key)
+  const followers = batch.followers.map(f => (joining.has(f.item.key) ? { admission: f.admission, sequence: f.sequence, item: drawn(f.item.key) ?? f.item } : f))
+  const joined: Batch = { head: admission, base: { text: head.text, attachments: head.attachments }, followers }
+  return {
+    ...started,
+    items: kept.map(i => (i === head ? joinedBubble(head, joined) : i)),
+    batches: withBatch(state.batches, joined),
+    turnFrom: started.turnFrom === undefined ? undefined : started.turnFrom - countBefore(started.items, joining, started.turnFrom)
+  }
+}
+
+/** How many of the bubbles named sit above `index`. */
+function countBefore(items: TranscriptItem[], keys: Set<string>, index: number): number {
+  return items.slice(0, index).filter(i => i.kind === 'user' && keys.has(i.key)).length
 }
 
 /**
@@ -1530,6 +1999,8 @@ export function sideAgentAnswer(event: { type: string; payload?: unknown }): str
  * on its way isn't sent yet, a steer is part of its turn). A steer offers none: `/undo`
  * takes back the whole turn it steers, not the correction alone (desktop#1633). Nor does a
  * message with files, pictures or a recording, which can't come back as they were.
+ * Give it the chat's stored rows, not the drawn ones: a note drawn as a card is a turn to
+ * Hermes too, and a row drawn as several pieces is one.
  */
 export function editTurns(items: readonly TranscriptItem[]): Map<string, number> {
   const turns = new Map<string, number>()
@@ -1538,7 +2009,7 @@ export function editTurns(items: readonly TranscriptItem[]): Map<string, number>
     const item = items[i]!
     if (item.kind !== 'user' || item.pending) continue
     seen++
-    if (!item.steer && !item.attachments?.length) turns.set(item.key, seen)
+    if (!item.steer && !item.clipRemnant && !item.attachments?.length) turns.set(item.key, seen)
   }
   return turns
 }

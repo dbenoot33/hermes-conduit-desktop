@@ -9,6 +9,7 @@ const mainWindow: Record<string, unknown> = {}
 vi.mock('electron', () => {
   const session = () => ({
     setPermissionRequestHandler: () => undefined,
+    on: () => undefined,
     setPermissionCheckHandler: () => undefined,
     setUserAgent: () => undefined,
     getUserAgent: () => 'Mozilla/5.0 Chrome/140 Electron/38',

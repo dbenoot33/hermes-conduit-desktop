@@ -121,6 +121,34 @@ export function unmarkedAnswer(
   return delegatedAnswer(delegation.text, delegation.said, requests, true)
 }
 
+// MARK: Plain yes or no
+
+const YES = /^(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|allow it|approve|approved|please do|sounds good|go for it)\b[\s.!,]*(please)?[\s.!]*$/i
+const NO = /^(no|nope|nah|don't|do not|deny|denied|stop|cancel|don't do it|not now)\b[\s.!,]*(thanks|thank you)?[\s.!]*$/i
+
+/** "once" for a plain yes, "deny" for a plain no, null for anything else. */
+export function plainDecision(words: string): 'once' | 'deny' | null {
+  const text = words.trim().replace(/^(um+|uh+|well|hmm+)[,\s]+/i, '')
+  if (YES.test(text)) return 'once'
+  if (NO.test(text)) return 'deny'
+  return null
+}
+
+/**
+ * What a GPT-Live delegation that carries no text answered the chat's open approval with, or null (#2057).
+ * The GA events leave the request in the transcript, so the "Approve:" / "Deny:" markers never reach Conduit:
+ * the user's own plain yes or no is the decision. Only a waiting approval (a question's unmarked answer goes
+ * first, unmarkedAnswer) and only a delegation that marks nothing else, guarded as in unmarkedAnswer.
+ */
+export function unmarkedApproval(
+  delegation: { text: string; said: string; held: boolean; answers: boolean; background: boolean },
+  requests: PendingRequest[]
+): 'once' | 'deny' | null {
+  if (delegation.held || !delegation.answers || delegation.background || delegation.text.trim()) return null
+  if (questionOpen(requests) || !approvals(requests).length) return null
+  return plainDecision(delegation.said)
+}
+
 function questionText(question: ClarifyQuestion): string {
   const choices = question.choices.map((choice, i) => `${i + 1}. ${choice}`).join('; ')
   return `Hermes asks the user: ${clip(question.question)}${choices ? ` Choices: ${choices}.` : ''}${question.multiSelect ? ' They may pick several.' : ''} Ask them, then answer with what they say.`

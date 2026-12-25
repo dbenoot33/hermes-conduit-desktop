@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { t } from '@shared/i18n'
 import { currentItem, isFinished, isNewPlan, planCounts, type Plan } from '../state/plan'
 import { Icon } from './icons'
+import { Unfold } from './Unfold'
 
 /** How long a finished plan stays on its line once the turn is done. */
 const FINISHED_FOR = 60_000
@@ -52,7 +53,7 @@ export function PlanDock({ plan, running, chatKey }: { plan: Plan | null | undef
 
   return (
     <div className={`plan-dock${open ? ' open' : ''}`}>
-      {open ? (
+      <Unfold open={open}>
         <ul className="plan-items" aria-label={t('Tasks')}>
           {plan.items.map(item => (
             <li key={item.id} className={`plan-item status-${item.status}${item === now ? ' now' : ''}`} style={{ paddingLeft: 8 + item.depth * 16 }}>
@@ -63,7 +64,7 @@ export function PlanDock({ plan, running, chatKey }: { plan: Plan | null | undef
             </li>
           ))}
         </ul>
-      ) : null}
+      </Unfold>
       <div className="plan-line">
         <button className="plan-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
           <strong>{t('Tasks')}</strong>

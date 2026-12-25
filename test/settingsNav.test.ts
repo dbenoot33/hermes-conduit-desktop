@@ -96,7 +96,7 @@ describe('SettingsNav', () => {
     press(rows()[0]!, 'ArrowDown')
     expect(document.activeElement?.textContent).toBe('Calls from Hermes')
     press(document.activeElement!, 'End')
-    expect(document.activeElement?.textContent).toBe('Conduit on iPhone')
+    expect(document.activeElement?.textContent).toBe('CollaborativeIA on iPhone')
     press(document.activeElement!, 'Home')
     expect(document.activeElement?.textContent).toBe('Chat')
   })

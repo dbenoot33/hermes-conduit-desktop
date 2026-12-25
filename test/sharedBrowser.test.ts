@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  closedBody,
   MAX_TABS,
   SEARCH_URL,
   botAddress,
@@ -25,7 +26,7 @@ import {
 import { CLOSED_ADDRESSES_MAX, LATER_OPEN_CHATS, LATER_OPEN_MS, LATER_OPENS_PER_CHAT, LaterOpens, NO_PAGE, PAGE_TEXT_NOTE, PREVIEW_READ_MAX_CHARS, WORKING_BETWEEN_STEPS_MS, WORKING_LINGERS_MS, WorkingLine, answer, botCloses, closedAddresses, failure, openTabs, sameAddress, tabForBotOpen, windowText, withTabs } from '../src/main/sharedBrowserBot'
 import { CHAT_LEAST, PANEL_COLUMN } from '../src/renderer/src/state/columnWidths'
 import { BROWSER_COLUMN, askedDraft, botAtWork, browserBounds, chatNote, clippedBox, coverPoints, drawnBox, reachesOver, shownBrowserWidth, viewedPage } from '../src/renderer/src/state/sharedBrowser'
-import { closedBody, reportBody, surfaceFor } from '../src/renderer/src/state/turnSurface'
+import { reportBody, surfaceFor } from '../src/renderer/src/state/turnSurface'
 
 const HOST = 'https://hermes.example.com'
 

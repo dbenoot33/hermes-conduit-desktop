@@ -21,7 +21,7 @@ vi.mock('../src/renderer/src/gateway', () => ({
 interface Manager {
   $plugins: { set(value: unknown[]): void; get(): unknown[] }
   $pluginsServed: { set(value: boolean | null): void; get(): boolean | null }
-  refreshPlugins(host: string): Promise<void>
+  refreshPlugins(host: string, fresh?: boolean): Promise<void>
   unloadAllPlugins(): void
   keptUnlessFailed<T>(load: () => Promise<T>): () => Promise<T>
 }
@@ -63,6 +63,58 @@ describe('reading a dashboard’s plugin list', () => {
     expect(manager.$pluginsServed.get()).toBe(true)
     await manager.refreshPlugins('https://one.test')
     expect(manager.$pluginsServed.get()).toBe(true)
+  })
+
+  it('unloads a plugin turned off while the window stayed open (another window wrote the shared store)', async () => {
+    manager.$plugins.set([
+      { host: 'https://one.test', folder: 'genui', file: { via: 'conduit' }, enabled: true, state: 'on', id: 'genui', missing: [], notShown: [] }
+    ])
+    localStorage.setItem('conduit.hermesPlugins.v1', '{}')
+    hostHttp(async () => ({ plugins: [{ name: 'genui' }] }))
+    await manager.refreshPlugins('https://one.test')
+    const [record] = manager.$plugins.get() as { enabled: boolean; state: string }[]
+    expect(record.enabled).toBe(false)
+    expect(record.state).toBe('off')
+    localStorage.clear()
+  })
+
+  it('samples the enabled set again for a fresh read while an older read still has the old set out', async () => {
+    let releaseSource: (value: unknown) => void = () => {}
+    shown.mockImplementation(() => async (_method: string, path: string) => {
+      if (path.includes('/source')) return new Promise(resolve => { releaseSource = resolve })
+      return { plugins: [{ name: 'genui' }] }
+    })
+    localStorage.setItem('conduit.hermesPlugins.v1', JSON.stringify({ 'https://one.test\ngenui': true }))
+    const first = manager.refreshPlugins('https://one.test')
+    // The list landed while enabled; the plugin's source read is still out.
+    await new Promise(resolve => setTimeout(resolve, 10))
+
+    localStorage.setItem('conduit.hermesPlugins.v1', '{}')
+    await manager.refreshPlugins('https://one.test', true)
+    const [record] = manager.$plugins.get() as { enabled: boolean; state: string }[]
+    expect(record.enabled).toBe(false)
+    expect(record.state).toBe('off')
+
+    releaseSource({ text: 'x' })
+    await first
+    localStorage.clear()
+  })
+
+  it('starts a fresh read after an unload while the previous read was still out', async () => {
+    // A docked chat pane re-keyed to another chat runs unload then refresh on the same dashboard.
+    let answerFirst: (value: unknown) => void = () => {}
+    hostHttp(async () => new Promise(resolve => { answerFirst = resolve }))
+    const first = manager.refreshPlugins('https://one.test')
+
+    manager.unloadAllPlugins()
+    hostHttp(async () => ({ plugins: [{ name: 'genui' }] }))
+    const second = manager.refreshPlugins('https://one.test')
+
+    // The superseded read landing late must not clear or answer the new one.
+    answerFirst({ plugins: [] })
+    await Promise.all([first, second])
+    expect(manager.$pluginsServed.get()).toBe(true)
+    expect((manager.$plugins.get() as { folder: string }[]).map(each => each.folder)).toEqual(['genui'])
   })
 })
 

@@ -10,10 +10,11 @@
  * drag on the music or a press on a sound selects it, and a selection offers
  * Change…, Keep or Other takes.
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { EXPORT_STOPPED, STUDIO_FPS, cutFileUrl, itemAt, type ChangeKind, type CutState, type Pass, type StudioView, type Track } from '@shared/studio'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { EXPORT_STOPPED, STUDIO_FPS, clipFrame, cutFileUrl, itemAt, type ChangeKind, type CutState, type Pass, type StudioView, type Track } from '@shared/studio'
 import { t } from '@shared/i18n'
 import { cutOf, host } from './api'
+import { ApprovalNote, ApproveButton, sceneApproval, useApproval } from './approvals'
 import { Compose } from './Compose'
 import { carry, useReportShown, useShownCut } from './shownCut'
 import { Ic } from './icons'
@@ -22,12 +23,14 @@ import { cutDifferences, isOlder } from './layout'
 import { Timecode } from './Timecode'
 import { Timeline, type Range } from './Timeline'
 import { Sources } from './Sources'
+import { useReviewSeek, type ReviewJump } from './reviewCut'
 
 export interface CutFocus {
   seq: number
   cut: string
   frames: [number, number]
   track: Track
+  review?: ReviewJump
   /** a cut to compare it with, side by side (a batch's "after" pass beside its "before"). */
   compare?: string
 }
@@ -45,6 +48,15 @@ const cutName = (v: StudioView, id: string) => {
   return id === 'working' ? t('Working Cut') : id === 'approved' ? t('Approved Cut') : p ? passName(p) : id
 }
 const fileUrl = cutFileUrl
+
+/** Empty Cuts must not leave the previously loaded movie behind the empty state. */
+function unloadVideo(el: HTMLVideoElement) {
+  if (!el.hasAttribute('src')) return
+  el.pause()
+  delete el.dataset.src
+  el.removeAttribute('src')
+  el.load()
+}
 
 export function Cut({
   v,
@@ -64,6 +76,11 @@ export function Cut({
   onShown?: (c: CutState | undefined) => void
 }) {
   const [pick, setPick] = useState('working')
+  const choose = (next: string) => {
+    focus?.review?.complete()
+    setPick(next)
+    setRng(null)
+  }
   const [cmp, setCmp] = useState('')
   const [frame, setFrame] = useState(0)
   const [paused, setPaused] = useState(true)
@@ -73,7 +90,7 @@ export function Cut({
   const [text, setText] = useState('')
   const [hint, setHint] = useState('')
   // where a saved copy went (or why it wasn't saved), shown in the hint line for a while
-  const [savedNote, setSavedNote] = useState<{ text: string; failed?: boolean } | null>(null)
+  const [savedNote, setSavedNote] = useState<{ text: string; cut: string; exportKey: string; failed?: boolean } | null>(null)
   // a save dialog is open: a second click doesn't stack another
   const [asking, setAsking] = useState(false)
   const [saveMenu, setSaveMenu] = useState(false)
@@ -81,6 +98,9 @@ export function Cut({
   const ex = v.exporting
   const exportBusy = !!ex && !ex.done && !ex.error
   const exportKey = ex ? `${ex.attempt ?? 0} ${ex.cut} ${ex.file ?? ''} ${ex.error ?? ''} ${ex.done ? 1 : 0}` : ''
+  const exportingCut = ex?.cut === 'approved' ? t('Approved Cut') : t('Working Cut')
+  // A click's message can replace an older outcome, never a result that completed after it began.
+  const ownSaveNote = savedNote?.exportKey === exportKey ? savedNote : null
   const [exportSeen, setExportSeen] = useState('')
   useEffect(() => {
     if (!savedNote) return
@@ -109,46 +129,106 @@ export function Cut({
 
   useEffect(() => {
     const el = a.current
-    if (!el || !src) return
-    if (el.dataset.src === src) return
+    if (!el) return
+    if (!src) {
+      unloadVideo(el)
+      b.current?.pause()
+      setFrame(0)
+      setPaused(true)
+      return
+    }
     const keep = goTo.current
     goTo.current = null
     const keepT = el.currentTime
-    el.dataset.src = src
-    el.src = src
-    el.addEventListener('loadedmetadata', () => (el.currentTime = keep != null ? keep / fps + 0.001 : Math.min(keepT, el.duration || 0)), { once: true })
+    // StrictMode replays setup after cleanup. Reattach the listener without reloading the video.
+    if (el.dataset.src !== src) {
+      el.dataset.src = src
+      el.src = src
+    }
+    const loaded = () => {
+      if (el.dataset.src !== src || (el.currentSrc && el.currentSrc !== src)) return
+      el.removeEventListener('loadedmetadata', loaded)
+      el.currentTime = keep != null ? keep / fps + 0.001 : Math.min(keepT, el.duration || 0)
+    }
+    el.addEventListener('loadedmetadata', loaded)
+    return () => el.removeEventListener('loadedmetadata', loaded)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src])
 
   const otherSrc = fileUrl(v, other)
   useEffect(() => {
-    if (b.current && otherSrc && b.current.dataset.src !== otherSrc) {
-      b.current.dataset.src = otherSrc
-      b.current.src = otherSrc
+    const el = b.current
+    if (!el) return
+    if (!otherSrc) unloadVideo(el)
+    else if (el.dataset.src !== otherSrc) {
+      el.dataset.src = otherSrc
+      el.src = otherSrc
     }
   }, [otherSrc])
 
-  const fr = () => Math.round((a.current?.currentTime ?? 0) * fps + 1e-3)
+  const fr = () => clipFrame(a.current?.currentTime ?? 0, fps, total / fps)
   const seekTo = (f: number) => {
-    if (!a.current) return
+    if (!a.current || !src) return
     a.current.currentTime = Math.max(0, Math.min(total - 1, f)) / fps + 0.001
     setFrame(Math.max(0, Math.min(total - 1, f)))
   }
 
-  // the comparison follows by scene: same scene, same frame within it, even when lengths differ
+  // Like carry, pair the nth appearance of a shot with the nth in the
+  // other Cut. Comparing against an earlier appearance would show the
+  // wrong trim when the matching shot has been removed.
+  const comparisonAt = (f: number) => {
+    if (!src || !otherSrc || !other?.starts || !c) return null
+    const p = itemAt(c, f)
+    if (!p) return null
+    let occurrence = 0
+    for (let i = 0; i < p.i; i++) if (c.items[i].id === p.item.id) occurrence++
+    for (let j = 0; j < other.items.length; j++) {
+      const shot = other.items[j]
+      if (shot.id !== p.item.id || occurrence-- > 0) continue
+      // At an overlap the incoming shot owns the frame, just as in itemAt.
+      const start = other.starts[j]
+      const end = Math.min(start + shot.out - shot.in, other.starts[j + 1] ?? Infinity, other.frames ?? Infinity)
+      return end > start ? { start, end, offset: Math.round((p.offset / fps) * fpsB) } : null
+    }
+    return null
+  }
+  const unmatched = other && !comparisonAt(frame)
   const syncB = (hard: boolean) => {
     const vb = b.current
-    if (!vb || !other?.starts || !c) return
-    const p = itemAt(c, fr())
-    const j = other.items.findIndex(x => x.id === p?.item.id)
-    if (!p || j < 0) return vb.pause()
-    const want = (other.starts[j] + Math.min(p.offset, other.items[j].out - other.items[j].in - 1)) / fpsB
-    if (hard || Math.abs(vb.currentTime - want) > 0.08) vb.currentTime = want + 0.001
-    if (a.current && a.current.paused !== vb.paused) (a.current.paused ? vb.pause() : void vb.play().catch(() => {}))
+    if (!vb) return
+    const match = comparisonAt(fr())
+    if (!match) return vb.pause()
+    const { start, end, offset } = match
+    // Hold B's last matching frame until A reaches the next shot.
+    const hold = start + offset >= end - 1
+    const want = (hold ? end - 1 : start + offset) / fpsB + 0.001
+    const pause = hold || !a.current || a.current.paused
+    if (hard || pause !== vb.paused || Math.abs(vb.currentTime - want) > (hold ? 0.001 : 0.08)) vb.currentTime = want
+    if (pause !== vb.paused) (pause ? vb.pause() : void vb.play().catch(() => {}))
   }
 
   useEffect(() => {
     if (!focus) return
+    // A jump changes the target. Never offer an action on the new range
+    // that would still send a change against a previously picked source.
+    setSrcPick(null)
+    setComposing(false)
+    setRng(null)
+  }, [focus])
+
+  useReviewSeek(a, focus?.cut === pick ? focus.review : undefined, c?.key, src, total, fps, (a, b, track) => {
+    setFrame(a)
+    setRng(b > a ? { a, b, track } : null)
+  })
+
+  useEffect(() => {
+    if (!focus) return
+    if (focus.review) {
+      goTo.current = null
+      setPick(focus.cut)
+      setCmp('')
+      return
+    }
     // a cut that has to load first lands on the frame too, not where the last one was; a cut that's gone (a pass
     // trimmed since) arms nothing, so the next cut that loads keeps the person's place
     const target = cutOf(v, focus.cut)
@@ -172,7 +252,7 @@ export function Cut({
 
   const here = c ? itemAt(c, frame) : null
   const item = here?.item
-  const sc = item ? v.scenes[item.id] : undefined
+  const sceneOk = useApproval(v, item ? sceneApproval(v, item) : null)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -180,7 +260,7 @@ export function Cut({
       // a sheet over the Studio (Agents, Activity) has the keys: its Escape never drops the Cut's selection or note
       if (document.querySelector('.sheet-back')) return
       const el = a.current
-      if (!el) return
+      if (!el || !src) return
       if (e.key === ' ') {
         e.preventDefault()
         if (el.paused) void el.play()
@@ -214,17 +294,39 @@ export function Cut({
     return () => removeEventListener('keydown', onKey, true)
   }, [saveMenu])
 
+  // Editing or moving away supersedes the submitted draft, even if the person
+  // returns to the same frame and words before its reply arrives.
+  const adding = useRef<{ frame: number | null; stale: boolean } | null>(null)
+  useLayoutEffect(() => {
+    if (adding.current) adding.current.stale = true
+  }, [v.id, pick, c?.key, c?.file, rng, srcPick, composing, kind, text, to])
+  useLayoutEffect(() => {
+    // A delayed timeupdate can catch up to the frame already submitted.
+    const sent = adding.current
+    if (sent && sent.frame !== null && frame !== sent.frame) sent.stale = true
+  }, [frame])
+
   const add = async (now: boolean, as: ChangeKind = kind) => {
-    if (busy) return
+    // Enter can follow Add before React disables the button.
+    if (adding.current) return
     if (as === 'change' && !text.trim()) return setHint(t('Write what should change'))
     if (now && !to) return setHint(t('No agent to send it to yet'))
     const words = as === kind ? text : ''
+    const at = fr()
+    const sent = { frame: rng || srcPick ? null : at, stale: false }
+    adding.current = sent
     setBusy(true)
-    const r = await (srcPick
+    const r: { error?: string } = await (srcPick
       ? host().act(v.id, { op: 'change', where: 'source', source: srcPick.file, seconds: [srcPick.a, srcPick.b], scene: srcPick.scene, kind: as, text: words, now, to })
-      : host().act(v.id, { op: 'change', where: 'cut', cut: pick, cutKey: c?.key, frame: fr(), range: rng ? [rng.a, rng.b] : null, track: rng?.track ?? 'picture', kind: as, text: words, now, to })
-    ).finally(() => setBusy(false))
+      : host().act(v.id, { op: 'change', where: 'cut', cut: pick, cutKey: c?.key, frame: at, range: rng ? [rng.a, rng.b] : null, track: rng?.track ?? 'picture', kind: as, text: words, now, to })
+    ).catch(reason => ({ error: reason instanceof Error && reason.message ? reason.message : t('Couldn’t save that change. Try again.') })).finally(() => {
+      adding.current = null
+      setBusy(false)
+    })
+    // The playhead can move before the next timeupdate reaches React.
+    // A note that wasn't sent says so, wherever the person is by now.
     if (r.error) return setHint(r.error)
+    if (sent.stale || (sent.frame !== null && fr() !== sent.frame)) return
     setText('')
     setHint('')
     setComposing(false)
@@ -279,10 +381,10 @@ export function Cut({
     <section className="studio-view">
       <div className="bar cut-bar">
         <div className="seg cut-tabs" role="tablist" aria-label={t('Which Cut')}>
-          <button role="tab" aria-selected={pick === 'working'} className={pick === 'working' ? 'on' : ''} onClick={() => (setPick('working'), setRng(null))}>
+          <button role="tab" aria-selected={pick === 'working'} className={pick === 'working' ? 'on' : ''} onClick={() => choose('working')}>
             {t('Working')}
           </button>
-          <button role="tab" aria-selected={pick === 'approved'} className={pick === 'approved' ? 'on' : ''} onClick={() => (setPick('approved'), setRng(null))}>
+          <button role="tab" aria-selected={pick === 'approved'} className={pick === 'approved' ? 'on' : ''} onClick={() => choose('approved')}>
             {t('Approved')}
             {shots.length ? <span className="n">{`${approvedN}/${shots.length}`}</span> : null}
           </button>
@@ -292,14 +394,14 @@ export function Cut({
             className={isPass ? 'on' : ''}
             disabled={!v.passes.length}
             title={v.passes.length ? undefined : t('Save a pass to keep the Working Cut exactly as it is now')}
-            onClick={() => (setPick(v.passes[v.passes.length - 1].id), setRng(null))}
+            onClick={() => choose(v.passes[v.passes.length - 1].id)}
           >
             {t('Passes')}
             {v.passes.length ? <span className="n">{v.passes.length}</span> : null}
           </button>
         </div>
         {isPass ? (
-          <select value={pick} aria-label={t('Which pass')} onChange={e => (setPick(e.target.value), setRng(null))}>
+          <select value={pick} aria-label={t('Which pass')} onChange={e => choose(e.target.value)}>
             {v.passes.map(p => (
               <option key={p.id} value={p.id}>
                 {passName(p)}
@@ -376,8 +478,8 @@ export function Cut({
                       .act(v.id, { op: 'save-cut', file: c.file, name })
                       .finally(() => setAsking(false))
                     const saved = (r.ok as { saved?: string } | null)?.saved
-                    if (r.error) setSavedNote({ text: r.error, failed: true })
-                    else if (saved) setSavedNote({ text: t('Saved {file}', { file: saved }) })
+                    if (r.error) setSavedNote({ text: r.error, cut: name, exportKey, failed: true })
+                    else if (saved) setSavedNote({ text: t('Saved {file}', { file: saved }), cut: name, exportKey })
                   }}
                 >
                   {t('Save a copy…')}
@@ -386,15 +488,15 @@ export function Cut({
                   <button
                     role="menuitem"
                     title={t('Make this Cut again at the film’s full size from the original clips, and save it as a video file')}
-                    disabled={exportBusy}
+                    disabled={exportBusy || !c?.key}
                     onClick={async () => {
                       setSaveMenu(false)
-                      if (asking) return
+                      if (asking || !c?.key) return
                       setAsking(true)
                       const r = await host()
-                        .act(v.id, { op: 'export-cut', cut: pick as 'working' | 'approved' })
+                        .act(v.id, { op: 'export-cut', cut: pick as 'working' | 'approved', key: c.key })
                         .finally(() => setAsking(false))
-                      if (r.error) setSavedNote({ text: r.error, failed: true })
+                      if (r.error) setSavedNote({ text: r.error, cut: cutName(v, pick), exportKey, failed: true })
                     }}
                   >
                     {t('Export full quality…')}
@@ -418,10 +520,10 @@ export function Cut({
           <video
             ref={a}
             playsInline
-            onTimeUpdate={() => (setFrame(fr()), syncB(false))}
-            onPlay={() => (setPaused(false), syncB(true))}
+            onTimeUpdate={() => src && (setFrame(fr()), syncB(false))}
+            onPlay={() => src && (setPaused(false), syncB(true))}
             onPause={() => (setPaused(true), syncB(true))}
-            onSeeked={() => (setFrame(fr()), syncB(true))}
+            onSeeked={() => src && (setFrame(fr()), syncB(true))}
           />
           <span className="lbl">
             {cutName(v, pick)}
@@ -430,7 +532,8 @@ export function Cut({
         </div>
         {other ? (
           <div className="player">
-            <video ref={b} playsInline muted onLoadedMetadata={() => syncB(true)} />
+            <video ref={b} playsInline muted onLoadedMetadata={() => syncB(true)} style={unmatched ? { visibility: 'hidden' } : undefined} />
+            {unmatched ? <span className="cut-empty" role="status">{t('No matching shot')}</span> : null}
             <span className="lbl">
               {cutName(v, cmp)}
               {other.frames ? ` · ${(other.frames / fpsB).toFixed(2)} s` : ''}
@@ -442,7 +545,7 @@ export function Cut({
             c={c}
             at={here?.i ?? null}
             onSeek={f => (a.current?.pause(), seekTo(f))}
-            onUse={p => (setRng(null), setSrcPick(p), compose('change', t('Use this in shot {n}', { n: (c?.items.findIndex(x => x.id === p.scene) ?? -1) + 1 })))}
+            onUse={p => (focus?.review?.complete(), setRng(null), setSrcPick(p), compose('change', t('Use this in shot {n}', { n: (c?.items.findIndex(x => x.id === p.scene) ?? -1) + 1 })))}
             onSource={() => onDetail(true)}
           />
         )}
@@ -451,7 +554,7 @@ export function Cut({
             {t('Newer Working Cut ready · Load')}
           </button>
         ) : null}
-        {!c?.file ? <div className="cut-empty">{pick === 'approved' ? t('Nothing approved yet. Approve a scene version in the Working Cut.') : v.problem ? v.problem : t('Rendering the first versions…')}</div> : null}
+        {!src ? <div className="cut-empty">{pick === 'approved' ? t('Nothing approved yet. Approve a scene version in the Working Cut.') : v.problem ? v.problem : t('Rendering the first versions…')}</div> : null}
       </div>
       {other && c ? <Differences v={v} a={c} b={other} aName={cutName(v, pick)} bName={cutName(v, cmp)} older={isOlder(v, pick, cmp)} onSeek={f => (a.current?.pause(), seekTo(f))} /> : null}
       <Timeline
@@ -490,13 +593,13 @@ export function Cut({
           {here ? <span className="dim tn">{`${here.item.id} v${here.item.version} · ${t('frame {f}', { f: here.item.in + here.offset })}`}</span> : null}
         </div>
         <div className="transport">
-          <button className="round ghost" title={t('Previous frame')} aria-label={t('Previous frame')} onClick={() => (a.current?.pause(), seekTo(fr() - 1))}>
+          <button className="round ghost" title={t('Previous frame')} aria-label={t('Previous frame')} disabled={!src} onClick={() => (a.current?.pause(), seekTo(fr() - 1))}>
             <Ic n="back" s={15} />
           </button>
-          <button className="round play" title={paused ? t('Play') : t('Pause')} aria-label={paused ? t('Play') : t('Pause')} onClick={() => (a.current?.paused ? void a.current.play() : a.current?.pause())}>
+          <button className="round play" title={paused ? t('Play') : t('Pause')} aria-label={paused ? t('Play') : t('Pause')} disabled={!src} onClick={() => (a.current?.paused ? void a.current.play() : a.current?.pause())}>
             <Ic n={paused ? 'play' : 'pause'} s={17} />
           </button>
-          <button className="round ghost" title={t('Next frame')} aria-label={t('Next frame')} onClick={() => (a.current?.pause(), seekTo(fr() + 1))}>
+          <button className="round ghost" title={t('Next frame')} aria-label={t('Next frame')} disabled={!src} onClick={() => (a.current?.pause(), seekTo(fr() + 1))}>
             <Ic n="fwd" s={15} />
           </button>
         </div>
@@ -505,15 +608,14 @@ export function Cut({
           {t('Open on Stage')}
         </button>
         {v.home ? null : (
-          <button disabled={!item || sc?.approved === item.hash} onClick={() => item && void host().act(v.id, { op: 'approve-scene', id: item.id, hash: item.hash })}>
-            {item && sc?.approved === item.hash ? t('v{v} approved', { v: item.version }) : t('Approve this version')}
-          </button>
+          <ApproveButton a={sceneOk} disabled={!item} label={t('Approve this version')} done={item ? t('v{v} approved', { v: item.version }) : undefined} />
         )}
         <button title="n" disabled={!c?.file} onClick={() => (setRng(null), setSrcPick(null), compose('change'))}>
           {t('Note this frame')}
         </button>
         </div>
       </div>
+      <ApprovalNote a={sceneOk} />
       {ex && exportBusy ? (
         <div className="hint export-note dim" role="status">
           {ex.stopping ? (
@@ -521,21 +623,21 @@ export function Cut({
             t('Stopping the export…')
           ) : (
             <>
-              {t('Exporting the {cut} at full quality… {n}%', { cut: ex.cut === 'approved' ? t('Approved Cut') : t('Working Cut'), n: Math.round(ex.progress * 100) })}
+              {t('Exporting the {cut} at full quality… {n}%', { cut: exportingCut, n: Math.round(ex.progress * 100) })}
               <button className="ghost" onClick={() => void host().act(v.id, { op: 'export-stop' })}>
                 {t('Stop')}
               </button>
             </>
           )}
         </div>
-      ) : savedNote ? (
+      ) : ownSaveNote ? (
         // this click's own word (a refusal before the Save dialog, a saved copy) comes before an earlier outcome
-        <div className={'hint saved-note' + (savedNote.failed ? ' stale' : ' dim')} role="status">
-          {savedNote.text}
+        <div className={'hint saved-note' + (ownSaveNote.failed ? ' stale' : ' dim')} role="status">
+          {ownSaveNote.cut} · {ownSaveNote.text}
         </div>
       ) : ex && exportSeen !== exportKey && ex.error !== EXPORT_STOPPED ? (
         <div className={'hint export-note' + (ex.error ? ' stale' : ' dim')} role="status">
-          {ex.error
+          {exportingCut} · {ex.error
             ? t('The export didn’t finish: {why}', { why: ex.error })
             : ex.fromPreview?.length
               ? t('Exported to {file}. {shots} came from the preview: their files changed since this Cut was made.', { file: ex.file ?? '', shots: ex.fromPreview.join(', ') })

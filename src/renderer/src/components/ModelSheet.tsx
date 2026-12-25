@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { t } from '@shared/i18n'
-import { reasoningLabel, reasoningShortTitle, reasoningTitle, type ModelProviderRow } from '../state/models'
+import { REASONING_LEVELS, reasoningLabel, reasoningShortTitle, reasoningTitle, steppedIndex, type ModelProviderRow } from '../state/models'
 import { providerQuotaLine } from '../state/usage'
 import { ProviderLogo } from './ProviderLogo'
 import { Icon } from './icons'
@@ -115,16 +115,22 @@ export function ReasoningSteps({
         aria-disabled={disabled || undefined}
         onKeyDown={e => {
           if (disabled) return
-          const moves: Record<string, number> = { ArrowLeft: index - 1, ArrowDown: index - 1, ArrowRight: index + 1, ArrowUp: index + 1, Home: 0, End: levels.length - 1 }
+          const down = steppedIndex(levels, value, -1)
+          const up = steppedIndex(levels, value, 1)
+          const moves: Record<string, number> = { ArrowLeft: down, ArrowDown: down, ArrowRight: up, ArrowUp: up, Home: 0, End: levels.length - 1 }
           if (!(e.key in moves)) return
           e.preventDefault()
           // From no level, a step up picks the first and End the last; the rest leave it unset.
-          if (index < 0) {
+          // One the model doesn't take steps to the nearest it does.
+          if (index < 0 && !(REASONING_LEVELS as readonly string[]).includes(value)) {
             if (e.key === 'ArrowRight' || e.key === 'ArrowUp') step(0)
             else if (e.key === 'End') step(levels.length - 1)
             return
           }
-          step(moves[e.key]!)
+          const to = moves[e.key]!
+          // With none offered on that side it stays: a step up never lowers it.
+          if (index < 0 && (to < 0 || to >= levels.length)) return
+          step(to)
         }}
       >
         {levels.map((level, i) => (

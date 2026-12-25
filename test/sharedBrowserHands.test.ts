@@ -6,12 +6,20 @@ import { userDid } from '../src/main/sharedBrowserBot'
 import {
   ENGINE_EMPTY,
   ENGINE_READS,
+  FRAME_HEALTH_SCRIPT,
+  FRAME_UNANSWERED,
+  FRAME_WAIT_MS,
   IN_FRAMES,
   NOTHING_HERE,
   HOVER_NO_CHANGE,
   INVENTORY_MAX,
   LIST_FULL,
+  RELOAD_CHANGED,
+  RELOAD_NOT_COMMITTED,
+  RELOAD_NOT_PAINTING,
   SETTLE_MAX_MS,
+  UNANSWERED,
+  UNANSWERED_AFTER_RELOAD,
   bottomGrew,
   HOVER_WAIT_MS,
   NOTHING_TO_PRESS,
@@ -29,6 +37,7 @@ import {
   landed,
   pressedKey,
   realInput,
+  reloaded,
   stopped,
   type HandsInput,
   type HandsPage,
@@ -1111,5 +1120,397 @@ describe('the bot’s pointer and marks', () => {
     expect(document.querySelector('conduit-watch')).not.toBeNull()
     fromSource(document, {}, 'clear')
     expect(document.querySelector('conduit-watch')).toBeNull()
+  })
+})
+
+describe('a page that stopped painting a frame', () => {
+  const rects = new WeakMap<Element, { left: number; top: number; width: number; height: number }>()
+
+  function realPage(): FakePage {
+    const page = fakePage()
+    page.run = async code => {
+      page.scripts.push('run')
+      return (0, eval)(code) as unknown
+    }
+    return page
+  }
+
+  beforeEach(() => {
+    document.body.innerHTML = ''
+    for (const key of ['__conduitActHolder', '__conduitScrolls', '__conduitHit']) delete (window as unknown as Record<string, unknown>)[key]
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      const rect = rects.get(this) ?? { left: 20, top: 20, width: 120, height: 30 }
+      return { ...rect, right: rect.left + rect.width, bottom: rect.top + rect.height, x: rect.left, y: rect.top, toJSON: () => rect } as DOMRect
+    }
+    ;(document as unknown as { elementFromPoint: unknown }).elementFromPoint = () => document.body
+    Object.defineProperty(window, 'innerHeight', { value: 600, configurable: true })
+    Object.defineProperty(window, 'innerWidth', { value: 800, configurable: true })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  it('bounds the locate before rAF, requests one recovery, and sends no input', async () => {
+    vi.useFakeTimers()
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1)
+    document.body.innerHTML = '<button>Go</button>'
+    const page = realPage()
+    const recovery = vi.fn(() => true)
+    page.recoverUnanswered = recovery
+    const answer = actOnPage(page, { kind: 'click', selector: 'button' }, live())
+    await vi.advanceTimersByTimeAsync(FRAME_WAIT_MS + 1)
+    const result = await answer
+    expect(result).toEqual({ success: false, error: UNANSWERED_AFTER_RELOAD })
+    expect(recovery).toHaveBeenCalledTimes(1)
+    expect(page.sent).toEqual([])
+    expect(raf).toHaveBeenCalled()
+  })
+
+  it('ignores a frame that arrives after the locate already gave up', async () => {
+    vi.useFakeTimers()
+    let late: FrameRequestCallback | undefined
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      late = callback
+      return 1
+    })
+    document.body.innerHTML = '<button>Go</button>'
+    const page = realPage()
+    const recovery = vi.fn(() => true)
+    page.recoverUnanswered = recovery
+    const answer = actOnPage(page, { kind: 'click', selector: 'button' }, live())
+    await vi.advanceTimersByTimeAsync(FRAME_WAIT_MS + 1)
+    expect((await answer).error).toBe(UNANSWERED_AFTER_RELOAD)
+    expect(late).toBeTypeOf('function')
+    late?.(0)
+    await Promise.resolve()
+    expect(page.sent).toEqual([])
+  })
+
+  it('says the plain unanswered text when the guest cannot reload', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1)
+    document.body.innerHTML = '<button>Go</button>'
+    const page = realPage()
+    const recovery = vi.fn(() => false)
+    page.recoverUnanswered = recovery
+    const answer = actOnPage(page, { kind: 'click', selector: 'button' }, live())
+    await vi.advanceTimersByTimeAsync(FRAME_WAIT_MS + 1)
+    expect(await answer).toEqual({ success: false, error: UNANSWERED })
+    expect(recovery).toHaveBeenCalledTimes(1)
+    expect(page.sent).toEqual([])
+  })
+
+  it('gives the scroll its time again when the frame arrives while the page is still scrolling', async () => {
+    vi.useFakeTimers()
+    const frames: FrameRequestCallback[] = []
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      frames.push(callback)
+      return frames.length
+    })
+    document.body.innerHTML = '<button>Go</button>'
+    // A page whose scrolling is the test's: the locate's own scroll into view changes nothing.
+    const root = document.documentElement
+    let top = 0
+    Object.defineProperty(root, 'scrollTop', { get: () => top, configurable: true })
+    Object.defineProperty(document, 'scrollingElement', { get: () => root, configurable: true })
+    let located = false
+    const page = fakePage()
+    try {
+      page.run = async code => {
+        if (!code.includes('var locate =')) return JSON.stringify({ success: true, delta: { same: 1 }, hit: { tag: 'BUTTON' } })
+        const answer = (await (0, eval)(code)) as string
+        located = true
+        return answer
+      }
+      const answer = actOnPage(page, { kind: 'click', selector: 'button' }, live())
+      await vi.advanceTimersByTimeAsync(200)
+      // The page's own watcher ring may ask for a frame too: the settle's is the one that is not its `tick`.
+      const settle = frames.find(callback => callback.name !== 'tick')
+      expect(settle).toBeTypeOf('function')
+      // The scroll is still moving when the frame comes: the settle is given its 350 ms again from here.
+      top = 240
+      settle?.(0)
+      // Past the 350 ms from the locate's start (490 ms in all), before the 350 ms from the frame are up.
+      await vi.advanceTimersByTimeAsync(FRAME_WAIT_MS - 60)
+      expect(located).toBe(false)
+      await vi.advanceTimersByTimeAsync(200)
+      expect(located).toBe(true)
+      expect(await answer).toMatchObject({ success: true, acted: 'clicked button "Go"' })
+    } finally {
+      delete (root as unknown as Record<string, unknown>).scrollTop
+      delete (document as unknown as Record<string, unknown>).scrollingElement
+    }
+  })
+
+  it('requests recovery when a locate goes silent', async () => {
+    vi.useFakeTimers()
+    const page = fakePage()
+    const recovery = vi.fn(() => true)
+    page.recoverUnanswered = recovery
+    page.run = async () => new Promise(() => undefined)
+    const answer = actOnPage(page, { kind: 'click', ref: 'btn-buy' }, live())
+    await vi.advanceTimersByTimeAsync(8_001)
+    const result = await answer
+    expect(result.error).toBe(UNANSWERED_AFTER_RELOAD)
+    expect(recovery).toHaveBeenCalledTimes(1)
+    expect(page.sent).toEqual([])
+  })
+
+  it('does not recover after the user or the turn stopped the action', async () => {
+    vi.useFakeTimers()
+    const page = fakePage()
+    const recovery = vi.fn(() => true)
+    page.recoverUnanswered = recovery
+    page.run = async () => new Promise(() => undefined)
+    const stop = new AbortController()
+    const answer = actOnPage(page, { kind: 'click', ref: 'btn-buy' }, stop.signal)
+    await vi.advanceTimersByTimeAsync(100)
+    stop.abort('user')
+    await vi.advanceTimersByTimeAsync(8_001)
+    const result = await answer
+    expect(result.success).toBe(false)
+    expect(recovery).not.toHaveBeenCalled()
+    expect(page.sent).toEqual([])
+  })
+
+  it('recovers when the post-approval locate fails before any input', async () => {
+    const page = fakePage()
+    const recovery = vi.fn(() => true)
+    page.recoverUnanswered = recovery
+    let locates = 0
+    const press = { mode: 'click', control: 'button', label: 'Buy', site: 'shop.example.com', url: 'https://shop.example.com/', title: 'Shop' }
+    page.run = async code => {
+      if (code.includes('var locate =')) {
+        locates += 1
+        if (locates === 1) {
+          return JSON.stringify({ success: true, acted: 'looking at button "Buy"', point: { x: 100, y: 60 }, tag: 'BUTTON', typable: false, secret: '', press })
+        }
+        throw new Error(FRAME_UNANSWERED)
+      }
+      return JSON.stringify({ success: true, delta: { same: 1 }, hit: { tag: 'BUTTON' } })
+    }
+    const result = await actOnPage(page, { kind: 'click', ref: 'btn-buy' }, live(), async () => ({ waited: true }))
+    expect(result).toEqual({ success: false, error: UNANSWERED_AFTER_RELOAD })
+    expect(locates).toBe(2)
+    expect(recovery).toHaveBeenCalledTimes(1)
+    expect(page.sent).toEqual([])
+  })
+
+  it('recovers when the post-approval locate goes silent before any input', async () => {
+    vi.useFakeTimers()
+    const page = fakePage()
+    const recovery = vi.fn(() => true)
+    page.recoverUnanswered = recovery
+    let locates = 0
+    const press = { mode: 'click', control: 'button', label: 'Buy', site: 'shop.example.com', url: 'https://shop.example.com/', title: 'Shop' }
+    page.run = async code => {
+      if (code.includes('var locate =')) {
+        locates += 1
+        if (locates === 1) {
+          return JSON.stringify({ success: true, acted: 'looking at button "Buy"', point: { x: 100, y: 60 }, tag: 'BUTTON', typable: false, secret: '', press })
+        }
+        return new Promise(() => undefined)
+      }
+      return JSON.stringify({ success: true, delta: { same: 1 }, hit: { tag: 'BUTTON' } })
+    }
+    const answer = actOnPage(page, { kind: 'click', ref: 'btn-buy' }, live(), async () => ({ waited: true }))
+    await vi.advanceTimersByTimeAsync(8_001)
+    expect(await answer).toEqual({ success: false, error: UNANSWERED_AFTER_RELOAD })
+    expect(recovery).toHaveBeenCalledTimes(1)
+    expect(page.sent).toEqual([])
+  })
+})
+
+describe('the frame-health probe', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  it('reports success when the page paints a frame', async () => {
+    const result = JSON.parse((await (0, eval)(FRAME_HEALTH_SCRIPT)) as string)
+    expect(result).toEqual({ success: true })
+  })
+
+  it('reports failure when the page paints no frame', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1)
+    const pending = (0, eval)(FRAME_HEALTH_SCRIPT) as Promise<string>
+    await vi.advanceTimersByTimeAsync(FRAME_WAIT_MS + 1)
+    const result = JSON.parse(await pending)
+    expect(result).toEqual({ success: false, error: FRAME_UNANSWERED })
+  })
+})
+
+describe('an explicit reload', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  function reloadPage(options: { navigateDuringHealth?: boolean; navigateDuringLanding?: boolean; suspendDuringLanding?: () => void; closeDuringHealth?: boolean; closeDuringLanding?: boolean } = {}) {
+    const page = fakePage()
+    let loads = 0
+    let document = 4
+    let ready = true
+    let loading = false
+    let gone = false
+    let navigatedDuringLanding = false
+    page.loads = () => loads
+    page.document = () => (gone ? undefined : document)
+    page.ready = () => !gone && ready
+    page.loading = () => !gone && loading
+    page.gone = () => gone
+    page.run = async code => {
+      if (code.includes(SETTLE_PROBE)) {
+        options.suspendDuringLanding?.()
+        if (options.closeDuringLanding) gone = true
+        if (options.navigateDuringLanding && !navigatedDuringLanding) {
+          navigatedDuringLanding = true
+          loads += 1
+          document += 1
+        }
+        return AT_REST
+      }
+      if (code.includes(FRAME_HEALTH_SCRIPT)) {
+        if (options.closeDuringHealth) gone = true
+        if (options.navigateDuringHealth) {
+          loads += 1
+          document += 1
+        }
+        return await (0, eval)(code)
+      }
+      page.scripts.push('read')
+      return JSON.stringify({ success: true, elements: [{ label: 'Home', ref: 'lnk-home', role: 'link' }], title: 'Feed' })
+    }
+    const commit = async (next: { loads: number; document: number; ready: boolean; loading?: boolean }) => {
+      await new Promise(resolve => setTimeout(resolve, 20))
+      loads = next.loads
+      document = next.document
+      ready = next.ready
+      loading = next.loading ?? false
+    }
+    return {
+      page,
+      finishLoad: () => commit({ loads: 1, document: 5, ready: true }),
+      cancelLoad: () => commit({ loads: 1, document: 5, ready: false }),
+      staleLoad: () => commit({ loads: 1, document: 4, ready: true }),
+      close: () => {
+        gone = true
+      },
+      reload: { document: () => (loads === 1 && document === 5 && ready ? 5 : undefined), failed: () => false }
+    }
+  }
+
+  it('waits for a committed new document and a painted frame before calling the reload successful', async () => {
+    const { page, finishLoad, reload } = reloadPage()
+    const answer = reloaded(page, reload)
+    await finishLoad()
+    expect(await answer).toMatchObject({
+      success: true,
+      acted: 'reloaded the page',
+      note: RELOADED,
+      elements: [{ ref: 'lnk-home' }]
+    })
+  })
+
+  it('fails when the reload starts but never commits a ready document', async () => {
+    const { page, cancelLoad, reload } = reloadPage()
+    const answer = reloaded(page, reload)
+    await cancelLoad()
+    expect(await answer).toEqual({ success: false, error: RELOAD_NOT_COMMITTED })
+  })
+
+  it('fails when no new page started at all', async () => {
+    const { page, reload } = reloadPage()
+    expect(await reloaded(page, reload)).toEqual({ success: false, error: RELOAD_NOT_COMMITTED })
+  })
+
+  it('fails when only the load count moves and the old document stays ready', async () => {
+    const { page, staleLoad, reload } = reloadPage()
+    const answer = reloaded(page, reload)
+    await staleLoad()
+    expect(await answer).toEqual({ success: false, error: RELOAD_NOT_COMMITTED })
+  })
+
+  it('fails when the page navigates again during verification', async () => {
+    const { page, finishLoad, reload } = reloadPage({ navigateDuringHealth: true })
+    const answer = reloaded(page, reload)
+    await finishLoad()
+    expect(await answer).toEqual({ success: false, error: RELOAD_CHANGED })
+  })
+
+  it('does not verify an explicit reload after its action was interrupted', async () => {
+    const { page, reload } = reloadPage()
+    const stop = new AbortController()
+    stop.abort('cancelled')
+    expect(await reloaded(page, reload, stop.signal)).toEqual(stopped('cancelled'))
+    expect(page.scripts).toEqual([])
+  })
+
+  it('does not accept an unrelated ready document during the initial wait', async () => {
+    const { page, finishLoad } = reloadPage()
+    // The unrelated load meets all the old document/load-count predicates.
+    const reload = { document: () => undefined, failed: () => false }
+    const answer = reloaded(page, reload)
+    await finishLoad()
+    expect(await answer).toEqual({ success: false, error: RELOAD_NOT_COMMITTED })
+  })
+
+  it('fails explicitly when the requested reload was cancelled or superseded', async () => {
+    const { page, finishLoad } = reloadPage()
+    await finishLoad()
+    expect(await reloaded(page, { document: () => 5, failed: () => true })).toEqual({ success: false, error: RELOAD_NOT_COMMITTED })
+  })
+
+  it('fails when the new page still paints no frame without consuming its landing inventory', async () => {
+    const { page, finishLoad, reload } = reloadPage()
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1)
+    const answer = reloaded(page, reload)
+    await finishLoad()
+    expect(await answer).toEqual({ success: false, error: RELOAD_NOT_PAINTING })
+    expect(page.scripts).toEqual([])
+  })
+
+  it('does not consume landing inventory when interrupted during landing', async () => {
+    const stop = new AbortController()
+    const { page, finishLoad, reload } = reloadPage({ suspendDuringLanding: () => stop.abort('cancelled') })
+    const answer = reloaded(page, reload, stop.signal)
+    await finishLoad()
+    expect(await answer).toEqual(stopped('cancelled'))
+    expect(page.scripts).toEqual([])
+  })
+
+  it('does not consume landing inventory when the page navigates during landing', async () => {
+    const { page, finishLoad, reload } = reloadPage({ navigateDuringLanding: true })
+    const answer = reloaded(page, reload)
+    await finishLoad()
+    expect(await answer).toEqual({ success: false, error: RELOAD_CHANGED })
+    expect(page.scripts).toEqual([])
+  })
+
+  it('says the page closed, not that it navigated, when its tab closes while the frame is checked', async () => {
+    const { page, finishLoad, reload } = reloadPage({ closeDuringHealth: true })
+    const answer = reloaded(page, reload)
+    await finishLoad()
+    expect(await answer).toEqual(stopped('gone'))
+  })
+
+  it('says the page closed, not that it navigated, when its tab closes during the landing look', async () => {
+    const { page, finishLoad, reload } = reloadPage({ closeDuringLanding: true })
+    const answer = reloaded(page, reload)
+    await finishLoad()
+    expect(await answer).toEqual(stopped('gone'))
+    expect(page.scripts).toEqual([])
+  })
+
+  it('says the page closed when its tab closes before the reload commits', async () => {
+    const { page, close, reload } = reloadPage()
+    const answer = reloaded(page, reload)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    close()
+    expect(await answer).toEqual(stopped('gone'))
   })
 })

@@ -104,6 +104,8 @@ describe('pages written in a reply', () => {
     expect(plainLine(reply)).toBe('Here: 🗂 Page Done.')
     expect(previewText(reply)).toBe('Here: 🗂 Page Done.')
     expect(copyableReply(reply)).toBe('Here:\n\n<div><script>chart()</script>Sales</div>\n\nDone.')
+    // A card that shows a fence of its own is copied in a longer one.
+    expect(copyableReply('~~~ui\n<Card>\n```\n</Card>\n~~~')).toBe('````ui\n<Card>\n```\n</Card>\n````')
     expect(withPagesSaid('No page here', 'x')).toBe('No page here')
   })
 })

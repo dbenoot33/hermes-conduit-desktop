@@ -1,5 +1,6 @@
 /** What the Studio window's preload offers (src/preload/studio.ts), and small helpers its parts share. */
-import type { ChangeKind, CutState, FrameMark, Pass, Plan, ProductionCard, StudioView, Track } from '@shared/studio'
+import type { ChangeKind, CutState, FrameMark, Pass, Plan, ProductionCard, ShelfApproval, StudioView, Track } from '@shared/studio'
+import type { BrowserPlace } from '@shared/sharedBrowser'
 
 export type Act =
   | { op: 'configure'; title?: string; sceneUrl?: string }
@@ -12,7 +13,7 @@ export type Act =
   | { op: 'approve-scene'; id: string; hash: string }
   | { op: 'approve-cut'; key?: string }
   | { op: 'save-pass'; name: string }
-  | { op: 'approve-asset'; id: string }
+  | { op: 'approve-asset'; id: string; slot?: string; version?: number }
   | { op: 'command'; key: string; allow: boolean }
   | { op: 'reassign'; note: string; to: string }
   | { op: 'answer'; note: string; text: string }
@@ -20,7 +21,7 @@ export type Act =
   | { op: 'try-suggestion'; note: string }
   | { op: 'keep-suggestion'; note: string }
   | { op: 'dismiss-suggestion'; note: string; why?: string }
-  | { op: 'confirm-said' }
+  | { op: 'confirm-said'; targets: ShelfApproval[] }
   | { op: 'forget-agent'; agent: string }
   | { op: 'peaks'; cut: string }
   | { op: 'hold'; t: number }
@@ -28,7 +29,7 @@ export type Act =
   | { op: 'rhythm'; cut?: string }
   | { op: 'reveal' }
   | { op: 'save-cut'; file: string; name: string }
-  | { op: 'export-cut'; cut: 'working' | 'approved' }
+  | { op: 'export-cut'; cut: 'working' | 'approved'; key: string }
   | { op: 'export-stop' }
   | { op: 'add-clips' }
   | { op: 'add-own'; paths?: string[]; need?: string }
@@ -69,6 +70,8 @@ export interface StudioHost {
   language(): Promise<string>
   /** Settings in Conduit's main window, on the switch that turns Studio off. */
   openSettings(): void
+  /** Where a film chat's frame sits in this window (null: gone or hidden), for its shared browser (state/frameAt.ts). */
+  frameAt?(frameId: number, at: BrowserPlace | null): void
   onChanged(listener: (id: string) => void): () => void
   /** Main asks to show a production (from a chat's side panel). */
   onShow?(listener: (id: string) => void): () => void

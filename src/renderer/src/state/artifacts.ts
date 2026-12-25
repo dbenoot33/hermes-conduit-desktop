@@ -122,7 +122,7 @@ export interface ArtifactPage {
 
 export function parsePage(response: unknown, showMissing = true): ArtifactPage {
   const r = (response ?? {}) as Row
-  if (r.ok !== true || !Array.isArray(r.items)) throw new Error(t('Hermes sent artifacts Conduit can’t read.'))
+  if (r.ok !== true || !Array.isArray(r.items)) throw new Error(t('Hermes sent artifacts CollaborativeIA can’t read.'))
   const items = r.items.map(parseItem).filter((i): i is ArtifactItem => !!i && (showMissing || i.exists))
   return { items: merged([], items), nextBefore: typeof r.next_before === 'number' ? r.next_before : null }
 }
@@ -176,7 +176,7 @@ export function savedAcross(stores: readonly { rows: readonly ArtifactItem[] | u
 /** The saved ones, saved last first. */
 export function parsePins(response: unknown): ArtifactItem[] {
   const r = (response ?? {}) as Row
-  if (r.ok !== true || !Array.isArray(r.pins)) throw new Error(t('Hermes sent artifacts Conduit can’t read.'))
+  if (r.ok !== true || !Array.isArray(r.pins)) throw new Error(t('Hermes sent artifacts CollaborativeIA can’t read.'))
   return merged(
     [],
     r.pins.map(parseItem).filter((i): i is ArtifactItem => !!i)

@@ -9,6 +9,8 @@
  * stays two feeds.
  */
 
+import { outsideCode } from './inboxPreview'
+
 export const FEEDS_PATH = '/api/plugins/conduit_push/feeds'
 export const FEEDS_CAPABILITY = 'feeds'
 
@@ -494,12 +496,15 @@ export function feedAddress(path: string, listener: FeedListener, dashboardUrl: 
 export const feedCurl = (address: string, token: string) =>
   `curl -H "Authorization: Bearer ${token}" -H "Content-Type: application/json" -d '{"title": "Hello from my script", "severity": "info"}' ${address}`
 
-/** A report's body as one plain line for its row: the Markdown's marks dropped, its lines run together. */
+/** A report's body as one plain line for its row: the Markdown's marks dropped, its lines run together, what's in code as written. */
 export const plainPreview = (body: string) =>
-  body
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/gm, '')
-    .replace(/\*+|`+|~~|(?<!\w)_+|_+(?!\w)/g, '')
+  outsideCode(
+    body
+      .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/gm, '')
+      .replace(/\s+/g, ' ')
+      .trim(),
+    prose => prose.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*+|~~|(?<!\w)_+|_+(?!\w)/g, '')
+  )
     .replace(/\s+/g, ' ')
     .trim()
 

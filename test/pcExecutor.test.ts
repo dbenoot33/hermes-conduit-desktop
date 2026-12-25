@@ -10,7 +10,7 @@ const WINDOWS: ToolResult = {
     windows: [
       { app_name: 'claude.exe', title: 'Claude', pid: 2, window_id: 20, z_index: 17 },
       { app_name: 'Notepad.exe', title: 'notes.txt - Notepad', pid: 3, window_id: 30, z_index: 5 },
-      { app_name: 'Conduit.exe', title: 'Conduit control', pid: 1, window_id: 10, z_index: 99 },
+      { app_name: 'Conduit.exe', title: 'CollaborativeIA control', pid: 1, window_id: 10, z_index: 99 },
       { app_name: 'Discord.exe', title: 'Discord', pid: 4, window_id: 40, z_index: 50, minimized: true }
     ]
   }
@@ -167,6 +167,17 @@ describe('pcExecutor', () => {
       escalation: { target: 'foreground', reason: 'route_unavailable' },
       hint: 'Retry this action with delivery_mode:"foreground".'
     })
+  })
+
+  it('says what to turn on while macOS hasn’t let the driver in, whatever the action (issue 2401)', async () => {
+    const pending: DriverClient = {
+      callTool: async () => ({ isError: true, content: [{ type: 'text', text: 'permissions_pending: …' }], structuredContent: { refusal: { code: 'permissions_pending', message: 'permissions_pending: …' } } })
+    }
+    for (const action of ['capture', 'list_apps', 'list_windows', 'focus_app']) {
+      const result = await new Executor(pending).run('s', { action, args: { app: 'Calculator' } })
+      expect(result, action).toMatchObject({ ok: false, code: 'needs_permission' })
+      expect(result.message, action).toContain('Accessibility and Screen Recording')
+    }
   })
 
   it('reads a refusal the driver sends without an error as a failure', async () => {

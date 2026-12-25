@@ -5,9 +5,10 @@
  * clip) or turns it down, and the agent that made it hears at once.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { MARK_TOOLS, MAX_MARKS, SEEN_ON_SHELF, clipFrame, markBox, shelfState, studioFileUrl, type FrameMark, type MarkTool, type Need, type ShelfItem, type StudioView, type Anchor } from '@shared/studio'
+import { MARK_TOOLS, MAX_MARKS, SEEN_ON_SHELF, clipFrame, isTechnicalRole, markBox, shelfState, studioFileUrl, studioStillUrl, type FrameMark, type MarkTool, type Need, type ShelfApproval, type ShelfItem, type StudioView, type Anchor } from '@shared/studio'
 import { t } from '@shared/i18n'
 import { host } from './api'
+import { ApprovalNote, ApproveButton, canApprove, shelfApproval, useApproval } from './approvals'
 import { Ic, type StudioIcon } from './icons'
 import { markPng, marksPng, pinOf, Shape } from './Held'
 import { Thread } from './Side'
@@ -30,7 +31,9 @@ export function shelfJump(ch: Anchor & { id?: string }): Omit<ShelfFocus, 'seq'>
 
 /** What the person was writing on a version and hadn't sent, kept while they look at other versions and places. */
 export type ShelfDraft = Draft
-type Draft = { asking: 'changes' | 'decline' | null; text: string; marks: Drawn[]; seq: number; error?: string }
+type Pending = { pending: true; restore?: (note: NoteDraft) => void }
+type Draft = NoteDraft | Pending
+type NoteDraft = { asking: 'changes' | 'decline' | null; text: string; marks: Drawn[]; seq: number; error?: string }
 const toolIcon: Record<MarkTool, StudioIcon> = { point: 'pin', circle: 'circle', draw: 'pen', region: 'region' }
 const toolWord = (k: MarkTool) => (k === 'point' ? t('Point') : k === 'circle' ? t('Circle') : k === 'draw' ? t('Draw') : t('Region'))
 
@@ -62,26 +65,40 @@ export function Shelf({ v, focus, drafts, onStage }: { v: StudioView; focus: She
     for (const id of [...drafts.current.keys()]) if (!v.shelf.some(e => e.id === id)) drafts.current.delete(id)
   }, [v.shelf, drafts])
   const [filter, setFilter] = useState<Filter>('all')
-  const [pick, setPick] = useState<string | null>(null)
+  const [pick, setPick] = useState<ShelfApproval | 'missing' | null>(null)
   const [error, setError] = useState('')
   // the version shown and where: from the Room (focus), or a mark of a note on another version of this slot
   const [look, setLook] = useState<ShelfFocus | null>(null)
   useEffect(() => {
-    if (focus) (setPick(focus.id), setFilter('all'), setLook(focus))
+    if (!focus) return
+    const matches = v.shelf.filter(e => e.id === focus.id)
+    setPick(matches.length === 1 ? matches[0] : 'missing')
+    setFilter('all')
+    setLook(matches.length === 1 ? focus : null)
   }, [focus])
   const lead = (all: ShelfItem[]) => all.find(e => e.approved) ?? all[0]
+  // technical inputs (sources, overlays, sounds) aren't review requests: they stay under All, not Waiting
+  const needsReview = (all: ShelfItem[]) => ['new', 'said'].includes(shelfState(lead(all))) && !isTechnicalRole(lead(all).role)
   const shown = slots.filter(all => {
     const s = shelfState(lead(all))
-    return filter === 'all' || (filter === 'waiting' ? s === 'new' || s === 'said' : filter === 'approved' ? s === 'approved' : s === 'declined')
+    return filter === 'all' || (filter === 'waiting' ? needsReview(all) : filter === 'approved' ? s === 'approved' : s === 'declined')
   })
-  const said = v.shelf.filter(e => shelfState(e) === 'said')
-  // one approval a slot: Confirm all approves the newest said version of each
-  const saidSlots = new Set(said.map(e => e.slot)).size
-  const saidBy = [...new Set(said.map(e => e.by))]
-  const current = v.shelf.find(e => e.id === pick) ?? (shown[0] ? lead(shown[0]) : undefined)
+  // A refresh can take the picked slot out of this filter. Don't leave its actions
+  // behind or put another version under the pointer until the person picks again.
+  const current = pick === 'missing' ? undefined : pick
+    ? shown.find(all => all[0].slot === pick.slot)?.find(e => e.id === pick.id && e.version === pick.version)
+    : shown[0] && lead(shown[0])
+  const said = shown.map(lead).filter(e => shelfState(e) === 'said' && e.bytes > 0 && studioFileUrl(v, e.file)
+    && (current?.slot !== e.slot || current.id === e.id))
+  const targets = said.map(({ id, slot, version }) => ({ id, slot, version })).sort((a, b) => a.slot.localeCompare(b.slot))
+  // the version first shown counts as picked, so a clip playing there stays put when an agent puts something newer up
+  useEffect(() => {
+    // A Room jump may already have picked a version in the same commit.
+    if (current && !pick) setPick(previous => previous ?? current)
+  }, [current, pick])
   const counts = {
     all: slots.length,
-    waiting: slots.filter(all => ['new', 'said'].includes(shelfState(lead(all)))).length,
+    waiting: slots.filter(needsReview).length,
     approved: slots.filter(all => shelfState(lead(all)) === 'approved').length,
     declined: slots.filter(all => shelfState(lead(all)) === 'declined').length
   }
@@ -114,13 +131,8 @@ export function Shelf({ v, focus, drafts, onStage }: { v: StudioView; focus: She
 
   return (
     <section className="studio-view shelf-view">
-      {said.length && !v.home ? (
-        <div className="said-banner" role="status">
-          <span className="grow">{t('{who} says you approved {n} of these in chat.', { who: saidBy.join(', '), n: saidSlots })}</span>
-          <button className="on" onClick={() => void host().act(v.id, { op: 'confirm-said' })}>
-            {t('Confirm all {n}', { n: saidSlots })}
-          </button>
-        </div>
+      {said.length && !v.home && pick !== 'missing' ? (
+        <ConfirmSaid key={JSON.stringify([v.id, targets])} production={v.id} targets={targets} who={[...new Set(said.map(e => e.by))].join(', ')} />
       ) : null}
       {head}
       {needs.length ? <NeedList v={v} needs={needs} /> : null}
@@ -128,7 +140,7 @@ export function Shelf({ v, focus, drafts, onStage }: { v: StudioView; focus: She
         <div className="shelf-list">
           <div className="seg shelf-filter" role="tablist" aria-label={t('Which to show')}>
             {(['all', 'waiting', 'approved', 'declined'] as const).map(k => (
-              <button key={k} role="tab" aria-selected={filter === k} className={filter === k ? 'on' : ''} onClick={() => setFilter(k)}>
+              <button key={k} role="tab" aria-selected={filter === k} className={filter === k ? 'on' : ''} onClick={() => (setFilter(k), setPick(null))}>
                 {k === 'all' ? t('All') : k === 'waiting' ? t('Waiting') : k === 'approved' ? t('Approved') : t('Turned down')}
                 {counts[k] ? <span className="n">{counts[k]}</span> : null}
               </button>
@@ -139,7 +151,7 @@ export function Shelf({ v, focus, drafts, onStage }: { v: StudioView; focus: She
               const e = lead(all)
               const on = current?.slot === e.slot
               return (
-                <button key={e.slot} className={'shelf-card' + (on ? ' on' : '')} aria-pressed={on} onClick={() => setPick(e.id)}>
+                <button key={e.slot} className={'shelf-card' + (on ? ' on' : '')} aria-pressed={on} onClick={() => setPick(e)}>
                   <Thumb v={v} e={e} />
                   <span className="grow">
                     <b>{e.title}</b>
@@ -153,19 +165,46 @@ export function Shelf({ v, focus, drafts, onStage }: { v: StudioView; focus: She
           </div>
         </div>
         {current ? <Review
-            key={current.id}
+            key={JSON.stringify([v.id, current.slot, current.version, current.id])}
             v={v}
             e={current}
             all={slots.find(s => s[0].slot === current.slot) ?? [current]}
             start={look?.id === current.id ? look : null}
-            draft={drafts.current.get(current.id)}
+            getDraft={() => drafts.current.get(current.id)}
             onDraft={d => void (d ? drafts.current.set(current.id, d) : drafts.current.delete(current.id))}
             onPick={setPick}
-            onLook={f => (setPick(f.id), setLook(f))}
+            onLook={f => {
+              const item = v.shelf.find(e => e.slot === current.slot && e.id === f.id)
+              if (item) (setPick(item), setLook(f))
+            }}
             onStage={onStage}
           /> : null}
       </div>
     </section>
+  )
+}
+
+// Keep a delayed receipt with the button for the exact set that was clicked.
+function ConfirmSaid({ production, targets, who }: { production: string; targets: ShelfApproval[]; who: string }) {
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState('')
+  const confirm = async () => {
+    if (busy) return
+    setBusy(true)
+    setFailed('')
+    const r = await host().act(production, { op: 'confirm-said', targets }).catch(() => ({ ok: null, error: t('Studio didn’t answer. Try again.') }))
+    setBusy(false)
+    // all of them or none: one that changed since it was shown here keeps the rest from being confirmed unseen
+    setFailed(r.ok === targets.length ? '' : t('Not approved: {why}', { why: r.error || t('It changed since it was shown here. Look at it again, then approve it.') }))
+  }
+  return (
+    <div className="said-banner" role="status">
+      <span className="grow">{t('{who} says you approved {n} of these in chat.', { who, n: targets.length })}</span>
+      {failed ? <span className="stale" role="alert">{failed}</span> : null}
+      <button className="on" disabled={busy} onClick={() => void confirm()}>
+        {t('Confirm all {n}', { n: targets.length })}
+      </button>
+    </div>
   )
 }
 
@@ -183,12 +222,29 @@ function NeedList({ v, needs }: { v: StudioView; needs: Need[] }) {
 function Thumb({ v, e }: { v: StudioView; e: ShelfItem }) {
   const url = studioFileUrl(v, e.file) ?? ''
   if (PICTURE.test(e.kind)) return <img className="thumb" src={url} alt="" loading="lazy" />
-  if (VIDEO.test(e.kind)) return <video className="thumb" src={url + '#t=0.5'} muted preload="metadata" />
+  if (VIDEO.test(e.kind)) return <ClipStill v={v} e={e} className="thumb" />
   return (
     <span className="thumb icon">
       <Ic n={AUDIO.test(e.kind) ? 'wave' : 'shelf'} s={20} />
     </span>
   )
+}
+
+/**
+ * A shelf clip's card picture: Studio's still of it, never a player of its own, so the clip the person plays isn't
+ * left waiting behind every card's loading it. The film icon where there's no still (a film on the Hermes host, or a
+ * clip Studio couldn't read).
+ */
+export function ClipStill({ v, e, className }: { v: StudioView; e: ShelfItem; className: string }) {
+  const src = studioStillUrl(v, e.file)
+  const [failed, setFailed] = useState<string | null>(null)
+  if (!src || failed === src)
+    return (
+      <span className={className + ' icon'}>
+        <Ic n="film" s={20} />
+      </span>
+    )
+  return <img className={className} src={src} alt="" loading="lazy" onError={() => setFailed(src)} />
 }
 
 /**
@@ -261,7 +317,7 @@ function Review({
   e,
   all,
   start,
-  draft,
+  getDraft,
   onDraft,
   onPick,
   onLook,
@@ -271,14 +327,17 @@ function Review({
   e: ShelfItem
   all: ShelfItem[]
   start: ShelfFocus | null
-  draft: Draft | undefined
+  getDraft: () => Draft | undefined
   onDraft: (d: Draft | null) => void
-  onPick: (id: string) => void
+  onPick: (item: ShelfApproval) => void
   onLook: (f: ShelfFocus) => void
   onStage: (scene: string) => void
 }) {
+  const approval = useApproval(v, shelfApproval(v, e))
   const [compare, setCompare] = useState<string | null>(null)
   // a note not sent yet comes back as it was left when the person looks at another version and returns
+  const entry = getDraft()
+  const draft = entry && !('pending' in entry) ? entry : undefined
   const [asking, setAsking] = useState<'changes' | 'decline' | null>(draft?.asking ?? null)
   const [text, setText] = useState(draft?.text ?? '')
   // a note takes several marks, each on the moment of the clip it was drawn at, numbered in the order drawn
@@ -286,7 +345,24 @@ function Review({
   const markSeq = useRef(draft?.seq ?? 0)
   const [error, setError] = useState(draft?.error ?? '')
   useEffect(() => {
-    onDraft(asking || text || marks.length ? { asking, text, marks, seq: markSeq.current, ...(error ? { error } : {}) } : null)
+    if (asking || text || marks.length) {
+      onDraft({ asking, text, marks, seq: markSeq.current, ...(error ? { error } : {}) })
+      return
+    }
+    // Back on this version before the reply. Leave the editor empty unless the
+    // send fails. Starting a new draft replaces the pending entry immediately.
+    const saved = getDraft()
+    if (saved && 'pending' in saved) {
+      saved.restore = note => {
+        markSeq.current = note.seq
+        setAsking(note.asking)
+        setText(note.text)
+        setMarks(note.marks)
+        setError(note.error ?? '')
+      }
+      return () => { delete saved.restore }
+    }
+    onDraft(null)
   }, [asking, text, marks, error])
   // a sent note's marks, drawn where they were made while the person looks back at them
   const [sent, setSent] = useState<Drawn[]>([])
@@ -368,13 +444,14 @@ function Review({
     if (busy) return
     if (asking === 'changes' && !text.trim()) return setError(t('Write what should change'))
     setBusy(true)
-    // the draft goes as it is sent: a version picked meanwhile (this one closes) never brings back a note already sent
+    // Only this send can settle its entry, even across a switch away and back.
     const kept = { asking, text, marks, seq: markSeq.current }
-    onDraft(null)
-    const r =
+    const pending: Pending = { pending: true }
+    onDraft(pending)
+    const r: { error?: string } = await (
       asking === 'decline'
-        ? await host().act(v.id, { op: 'decline-asset', id: e.id, why: text })
-        : await host().act(v.id, {
+        ? host().act(v.id, { op: 'decline-asset', id: e.id, why: text })
+        : host().act(v.id, {
             op: 'change',
             where: 'shelf',
             asset: e.id,
@@ -399,9 +476,19 @@ function Review({
                   ? { t: at }
                   : {})
           })
+      // A send that never got an answer is one that wasn't sent: the words come back and can go again.
+    ).catch(reason => ({ error: reason instanceof Error && reason.message ? reason.message : t('Couldn’t save that change. Try again.') }))
     setBusy(false)
-    // not sent: it stays a draft (whether or not this version is still open)
-    if (r.error) return (onDraft({ ...kept, error: r.error }), setError(r.error))
+    // Another note was started meanwhile: it stays, and the one that wasn't sent still says so.
+    if (getDraft() !== pending) return r.error ? setError(r.error) : undefined
+    if (r.error) {
+      const failed = { ...kept, error: r.error }
+      onDraft(failed)
+      pending.restore?.(failed)
+      setError(r.error)
+      return
+    }
+    onDraft(null)
     setAsking(null)
     setText('')
     clearMarks()
@@ -551,7 +638,7 @@ function Review({
       {all.length > 1 ? (
         <div className="versions" role="group" aria-label={t('Versions')}>
           {all.map(x => (
-            <button key={x.id} aria-pressed={x.id === e.id} className={'version' + (x.id === e.id ? ' on' : '')} onClick={() => onPick(x.id)} title={`v${x.version} · ${stateWord(x)}`}>
+            <button key={x.id} aria-pressed={x.id === e.id} className={'version' + (x.id === e.id ? ' on' : '')} onClick={() => onPick(x)} title={`v${x.version} · ${stateWord(x)}`}>
               <Thumb v={v} e={x} />
               <span className={`dot st-${shelfState(x)}`} />
               <span className="small">{`v${x.version}`}</span>
@@ -634,10 +721,7 @@ function Review({
         </div>
       ) : (
         <div className="review-actions">
-          <button className="on gold" disabled={e.approved} onClick={() => void host().act(v.id, { op: 'approve-asset', id: e.id })}>
-            <Ic n="check" s={14} />
-            {e.approved ? t('Approved') : shelfState(e) === 'said' ? t('Confirm approval') : t('Approve')}
-          </button>
+          <ApproveButton a={approval} icon className="on gold" disabled={!url || !canApprove(v, e)} label={shelfState(e) === 'said' ? t('Confirm approval') : t('Approve')} />
           {e.mine ? null : (
             <>
               <button onClick={() => setAsking('changes')}>{t('Ask for changes')}</button>
@@ -648,6 +732,7 @@ function Review({
           )}
           <span className="grow" />
           <UseIt v={v} e={e} audio={AUDIO.test(e.kind)} />
+          <ApprovalNote a={approval} />
         </div>
       )}
       {notes.length ? (

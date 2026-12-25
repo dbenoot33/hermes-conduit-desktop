@@ -74,7 +74,7 @@ export function editMenuTemplate(params: Params, actions: EditMenuActions): Menu
       const link = params.linkURL
       if (/^https?:/i.test(link) && actions.openLinkInConduit && actions.openLinkOutside) {
         const { openLinkInConduit, openLinkOutside } = actions
-        items.push({ label: t('Open in Conduit’s Browser'), click: () => openLinkInConduit(link) }, { label: t('Open in Default Browser'), click: () => openLinkOutside(link) })
+        items.push({ label: t('Open in CollaborativeIA’s Browser'), click: () => openLinkInConduit(link) }, { label: t('Open in Default Browser'), click: () => openLinkOutside(link) })
       }
       items.push({ label: t('Copy Link'), click: () => actions.copyText(text) })
     }
@@ -87,7 +87,7 @@ export function editMenuTemplate(params: Params, actions: EditMenuActions): Menu
  * browser in Conduit: both browsers, the one links open in first.
  */
 export function browserChoiceTemplate(first: 'computer' | 'conduit', pick: (where: 'computer' | 'conduit') => void): MenuItemConstructorOptions[] {
-  const conduit: MenuItemConstructorOptions = { label: t('Open in Conduit’s Browser'), click: () => pick('conduit') }
+  const conduit: MenuItemConstructorOptions = { label: t('Open in CollaborativeIA’s Browser'), click: () => pick('conduit') }
   const computer: MenuItemConstructorOptions = { label: t('Open in Default Browser'), click: () => pick('computer') }
   return first === 'conduit' ? [conduit, computer] : [computer, conduit]
 }

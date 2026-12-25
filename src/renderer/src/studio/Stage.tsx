@@ -16,6 +16,7 @@ import { Timecode } from './Timecode'
 import { host } from './api'
 import { KindSwitch } from './KindSwitch'
 import { Film, type Here } from './Film'
+import type { ReviewJump } from './reviewCut'
 
 interface SceneObject {
   sel: string
@@ -32,6 +33,7 @@ export interface StageFocus {
   scene?: string
   frames?: [number, number]
   change?: Anchor
+  review?: ReviewJump
   live?: boolean
 }
 

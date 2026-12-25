@@ -1,6 +1,37 @@
 import { describe, expect, it } from 'vitest'
 import { noteDashboardProfiles, setDashboardProfilesHost } from '../src/renderer/src/state/dashboardProfile'
-import { doing, parseItem, parseWork, sections, sideWorkstreams, statusText, workPath, needsYou, sameWork, workTone, manageTitle, handOverCaption, workMenuItems, parseQuestions, questionButtons, questionHeadline, answerRequest, goingAheadText, answersInWords, canDismiss } from '../src/renderer/src/state/work'
+import { workChat } from '../src/renderer/src/state/workSide'
+import { doing, parseItem, parseWork, sections, statusText, workPath, needsYou, sameWork, workTone, manageTitle, handOverCaption, workMenuItems, parseQuestions, questionButtons, questionHeadline, answerRequest, goingAheadText, answersInWords, canDismiss, canAnswerInOwnWords, readWork, forgetHeldSessions, HELD_SESSIONS_MAX } from '../src/renderer/src/state/work'
+
+it('shows managed waits without changing work controls or inferring a turn from late snapshots', () => {
+  for (const phase of ['waiting', 'working', 'recovering', 'waiting']) {
+    const item = parseItem({ ref: 'W1', kind: 'workstream', status: 'running', assignment_state: phase, actions: ['send', 'stop'] })!
+    expect(statusText(item)).toBe(phase === 'working' ? 'Working' : 'Waiting')
+    expect(item.actions).toEqual(['send', 'stop'])
+    expect(statusText({ ...item, closed: true })).toBe('Resolved')
+  }
+})
+
+it('names no activity on work put away while it needed the user', () => {
+  const item = parseItem({ ref: 'W1', kind: 'workstream', status: 'needs_you', checklist: [{ step: 'Ask which region', state: 'doing' }] })!
+  expect(doing(item)).toBe('Ask which region')
+  expect(doing({ ...item, closed: true })).toBeNull()
+  expect(statusText({ ...item, closed: true })).toBe('Resolved')
+})
+
+it('says when its bot still has to read what it left, never as waiting or a question for the user', () => {
+  const row = { ref: 'W1', kind: 'workstream', session_id: 's', status: 'waiting', assignment_state: 'blocked' }
+  const item = parseItem(row)!
+  expect(statusText(item)).toBe('Agent will check')
+  expect(workChat(item).note).toBe('Agent will check')
+  expect(needsYou(item)).toBe(false)
+  for (const other of [{ assignment_state: '' }, { status: 'running', assignment_state: 'waiting' }, { status: 'running', assignment_state: 'recovering' }])
+    expect(statusText(parseItem({ ...row, ...other })!)).toBe('Waiting')
+  expect(statusText(parseItem({ ...row, status: 'done' })!)).toBe('Done')
+  expect(statusText(parseItem({ ...row, status: 'interrupted' })!)).toBe('Interrupted')
+  expect(statusText({ ...item, closed: true })).toBe('Resolved')
+  expect(statusText(parseItem({ ...row, kind: 'ask_out', bot: 'Nahida' })!)).not.toBe('Agent will check')
+})
 
 const answer = {
   policy: 'on',
@@ -15,9 +46,9 @@ const answer = {
       title: 'Login bug',
       session_id: 's1',
       checklist: [
-        { text: 'Read logs', state: 'done' },
-        { text: 'Patch', state: 'doing' },
-        { text: '', state: 'todo' }
+        { step: 'Read logs', state: 'done' },
+        { step: 'Patch', state: 'doing' },
+        { step: '', state: 'todo' }
       ],
       actions: ['send', 'stop', 'fly'],
       manage: ['pin'],
@@ -38,7 +69,10 @@ describe('workstreams', () => {
   it('reads the rows once each, with only the actions it knows', () => {
     expect(snapshot.items.map(i => i.ref)).toEqual(['W1', 'W2', 'W3', 'A1', 'W4'])
     expect(snapshot.items[0]!.actions).toEqual(['send', 'stop'])
-    expect(snapshot.items[0]!.checklist).toHaveLength(2)
+    expect(snapshot.items[0]!.checklist).toEqual([
+      { text: 'Read logs', state: 'done' },
+      { text: 'Patch', state: 'doing' }
+    ])
     expect(snapshot.items[1]!.approval).toEqual({ requestId: 'r1', command: 'rm -rf build', description: '', approvable: true })
     expect(snapshot.sessionIds).toEqual(['s1', 's2', 's9'])
   })
@@ -57,6 +91,14 @@ describe('workstreams', () => {
     // A kind this app doesn't know yet is drawn as a workstream, so its processes count.
     const unknown = parseWork({ ...answer, work: [{ ...answer.work[0], kind: 'routine', processes: 2 }] })
     expect(unknown.items.map(i => i.processes)).toEqual([2])
+  })
+
+  it('prefers the work_progress step while still accepting text-only rows', () => {
+    const item = parseItem({ ref: 'W1', checklist: [{ step: ' Primary ', text: 'Alternate' }, { text: 'Older' }] })
+    expect(item?.checklist.map(row => row.text)).toEqual(['Primary', 'Older'])
+    // A malformed host's empty or non-string step falls back to its text.
+    const odd = parseItem({ ref: 'W1', checklist: [{ step: ' ', text: 'Blank step' }, { step: 7, text: ' Number step ' }, { step: '' }] })
+    expect(odd?.checklist.map(row => row.text)).toEqual(['Blank step', 'Number step'])
   })
 
   it('says what it is doing and where it stands', () => {
@@ -92,11 +134,6 @@ describe('a workstream on a model the bot named (app issue 2788)', () => {
     expect(levels).toEqual(['claude-x · Off', 'claude-x · minimal', 'claude-x · low', 'claude-x · medium', 'claude-x · high', 'claude-x · max'])
     expect(parseItem({ ref: 'W3', kind: 'workstream', model: null })?.model).toBe('')
     expect(parseItem({ ref: 'W4', kind: 'workstream' })?.model).toBe('')
-  })
-
-  it("lists the bots sidebar's workstreams: those with a chat, what needs you first", () => {
-    expect(sideWorkstreams(parseWork(answer)).map(i => i.ref)).toEqual(['W2', 'W1'])
-    expect(sideWorkstreams(null)).toEqual([])
   })
 })
 
@@ -194,6 +231,17 @@ describe('questions that wait past their turn', () => {
     expect(goingAheadText(question)).toBe('Going ahead unless you say no')
   })
 
+  it('takes the user’s own words when the plugin lists words, past the choices or a yes or no', () => {
+    // hermes-conduit issue 4965: a question with choices took only one of them.
+    expect(canAnswerInOwnWords(parseQuestions([card({ actions: ['answer', 'dismiss'], choices: ['A', 'B'] })])[0])).toBe(false)
+    const picked = parseQuestions([card({ actions: ['answer', 'words', 'dismiss'], choices: ['A', 'B'] })])[0]
+    expect(canAnswerInOwnWords(picked)).toBe(true)
+    expect(questionButtons(picked).map(b => b.label)).toEqual(['A', 'B'])
+    const yesNo = parseQuestions([card({ actions: ['approve', 'decline', 'words', 'dismiss'] })])[0]
+    expect(canAnswerInOwnWords(yesNo)).toBe(true)
+    expect(answerRequest({ kind: 'words', text: 'B, but another payee' })).toEqual({ action: 'words', body: { text: 'B, but another payee' } })
+  })
+
   it('offers Dismiss when the plugin lists it, which answers nothing', () => {
     // hermes-conduit issue 3105: clearing a kept question by answering it fed the bot a made-up answer.
     expect(canDismiss(parseQuestions([card({})])[0])).toBe(false)
@@ -224,7 +272,7 @@ describe('workMenuItems', () => {
     ])
   })
 
-  it('lists Pin and Resolve for an answered ask card', () => {
+  it('lists Pin and Mark as resolved for an answered ask card', () => {
     const item = parseItem({
       ref: 'A94',
       kind: 'ask_in',
@@ -234,7 +282,7 @@ describe('workMenuItems', () => {
     })!
     expect(workMenuItems(item, 'Infra')).toEqual([
       { kind: 'manage', action: 'pin', label: 'Pin' },
-      { kind: 'manage', action: 'resolve', label: 'Resolve' }
+      { kind: 'manage', action: 'resolve', label: 'Mark as resolved' }
     ])
   })
 
@@ -259,5 +307,75 @@ describe('workMenuItems', () => {
       manage: []
     })!
     expect(workMenuItems(closedAsk, 'Infra')).toEqual([])
+  })
+})
+
+describe('the workstream chats list (notifier issue 1732)', () => {
+  const W = '/api/plugins/conduit_push/workstreams'
+  it('asks for it only when it changed since the list held, and puts the held one back', async () => {
+    forgetHeldSessions()
+    const asked: string[] = []
+    const answers: unknown[] = []
+    const get = async (path: string) => {
+      asked.push(path)
+      return answers.shift()
+    }
+    answers.push({ work: [], workstream_sessions: ['s1', 's2'], workstream_sessions_rev: 'abc' })
+    expect(parseWork(await readWork('h\u0000p', W, get)).sessionIds).toEqual(['s1', 's2'])
+    expect(asked.at(-1)).toBe(W)
+    answers.push({ work: [], workstream_sessions_rev: 'abc' })
+    expect(parseWork(await readWork('h\u0000p', W, get)).sessionIds).toEqual(['s1', 's2'])
+    expect(asked.at(-1)).toBe(`${W}?sessions_rev=abc`)
+    // Another bot's route holds its own.
+    answers.push({ work: [], workstream_sessions: ['n1'], workstream_sessions_rev: 'nah' })
+    await readWork('h\u0000q', `${W}?conduit_profile=nahida`, get)
+    expect(asked.at(-1)).toBe(`${W}?conduit_profile=nahida`)
+    answers.push({ work: [], workstream_sessions_rev: 'nah' })
+    expect(parseWork(await readWork('h\u0000q', `${W}?conduit_profile=nahida`, get)).sessionIds).toEqual(['n1'])
+    expect(asked.at(-1)).toBe(`${W}?conduit_profile=nahida&sessions_rev=nah`)
+    // A changed list comes whole and is held instead.
+    answers.push({ work: [], workstream_sessions: ['s1', 's2', 's3'], workstream_sessions_rev: 'def' })
+    expect(parseWork(await readWork('h\u0000p', W, get)).sessionIds).toEqual(['s1', 's2', 's3'])
+    answers.push({ work: [], workstream_sessions_rev: 'def' })
+    await readWork('h\u0000p', W, get)
+    expect(asked.at(-1)).toBe(`${W}?sessions_rev=def`)
+  })
+
+  it('asks plainly again for a list left out that it does not hold, and refuses one left out twice', async () => {
+    forgetHeldSessions()
+    const asked: string[] = []
+    const answers: unknown[] = [
+      { work: [], workstream_sessions: ['s1'], workstream_sessions_rev: 'abc' },
+      { work: [], workstream_sessions_rev: 'zzz' },
+      { work: [], workstream_sessions: ['s1', 's2'], workstream_sessions_rev: 'zzz' },
+      { work: [], workstream_sessions_rev: 'nope' },
+      { work: [], workstream_sessions: ['s1'] }
+    ]
+    const get = async (path: string) => {
+      asked.push(path)
+      return answers.shift()
+    }
+    await readWork('k', W, get)
+    expect(parseWork(await readWork('k', W, get)).sessionIds).toEqual(['s1', 's2'])
+    expect(asked).toEqual([W, `${W}?sessions_rev=abc`, W])
+    // Nothing held now for 'j': a plain ask that leaves it out is refused.
+    await expect(readWork('j', W, get)).rejects.toThrow()
+    // A plugin before the revision: the list every time, nothing held.
+    expect(parseWork(await readWork('j', W, get)).sessionIds).toEqual(['s1'])
+    expect(asked.slice(3)).toEqual([W, W])
+  })
+
+  it('holds a bounded number of lists', async () => {
+    forgetHeldSessions()
+    const asked: string[] = []
+    const get = async (path: string) => {
+      asked.push(path)
+      return { work: [], workstream_sessions: ['s'], workstream_sessions_rev: 'r' }
+    }
+    for (let i = 0; i <= HELD_SESSIONS_MAX; i++) await readWork(`k${i}`, W, get)
+    await readWork('k0', W, get)
+    expect(asked.at(-1)).toBe(W)
+    await readWork(`k${HELD_SESSIONS_MAX}`, W, get)
+    expect(asked.at(-1)).toBe(`${W}?sessions_rev=r`)
   })
 })

@@ -8,7 +8,7 @@
  * files the user sent, a room's stored files and environment files open
  * for reading only.
  */
-import { baseName, parentPath, type WorkspaceListing } from './workspace'
+import { baseName, listPath, parentPath, parseListing, parsePreview, readTextPath, type WorkspaceListing } from './workspace'
 import { openablePath, type ArtifactItem } from './artifacts'
 
 /** The plugin's capability for its workspace routes, the save among them. */
@@ -76,3 +76,44 @@ export function editVersion(path: string, listing: WorkspaceListing): number | u
   const name = baseName(path)
   return listing.entries.find(entry => !entry.isDirectory && entry.name === name)?.mtime
 }
+
+/**
+ * Whether leaving an editor drops words: typed over the text read, or put back to it while a save still carries others
+ * to the host (desktop#2498), or may have (hermes-conduit#5372). `sent`: the text of each such save.
+ */
+export const hasUnsavedWords = (draft: string | undefined, read: string | undefined, ...sent: (string | undefined)[]): boolean =>
+  draft !== undefined && (draft !== read || sent.some(text => text !== undefined && text !== draft))
+
+/**
+ * Whether a save's failure says the host wrote nothing: an answer that refuses it. A timeout, a dropped connection or
+ * a server error can come after the write landed.
+ */
+export function saveRefused(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === 'number' && code >= 400 && code < 500 && code !== 408
+}
+
+/** What the host's text says of a save that failed without a refusal: it landed after all, never did, or can't be told. */
+export const saveOutcome = (sent: string, before: string | undefined, now: string | undefined): 'landed' | 'lost' | 'unknown' =>
+  now === undefined ? 'unknown' : now === sent ? 'landed' : now === before ? 'lost' : 'unknown'
+
+/**
+ * The words the host may have once a save failed, `earlier` being those of a save before it: its own when it can't be
+ * told, unless it put the original back, which leaves the earlier ones in doubt. A refusal says nothing of them.
+ */
+export const unsettledAfter = (outcome: 'landed' | 'lost' | 'unknown' | 'refused', sent: string, before: string | undefined, earlier: string | undefined): string | undefined =>
+  outcome === 'refused' || (outcome === 'unknown' && sent === before) ? earlier : outcome === 'unknown' ? sent : undefined
+
+/** The file read again after such a save: its folder's date first, so it's never newer than the text. Null when either can't be read. */
+export async function readBack(http: (method: 'GET', path: string, body: undefined, timeoutMs: number) => Promise<unknown>, root: string, path: string, profile?: string): Promise<{ text: string; version: number } | null> {
+  try {
+    const version = editVersion(path, parseListing(await http('GET', listPath(root, parentPath(path), profile), undefined, READ_BACK_MS)))
+    const { text, binary, truncated } = parsePreview(await http('GET', readTextPath(path, profile), undefined, READ_BACK_MS))
+    return version === undefined || binary || truncated ? null : { text, version }
+  } catch {
+    return null
+  }
+}
+
+/** How long each of those reads may take: Save waits on them, on a host that just failed to answer in time. */
+const READ_BACK_MS = 10_000

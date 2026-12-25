@@ -14,7 +14,7 @@
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
-import { copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
+import { copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
   PAGE_STARTERS,
@@ -72,8 +72,13 @@ import {
   type Segment,
   type Render,
   slotVersion,
+  type ShelfApproval,
   type ShelfItem,
   type Need,
+  EDITORIAL_ROLES,
+  MATERIAL_ROLES,
+  isTechnicalRole,
+  type EditorialRole,
   SHELF_FILE,
   NEED_FILE,
   MAX_OWN_BYTES,
@@ -81,6 +86,7 @@ import {
   type StudioView,
   type Track,
   type ProductionGlance,
+  type VideoEncoder,
   filmChatTitle,
   roomTalk,
   shownState,
@@ -93,7 +99,8 @@ import { t } from '../../shared/i18n'
 import { EditError, applySet, planSound, sceneOps, type FileOf } from './edits'
 import { BEAT_SR, findBeats, nearest, type Beats } from './beats'
 import { FOLDER_GONE, PLAN_DIR, Pages } from './pages'
-import { assemble, clipFrames, conform, contactSheet, decodeMono, drawOver, filmstrip, frameOf, layout, musicStamp, peaks, poster, probeFrames, probeRate, probeSeconds, type Mix, type SoundClip, type Tools } from './media'
+import { assemble, clipFrames, conform, conformVideo, contactSheet, decodeMono, drawOver, encoderChanged, fallBackToCpu, filmstrip, frameOf, layout, musicStamp, peaks, poster, probeFrames, probeRate, probeSeconds, videoEncoder, type Mix, type SoundClip, type Tools } from './media'
+import { cutDestination, saveCutCopy } from './saveCutCopy'
 import { cleanRender, commandKey, commandLine, fill, logTail, renderHash, rendersRange, runCommand, type Run, type Vars } from './commands'
 import { AUDIO_FILE as SOURCE_AUDIO, FOLDS_CASE, VIDEO_FILE, absOf, hasTranscript, listSources, planPath, readCopies, readTranscript, samePath, writeCopies, writeTranscript } from './sources'
 /** The most of a file the beat finder reads at once (seconds): a song whole, a long clip in stretches. */
@@ -107,7 +114,7 @@ export interface RenderResult {
 }
 export interface SceneRenderer {
   /** Renders every frame of the scene at `url` into `out`; `stale` when isStale() turned true meanwhile. */
-  render(url: string, out: string, opts: { tools: Tools; size: { w: number; h: number }; fps: number; isStale: () => boolean; onProgress: (p: number) => void; full?: boolean }): Promise<RenderResult | { stale: true } | { size: { w: number; h: number } }>
+  render(url: string, out: string, opts: { tools: Tools; size: { w: number; h: number }; fps: number; isStale: () => boolean; onProgress: (p: number) => void; full?: boolean; encoder?: VideoEncoder }): Promise<RenderResult | { stale: true } | { size: { w: number; h: number } }>
   /** PNG (or JPEG when `jpeg`) frames of the live scene page at exact times, `box` outlined in red. */
   frames(url: string, times: number[], opts: { box?: number[] | null; scale?: number; jpeg?: boolean; size: { w: number; h: number } }): Promise<Buffer[]>
 }
@@ -232,6 +239,8 @@ const HANDOVER_CHARS = 20_000
 /** The person's words in the Room between nudges to write the Plan down, counted since the agent last wrote a page. */
 export const PLAN_NUDGE_EVERY = 3
 const AUDIO_FILE = /\.(mp3|wav|m4a|aac|ogg|flac)$/i
+/** Why a poke failed when it threw: an Error's message, or what was thrown if it wasn't one. */
+const pokeReason = (e: unknown): string => (e as { message?: string } | null | undefined)?.message || String(e)
 
 export interface ProductionDeps {
   folder: string
@@ -344,6 +353,7 @@ export class Production extends EventEmitter {
     for (const d of ['renders', 'frames', 'parts', 'cuts', 'shelf']) mkdirSync(join(this.data, d), { recursive: true })
     this.s = this.load()
     this.pages = new Pages(this.folder, this.data, this.now)
+    this.seedPlanWrote()
     if (deps.watch !== false) this.startWatch()
   }
 
@@ -695,6 +705,39 @@ export class Production extends EventEmitter {
     return { w: this.s.stage.w, h: this.s.stage.h }
   }
 
+  /**
+   * What the Stage has selected, as Studio keeps it on disk (read-only): the scene, its version and URL, the frame
+   * size and duration. The Stage's playhead is not persisted, so a moment is located with scene-local frames.
+   */
+  stageState(): {
+    read_only: true
+    scene: string | null
+    version: number
+    url: string
+    page: string
+    fps: number
+    size: { w: number; h: number }
+    dur: number
+    scenes: { id: string; version: number; on_stage?: true }[]
+    note: string
+  } {
+    const plan = this.plan()
+    const scene = this.s.stage.scene
+    const sc = scene ? this.s.scenes[scene] : undefined
+    return {
+      read_only: true,
+      scene: scene ?? null,
+      version: sc?.version ?? 0,
+      url: this.stageUrl(),
+      page: this.s.sceneUrl,
+      fps: this.fps(plan),
+      size: this.stageSize(),
+      dur: this.s.stage.dur,
+      scenes: plan.scenes.map(x => ({ id: x.id, version: this.s.scenes[x.id]?.version ?? 0, ...(x.id === scene ? { on_stage: true as const } : {}) })),
+      note: 'Read-only: the Stage\'s selected scene, size and duration as Studio keeps them. The playhead is not kept; look at scene-local frames with studio_frames scene=<id> at_s or frame.'
+    }
+  }
+
   /** Pictures of a scene at exact times: from the clip itself, or from the live scene page. */
   private async shots(id: string | null | undefined, times: number[], o: { box?: number[] | null; scale?: number; jpeg?: boolean }): Promise<Buffer[]> {
     const made = id ? this.plan().scenes.find(x => x.id === id) : undefined
@@ -893,12 +936,78 @@ export class Production extends EventEmitter {
     return l && l.stamp === this.stampOf(key) ? l : null
   }
 
-  /** The shelf as Studio and the agents see it: each clip with its own frame rate, once known. */
+  /** The shelf as Studio and the agents see it: each clip with its own frame rate, once known; each slot's role resolved. */
   shelfView(): ShelfItem[] {
+    const plan = this.plan()
+    const board = this.board()
     return this.s.shelf.map(e => {
       const fps = VIDEO_FILE.test(e.file) ? this.rateOf(absOf(this.folder, e.file)) : null
-      return fps ? { ...e, fps } : e
+      const role = this.roleOfSlot(e.slot, plan, board)
+      return { ...e, ...(fps ? { fps } : {}), ...(role ? { role } : {}) }
     })
+  }
+
+  /** The role of a shelf slot: its explicit role, else how the plan uses it, else a beat ref or its kind. */
+  private roleOfSlot(slot: string, plan: Plan = this.plan(), board: Beat[] = this.board()): EditorialRole | undefined {
+    const all = this.s.shelf.filter(e => e.slot === slot)
+    if (!all.length) return undefined
+    const explicit = [...all].sort((a, b) => b.version - a.version).find(e => e.role)?.role
+    if (explicit) return explicit
+    const used = (f: string | null | undefined) => {
+      if (!f) return false
+      const abs = resolve(isAbsolute(f) ? f : join(this.folder, f))
+      const e = this.s.shelf.find(x => samePath(resolve(x.file), abs, this.folds))
+      return e?.slot === slot
+    }
+    for (const sc of plan.scenes) {
+      if (used(sc.file)) return 'source'
+      for (const op of sc.ops ?? []) {
+        const file = op.op === 'layer' ? op.file : undefined
+        if (used(file)) return 'overlay'
+      }
+    }
+    if (used(plan.music)) return 'audio'
+    for (const a of plan.audio ?? []) if (used(a.file)) return 'audio'
+    if (board.some(b => b.refs?.includes(slot))) return 'reference'
+    const e = [...all].sort((a, b) => b.version - a.version)[0]
+    if (NEED_FILE.audio.includes(e.kind)) return 'audio'
+    if (NEED_FILE.image.includes(e.kind)) return 'reference'
+    return undefined
+  }
+
+  /** An explicit editorial role, checked. */
+  private cleanRole(raw: unknown): EditorialRole {
+    if (typeof raw !== 'string' || !(EDITORIAL_ROLES as readonly string[]).includes(raw)) {
+      throw new Error(`role is one of ${EDITORIAL_ROLES.join(', ')} (reference, source, overlay, audio, review or master)`)
+    }
+    return raw as EditorialRole
+  }
+
+  private cleanSourceCut(raw: unknown): string {
+    if (typeof raw !== 'string' || !raw.trim() || raw.length > 64) throw new Error('source_cut is the Working Cut key a master was exported from, at most 64 characters')
+    return raw.trim()
+  }
+
+  /** Gives a slot its editorial role (and a master version the Cut key it was exported from). */
+  classify(slot: string, role: unknown, o: { sourceCut?: unknown; version?: unknown } = {}): { slot: string; role: EditorialRole; sourceCut?: string; versions: number[] } {
+    const all = this.s.shelf.filter(e => e.slot === slot)
+    if (!all.length) throw new Error(`nothing on the shelf called “${slot}”`)
+    const r = this.cleanRole(role)
+    const cut = o.sourceCut !== undefined && o.sourceCut !== null && o.sourceCut !== '' ? this.cleanSourceCut(o.sourceCut) : undefined
+    if (cut !== undefined && r !== 'master') throw new Error('source_cut belongs to a master: classify it as master')
+    const v = typeof o.version === 'number' && Number.isFinite(o.version) ? o.version : undefined
+    if (v !== undefined && !all.some(e => e.version === v)) throw new Error(`“${slot}” has no version ${v}`)
+    for (const e of all) {
+      e.role = r
+      // a slot that is no longer a master keeps no source Cut
+      if (r !== 'master') delete e.sourceCut
+    }
+    if (cut !== undefined) {
+      const target = v !== undefined ? all.find(e => e.version === v)! : (all.find(e => e.approved) ?? [...all].sort((a, b) => b.version - a.version)[0])
+      target.sourceCut = cut
+    }
+    this.push()
+    return { slot, role: r, ...(cut !== undefined ? { sourceCut: cut } : {}), versions: all.map(e => e.version).sort((a, b) => a - b) }
   }
 
   sources(): SourceInfo[] {
@@ -1180,10 +1289,16 @@ export class Production extends EventEmitter {
       const len = c?.frames ? `, ${mmss(c.frames / fps)} long at ${fps} fps` : ''
       out.push(`The Working Cut has ${plural(items.length, 'shot')}${len}; ${approved} approved by ${this.person}, ${items.length - approved} not yet.`)
     } else if (plan.scenes.length) out.push(`The plan lists ${plural(plan.scenes.length, 'scene')}; none is in the Working Cut yet.`)
-    else out.push('Nothing is made yet: the plan has no scenes.')
+    // with approved work waiting, the lag lines say there's no Cut yet instead
+    else if (!this.s.shelf.some(e => e.approved && !e.declined)) out.push('Nothing is made yet: the plan has no scenes.')
     const ap = this.s.cuts.approved
     if (ap?.items.length) out.push(`${cap(this.person)} approved a Cut of ${plural(ap.items.length, 'shot')} on ${new Date(ap.at).toISOString().slice(0, 10)}.`)
-    out.push(plan.music ? `Music: ${basename(plan.music)}.` : 'No music yet.')
+    const musicItem = (() => {
+      if (!plan.music) return undefined
+      const abs = resolve(isAbsolute(plan.music) ? plan.music : join(this.folder, plan.music))
+      return this.s.shelf.find(e => samePath(resolve(e.file), abs, this.folds))
+    })()
+    out.push(plan.music ? `Music: ${musicItem ? `“${musicItem.slot}” v${musicItem.version}` : basename(plan.music)}.` : 'No music yet.')
     const beats = this.board()
     if (beats.length) {
       const planned = beats.filter(b => !b.scene || !plan.scenes.some(x => x.id === b.scene)).length
@@ -1202,16 +1317,117 @@ export class Production extends EventEmitter {
     if (needs.length) out.push(`Waiting for ${this.person} to make: ${needs.slice(0, 8).map(n => n.slot).join(', ')}${needs.length > 8 ? ` and ${needs.length - 8} more` : ''}.`)
     const slots = new Map<string, ShelfItem[]>()
     for (const e of this.s.shelf) slots.set(e.slot, [...(slots.get(e.slot) ?? []), e])
-    const unseen = [...slots.values()].filter(all => {
+    const pendingSlots = [...slots.values()].filter(all => {
       const e = slotVersion(all)
       return e && !e.approved && !e.declined
-    }).length
-    if (unseen) out.push(`${plural(unseen, 'shelf asset')} waiting for ${this.person}’s review.`)
+    })
+    // technical inputs (sources, overlays, sounds) are dependencies of the assembly, not review requests: count them apart
+    const reviewPending = pendingSlots.filter(all => !isTechnicalRole(this.roleOfSlot(all[0].slot, plan, beats)))
+    const technicalPending = pendingSlots.length - reviewPending.length
+    if (reviewPending.length) out.push(`${plural(reviewPending.length, 'shelf asset')} waiting for ${this.person}’s review.`)
+    if (technicalPending) out.push(`${plural(technicalPending, 'technical input')} not approved yet (sources, overlays and sounds); they can be planned without a review.`)
+    out.push(...this.outOfStep(beats))
     const agents = Object.values(this.s.agents).map(a => a.name)
     if (agents.length) out.push(`Agents on this film: ${[...new Set(agents)].join(', ')}.`)
     const others = this.pages.names().filter(n => n.toLowerCase() !== START_HERE.toLowerCase())
     if (others.length) out.push(`Other pages in the Plan: ${others.join(', ')}.`)
     return out
+  }
+
+  /**
+   * Where the Cut lags behind what was approved (Eric, 2026-12-16: nothing told the agent to keep the Stage and the Cut
+   * up to date): a shot or sound that plays an older version of a slot than one approved, and approved footage, sound
+   * or a still given for a shot that nothing in the plan plays; or no Cut at all while something is approved. Each a
+   * plain line; none when the Cut is in step. A still nobody asked for on a shot, or one a beat leans on, is a
+   * reference, not a shot, so it's never counted as unplayed (but it does count as approved work with no Cut).
+   */
+  outOfStep(beats: Beat[] = this.board()): string[] {
+    const plan = this.plan()
+    const shelfOf = (f: string | null | undefined) => {
+      if (!f) return undefined
+      const abs = resolve(isAbsolute(f) ? f : join(this.folder, f))
+      return this.s.shelf.find(e => samePath(resolve(e.file), abs, this.folds))
+    }
+    const uses: { what: string; e: ShelfItem }[] = []
+    for (const sc of plan.scenes) {
+      const e = shelfOf(sc.file)
+      if (e) uses.push({ what: `Shot ${sc.id}`, e })
+      // a clip layered over the shot plays too
+      for (const op of sc.ops ?? []) {
+        const l = op.op === 'layer' ? shelfOf(op.file) : undefined
+        if (l) uses.push({ what: `The layer on shot ${sc.id}`, e: l })
+      }
+    }
+    const music = shelfOf(plan.music)
+    if (music) uses.push({ what: 'The music', e: music })
+    for (const a of plan.audio ?? []) {
+      const e = shelfOf(a.file)
+      if (e) uses.push({ what: `The sound ${a.id ?? basename(a.file)}`, e })
+    }
+    const out: string[] = []
+    const newest = (slot: string) =>
+      this.s.shelf.filter(e => e.slot === slot && e.approved && !e.declined).sort((a, b) => b.version - a.version)[0]
+    for (const u of uses) {
+      const n = newest(u.e.slot)
+      if (n && n.version > u.e.version) out.push(`${u.what} plays version ${u.e.version} of “${u.e.slot}”; ${this.person} approved version ${n.version}.`)
+    }
+    const used = new Set(uses.map(u => u.e.slot))
+    const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
+    const named = (slots: string[]) => `${slots.slice(0, 8).map(x => `“${x}”`).join(', ')}${slots.length > 8 ? ` and ${slots.length - 8} more` : ''}`
+    const approvedSlots = [...new Set(this.s.shelf.filter(e => e.approved && !e.declined).map(e => e.slot))]
+    const idle: string[] = []
+    const masters: ShelfItem[] = []
+    const unknown: string[] = []
+    for (const slot of approvedSlots) {
+      if (used.has(slot)) continue
+      const e = newest(slot)!
+      const role = this.roleOfSlot(slot, plan, beats)
+      // a reference or a review export is never footage to insert (and never idle in the Cut)
+      if (role === 'reference' || role === 'review') continue
+      if (role === 'master') {
+        // a master is compared with the Cut it came from, never appended; its source Cut is tracked apart from approval
+        const key = this.s.cuts.working?.key
+        if (e.sourceCut && key && e.sourceCut === key) continue
+        masters.push(e)
+        continue
+      }
+      if ((MATERIAL_ROLES as readonly string[]).includes(role ?? '')) idle.push(slot)
+      // intent is missing: ask to classify the slot, never treat it as footage to insert
+      else unknown.push(slot)
+    }
+    // nothing in the plan at all: offer the two ways to start, and never a timeline built from every approved file
+    if (!plan.scenes.length) {
+      const sources = idle.filter(slot => this.roleOfSlot(slot, plan, beats) === 'source')
+      if (sources.length) {
+        out.push(
+          `There's no Cut yet: the plan has no shots, though ${this.person} approved source ${named(sources)}${beats.length ? ` and the shot list has ${plural(beats.length, 'shot')}` : ''}. Offer ${this.person} “Build editable draft” from chosen beats and source ranges, or “Shelf comparison only”; don't add every approved file to a timeline.`
+        )
+        for (const s of sources) idle.splice(idle.indexOf(s), 1)
+      }
+    }
+    if (idle.length) out.push(`Approved and not in the Cut: ${named(idle)}.`)
+    for (const e of masters) {
+      const key = this.s.cuts.working?.key
+      const where = e.sourceCut ? (key && key !== e.sourceCut ? ` (exported from Cut ${e.sourceCut}; the Working Cut is ${key} now)` : ` (exported from Cut ${e.sourceCut})`) : ''
+      out.push(`Approved master “${e.slot}” v${e.version}${where} is a finished cut, not footage to insert. Compare it with the Working Cut, or reconstruct the Cut from its inputs; don't append the master.`)
+    }
+    if (unknown.length) out.push(`Approved, not classified: ${named(unknown)}. Ask ${this.person} to classify each slot (reference, source, overlay, audio, review or master) before anything is put in the Cut.`)
+    return out
+  }
+
+  /** At the first review with footage and no Cut: the two ways to start, never a timeline made of every approved file. */
+  noCutOffer(): { choices: string[]; note: string } | undefined {
+    const plan = this.plan()
+    if (plan.scenes.length) return undefined
+    const board = this.board()
+    const footage =
+      this.media.some(f => VIDEO_FILE.test(f)) ||
+      this.s.shelf.some(e => VIDEO_FILE.test(e.file) && ['source', 'overlay', undefined].includes(this.roleOfSlot(e.slot, plan, board)))
+    if (!footage) return undefined
+    return {
+      choices: ['Build editable draft', 'Shelf comparison only'],
+      note: `There's footage and no Cut yet. Ask ${this.person} to choose “Build editable draft” from chosen beats and their source ranges, or “Shelf comparison only”. Never derive a timeline by adding every approved file; once they authorize a draft, work by scene edits and Stage review, and offer suggest for changes that are their call.`
+    }
   }
 
   /** Start here's part Studio keeps, brought up to date when it changed (written only when there's a Start here). */
@@ -1280,9 +1496,16 @@ export class Production extends EventEmitter {
   }
 
   /** Someone writes a page: an agent (by its name) or the person ('you', with the text they started from). */
-  writePage(by: string, name: string, text: string, o: { append?: boolean; base?: string } = {}): { page: string; created: boolean } {
+  writePage(by: string, name: string, text: string, o: { append?: boolean; base?: string; agent?: string } = {}): { page: string; created: boolean } {
     const facts = this.facts()
     const r = o.append ? this.pages.append(name, text, by, { facts }) : this.pages.write(name, text, by, { facts, base: o.base })
+    // the agent that wrote it starts its count toward the next nudge again (another of the same name doesn't)
+    const writer = o.agent ? this.s.agents[o.agent] : undefined
+    if (writer) {
+      writer.planSaid = 0
+      writer.planWrote = true
+      this.planDeliveredAt(writer.id, this.planTurn(writer.id))
+    }
     this.log(`${by === 'you' ? cap(this.person) : by} ${r.created ? 'started' : o.append ? 'added to' : 'changed'} ${r.name}`)
     this.push()
     return { page: r.name, created: r.created }
@@ -1328,14 +1551,87 @@ export class Production extends EventEmitter {
    * this folder) and music. A shelf name is turned into the file of the exact version it picks, so a newer
    * version never replaces it behind the person's back.
    */
-  setPlanFrom(a: Record<string, unknown>, o: { files: boolean; by: string }): void {
-    const plan = this.planFrom(a, o)
-    this.setPlan(plan)
+  setPlanFrom(a: Record<string, unknown>, o: { files: boolean; by: string }): { linked?: { beat: string; scene: string }[] } {
+    const info: { links?: { beat: string; scene: string }[] } = {}
+    const before = this.plan()
+    const beforeBeats = this.board()
+    const plan = this.planFrom(a, o, info)
+    if (!existsSync(this.data)) throw new Error(FOLDER_GONE)
+    const links = info.links ?? []
+    // one transaction: the plan and its beat links are checked whole before either is written; the plan goes first so
+    // a write that fails between them can only leave scenes waiting for their beat links, never links to no scene
+    const planChanged = JSON.stringify(plan) !== JSON.stringify(before)
+    if (planChanged) this.setPlan(plan)
+    if (links.length) {
+      const linked = links.filter(l => beforeBeats.find(b => b.id === l.beat)?.scene !== l.scene)
+      if (linked.length) {
+        const idea = this.idea()
+        writeFileSync(join(this.data, 'board.json'), JSON.stringify({ ...(idea ? { idea } : {}), beats: this.linkedBeats(beforeBeats, links) }, null, 1))
+        this.log(`linked ${linked.length} beat${linked.length === 1 ? '' : 's'} to scene${linked.length === 1 ? '' : 's'}: ${linked.map(l => `${l.beat}→${l.scene}`).join(', ')}`)
+      }
+    }
+    if (!planChanged) this.push()
     this.log(`${o.by} changed the Cut's plan`)
+    return links.length ? { linked: links } : {}
+  }
+
+  private linkedBeats(beats: Beat[], links: { beat: string; scene: string }[]): Beat[] {
+    const last = new Map<string, string>()
+    for (const l of links) last.set(l.beat, l.scene)
+    return beats.map(b => (last.has(b.id) ? { ...b, scene: last.get(b.id)! } : b))
+  }
+
+  /** What a plan change would do, scene by scene and beat by beat, without writing anything (dry_run). */
+  dryRunPlan(a: Record<string, unknown>, o: { files: boolean }): Record<string, unknown> {
+    const info: { links?: { beat: string; scene: string }[] } = {}
+    const before = this.plan()
+    const beforeBeats = this.board()
+    const after = this.planFrom(a, o, info)
+    const afterBeats = info.links?.length ? this.linkedBeats(beforeBeats, info.links) : beforeBeats
+    return { dry_run: true, ...this.planDiff(before, after, beforeBeats, afterBeats), ...(info.links?.length ? { links: info.links } : {}) }
+  }
+
+  private planDiff(before: Plan, after: Plan, beforeBeats: Beat[], afterBeats: Beat[]): Record<string, unknown> {
+    const was = new Map(before.scenes.map(sc => [sc.id, sc]))
+    const now = new Map(after.scenes.map(sc => [sc.id, sc]))
+    const added = after.scenes.filter(sc => !was.has(sc.id)).map(sc => sc.id)
+    const removed = before.scenes.filter(sc => !now.has(sc.id)).map(sc => sc.id)
+    const changed = after.scenes.filter(sc => was.has(sc.id) && JSON.stringify(was.get(sc.id)) !== JSON.stringify(sc)).map(sc => sc.id)
+    // the maps above keep only the last of a repeated id, so a hand-edited plan that lists a scene twice would diff as
+    // unchanged while the real call rewrites it: name the repeated ids instead of hiding them
+    const repeated = (p: Plan) => {
+      const seen = new Set<string>()
+      const dup = new Set<string>()
+      for (const sc of p.scenes) {
+        if (seen.has(sc.id)) dup.add(sc.id)
+        seen.add(sc.id)
+      }
+      return dup
+    }
+    const duplicate_ids = [...new Set([...repeated(before), ...repeated(after)])]
+    const beats = afterBeats.flatMap(b => {
+      const old = beforeBeats.find(x => x.id === b.id)
+      const from = old?.scene ?? null
+      const to = b.scene ?? null
+      return from !== to ? [{ beat: b.id, before: from, after: to }] : []
+    })
+    const rest = (p: Plan) => JSON.stringify({ ...p, scenes: undefined })
+    const reordered = before.scenes.length === after.scenes.length && before.scenes.some((sc, i) => after.scenes[i]?.id !== sc.id) && !added.length && !removed.length
+    return {
+      scenes: {
+        added,
+        removed,
+        changed,
+        ...(reordered ? { reordered: true } : {}),
+        ...(duplicate_ids.length ? { duplicate_ids } : {})
+      },
+      ...(beats.length ? { beats } : {}),
+      ...(rest(before) !== rest(after) ? { settings_changed: true } : {})
+    }
   }
 
   /** The plan an agent's change makes, checked whole, without writing it (a suggestion is checked so before it waits). */
-  planFrom(a: Record<string, unknown>, o: { files: boolean }): Plan {
+  planFrom(a: Record<string, unknown>, o: { files: boolean }, info?: { links?: { beat: string; scene: string }[] }): Plan {
     // a change made against an older plan (another agent, or the person, changed it since) is refused, not merged
     if (a.base_version !== undefined && a.base_version !== null && a.base_version !== this.planVersion()) {
       throw new EditError(`the plan changed since version ${String(a.base_version)} (it is ${this.planVersion()} now); read it again and make the change on that`)
@@ -1482,6 +1778,30 @@ export class Production extends EventEmitter {
       // null clears it; a client whose older schema only took text sends "null" for that
       if (a.page !== null && typeof a.page !== 'string') throw new Error('page is the scene page’s address, or null for none')
       plan.page = pageAddressOf(a.page) ?? null
+    }
+    // beats linked to scenes they make or change, in the same transaction as the plan
+    if (a.link !== undefined) {
+      if (!Array.isArray(a.link) || a.link.length > MAX_SCENES) throw new Error(`link is a list of at most ${MAX_SCENES} beats, each { beat, scene, ...like a plan scene }`)
+      const board = this.board()
+      const links: { beat: string; scene: string }[] = []
+      for (const [n, raw] of a.link.entries()) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new EditError(`link ${n + 1} is an object like { "beat": "b3", "scene": "s3", "asset": "Shoreline", "in_s": 2, "out_s": 5 }`)
+        const x = fields(raw)
+        const beat = typeof x.beat === 'string' ? x.beat.trim() : ''
+        if (!beat) throw new Error(`link ${n + 1}: beat is a Board beat's id`)
+        if (!board.some(b => b.id === beat)) throw new Error(`link ${n + 1}: there is no beat ${beat} on the Board; read it with studio_board`)
+        const sceneId = typeof x.scene === 'string' ? x.scene.trim() : ''
+        if (!sceneId) throw new Error(`link ${n + 1}: scene is the scene it makes or links to`)
+        if (!/^[\w-]{1,64}$/.test(sceneId)) throw new Error(`link ${n + 1}: scene id is 1 to 64 letters, digits, - or _`)
+        const { beat: _b, scene: _s, ...rest } = x
+        const at = plan.scenes.findIndex(sc => sc.id === sceneId)
+        const sc = sceneFrom({ ...rest, id: sceneId }, `link ${n + 1}`, at >= 0 ? plan.scenes[at] : undefined)
+        if (at >= 0) plan.scenes[at] = sc
+        else plan.scenes.push(sc)
+        links.push({ beat, scene: sceneId })
+      }
+      if (plan.scenes.length > MAX_SCENES) throw new Error(`the plan holds at most ${MAX_SCENES} scenes`)
+      if (info) info.links = links
     }
     // the music's level and fades, and the sounds under the Cut
     return planSound(plan, a, { strict: true, fileOf })
@@ -1646,8 +1966,14 @@ export class Production extends EventEmitter {
         const n = prev && prev.gen === gen ? prev.n + 1 : 1 // a new generation of the file starts over
         if (n === 1) this.log(`can't read ${basename(f)} yet: ${e.message}`)
         const wait = Math.min(60_000, 3000 * 2 ** (n - 1))
-        this.unreadable.set(f, { n, at: Date.now() + wait, gen })
-        setTimeout(() => !this.closed && this.rescan(), wait).unref?.()
+        const next = { n, at: Date.now() + wait, gen }
+        this.unreadable.set(f, next)
+        setTimeout(() => {
+          if (this.closed) return
+          // the timer can come a moment before the clock says so, and nothing else would read the clip again
+          next.at = Date.now()
+          this.rescan()
+        }, wait).unref?.()
       })
       .on('end', () => {
         this.hashing.delete(f)
@@ -1771,10 +2097,14 @@ export class Production extends EventEmitter {
         continue
       }
       this.bases[p.id] = out[p.id]
-      const what = JSON.stringify([p.in, p.out, (p.ops ?? []).map(op => (op.op === 'layer' ? layers.shift() : op))])
-      out[p.id] = createHash('sha1').update(`${out[p.id]} made ${what}`).digest('hex').slice(0, 12)
+      out[p.id] = this.madeHash(out[p.id], p, layers)
     }
     return out
+  }
+
+  private madeHash(base: string, p: PlanScene, layers: object[]): string {
+    const what = JSON.stringify([p.in, p.out, (p.ops ?? []).map(op => (op.op === 'layer' ? layers.shift() : op))])
+    return createHash('sha1').update(`${base} made ${what}`).digest('hex').slice(0, 12)
   }
 
   /** The version of a scene's picture: what a render command or a scene page renders (the scene's own, unless Studio makes it). */
@@ -1900,6 +2230,10 @@ export class Production extends EventEmitter {
     const t0 = this.now()
     const out = join(this.data, 'renders', `${id}-${hash}.mp4`)
     const url = this.sceneUrl(id)
+    // the encoder this render's bytes are made with, pinned now: another film's fallback or a change in Settings
+    // while it runs must not make the record name an encoder that did not make the file
+    const enc = videoEncoder(tools)
+    let used = enc
     this.push()
     try {
       const had = sc.renders.find(r => r.hash === hash)
@@ -1922,6 +2256,10 @@ export class Production extends EventEmitter {
         if (this.isClip(id) && !clip) throw new Error(`no clip file at ${p?.file}`)
         const still = !!clip && STILL.test(clip)
         const spec = this.renderOf(id)
+        // an out file with no record (a pruned render whose file was locked, a crash before the record was saved) is
+        // not adopted: its encoder can't be proven, so it is removed first and made again with this job's encoder.
+        // A file still held by a reader (Windows) can't be replaced: the scene says so until the lock clears.
+        if (existsSync(out) && !this.remove(out)) throw new Error('its earlier render file is still in use and could not be replaced')
         if (spec && !existsSync(out) && !existsSync(baseOut)) {
           const ran = await this.runRender(id, spec, base, job)
           if (ran === 'stale') {
@@ -1935,24 +2273,27 @@ export class Production extends EventEmitter {
           }
         }
         const raw = spec ? this.rawFile(id, base, spec) : null
-        const r = existsSync(out)
-          ? { frames: await probeFrames(tools, out), done: true }
-          : still
-            ? { frames: 1 }
-            : existsSync(baseOut)
-              ? { frames: await probeFrames(tools, baseOut) }
-              : clip || raw
-                ? { frames: await conform(tools, (clip ?? raw)!, baseOut, this.s.stage, fps) }
-                : await this.deps.renderer.render(url, baseOut, {
-              tools,
-              size: this.s.stage,
-              fps,
-              isStale: () => this.baseOf(id) !== base || this.sceneUrl(id) !== url || this.closed,
-              onProgress: p => {
-                job.progress = p
-                this.push()
-              }
-            })
+        let r: { frames: number } | { size: { w: number; h: number } } | { stale: true }
+        if (still) r = { frames: 1 }
+        else if (existsSync(baseOut)) r = { frames: await probeFrames(tools, baseOut) }
+        else if (clip || raw) {
+          // the base is conformed with this render's encoder; a hardware run that fell back says it is on x264 now
+          const base0 = await conformVideo(tools, (clip ?? raw)!, baseOut, this.s.stage, fps, false, enc)
+          used = base0.encoder
+          r = { frames: base0.frames }
+        } else {
+          r = await this.deps.renderer.render(url, baseOut, {
+            tools,
+            size: this.s.stage,
+            fps,
+            encoder: enc,
+            isStale: () => this.baseOf(id) !== base || this.sceneUrl(id) !== url || this.closed,
+            onProgress: p => {
+              job.progress = p
+              this.push()
+            }
+          })
+        }
         if ('size' in r) {
           // the scene says its frame is another size: that changes every render, this one included
           this.setStage(r.size)
@@ -1963,13 +2304,14 @@ export class Production extends EventEmitter {
         } else {
           const baseFrames = (r as { frames: number }).frames
           let frames: number | 'stale' = baseFrames
-          if (made && !('done' in r)) {
+          if (made) {
             frames = await compose(tools, out, {
               base: still ? clip! : baseOut,
               scene: rangeOf(p, spec),
               files: Object.fromEntries((p.ops ?? []).flatMap(op => (op.op === 'layer' ? [[op.id!, absOf(this.folder, op.file)]] : []))),
               stage: this.s.stage,
               fps,
+              encoder: used,
               isStale: () => this.s.scenes[id]?.hash !== hash || this.closed,
               onProgress: x => {
                 job.progress = x
@@ -1981,7 +2323,8 @@ export class Production extends EventEmitter {
             this.log(`${id}: changed while Studio made it, starting again`)
             this.enqueue(id)
           } else {
-            sc.renders.push({ hash, version: sc.version, file: out, frames, fps, at: this.now(), ...(made ? { base, baseFrames } : {}) })
+            // the render this replaces is the same content in another encoder: one file, one record
+            sc.renders = [...sc.renders.filter(r => r.hash !== hash), { hash, version: sc.version, file: out, frames, fps, at: this.now(), encoder: used, ...(made ? { base, baseFrames } : {}) }]
             sc.error = null
             this.log(`${id} v${sc.version} ${made ? 'made' : clip ? 'prepared' : spec ? 'rendered by its command' : 'rendered'} in ${((this.now() - t0) / 1000).toFixed(1)} s`)
             this.prune(sc)
@@ -1992,8 +2335,19 @@ export class Production extends EventEmitter {
     } catch (e) {
       if (this.sceneUrl(id) !== url) this.enqueue(id)
       else if (this.s.scenes[id].hash === hash) {
-        sc.error = String((e as Error).message || e).slice(0, 300)
-        this.log(`${id} v${sc.version} did not render: ${sc.error}`)
+        const why = String((e as Error).message || e)
+        // only a run that used the hardware encoder is the hardware encoder's fault: a CPU run that failed says so,
+        // and an error that named no encoder (a source, layer or concat FFmpeg could not read) is not blamed on it
+        const usedEnc = (e as { encoder?: VideoEncoder }).encoder
+        if (usedEnc === 'h264_nvenc' && /FFmpeg/.test(why) && !this.closed) {
+          // the hardware encoder failed mid-render: switch to CPU once and render the same version again
+          fallBackToCpu(tools, e)
+          this.log(`${id} v${sc.version}: hardware encoding failed, retrying with CPU (${tools.video?.reason})`)
+          this.enqueue(id)
+        } else {
+          sc.error = why.slice(0, 300)
+          this.log(`${id} v${sc.version} did not render: ${sc.error}`)
+        }
       }
     }
     this.job = null
@@ -2009,7 +2363,8 @@ export class Production extends EventEmitter {
 
   private remove(f: string): boolean {
     try {
-      rmSync(f, { force: true })
+      // no wait before it gives up on an open file (as tidy)
+      rmSync(f, { force: true, retryDelay: 0 })
       return true
     } catch {
       return false
@@ -2118,8 +2473,8 @@ export class Production extends EventEmitter {
 
   // ---- the three Cuts
 
-  private items(kind: 'working' | 'approved'): { out: (CutItem & { file: string })[]; missing: string[]; otherRate: string[] } {
-    const out: (CutItem & { file: string })[] = []
+  private items(kind: 'working' | 'approved'): { out: (CutItem & { file: string; encoded?: VideoEncoder })[]; missing: string[]; otherRate: string[] } {
+    const out: (CutItem & { file: string; encoded?: VideoEncoder })[] = []
     const missing: string[] = []
     // scenes whose only renders were made at another rate: a Cut at this rate waits for them
     const otherRate: string[] = []
@@ -2139,12 +2494,12 @@ export class Production extends EventEmitter {
       }
       // a command that rendered only the scene's stretch wrote a file that starts at its in and stops at its out
       // so did Studio, for a scene it made: its render is the scene, start to end
-      const whole = composes(p) || (!p.file && !!p.render && rendersRange(p.render))
+      const whole = wholeScene(p)
       const a = whole ? 0 : Math.min(Math.max(0, p.in ? framesAt(p.in, fps) : 0), Math.max(0, r.frames - 1))
       const b = whole ? r.frames : Math.max(a + 1, Math.min(r.frames, p.out ? framesAt(p.out, fps) : r.frames))
       const behind = kind === 'working' && sc.hash !== r.hash
       const x = out.length && p.xfadeIn ? framesAt(p.xfadeIn, fps) : 0
-      out.push({ id: p.id, hash: r.hash, version: r.version, file: r.file, in: a, out: b, xfadeIn: x, behind, broken: behind && !!sc.error })
+      out.push({ id: p.id, hash: r.hash, version: r.version, file: r.file, in: a, out: b, xfadeIn: x, behind, broken: behind && !!sc.error, encoded: r.encoder ?? 'libx264' })
     }
     return { out, missing, otherRate }
   }
@@ -2182,9 +2537,21 @@ export class Production extends EventEmitter {
     }
     b.run = (async () => {
       try {
+        let retried = false
         do {
           b.again = false
-          await this.rebuildOnce(kind)
+          try {
+            await this.rebuildOnce(kind)
+            retried = false
+          } catch (e) {
+            // a hardware encoder that failed while the Cut was built switched the session to CPU: build it once
+            // more with the one encoder it uses now, instead of leaving the old Cut standing
+            if (!retried && !this.closed && (e as { code?: string }).code === 'encoder_changed') {
+              retried = true
+              b.again = true
+              this.log(`${kind === 'working' ? 'Working' : 'Approved'} Cut retrying with the new encoder`)
+            } else throw e
+          }
         } while (b.again)
       } finally {
         b.run = null
@@ -2210,7 +2577,11 @@ export class Production extends EventEmitter {
     const plan = this.plan()
     const fps = this.fps(plan)
     const mix = this.mixOf(plan, out)
-    const a = await assemble(tools, join(this.data, 'parts'), join(this.data, 'cuts'), out, this.musicFile(plan), plan.musicIn ?? 0, fps, mix)
+    const music = this.musicFile(plan)
+    const audio = music || mix.clips?.length ? await this.audioIdentity(music, plan.musicIn ?? 0, mix, fps) : undefined
+    if (audio === 'unstable') throw new Error('Sound sources changed while they were read. Try again.')
+    if (audio === null) throw new Error('Could not verify sound sources')
+    const a = await assemble(tools, join(this.data, 'parts'), join(this.data, 'cuts'), out, music, plan.musicIn ?? 0, fps, mix, audio)
     const prev = this.s.cuts[kind]
     if (kind === 'working' && prev?.key && prev.file && prev.key !== a.key) this.remember(prev)
     this.s.cuts[kind] = {
@@ -2218,12 +2589,13 @@ export class Production extends EventEmitter {
       file: a.file,
       frames: a.frames,
       ...(fps !== STUDIO_FPS ? { fps } : {}),
-      ...(plan.music && this.musicFile(plan) ? { music: plan.music, musicIn: plan.musicIn ?? 0 } : {}),
+      ...(plan.music && music ? { music: plan.music, musicIn: plan.musicIn ?? 0 } : {}),
       // what an export mixes again at full quality, as this Cut was
       // kept even when empty, so only a Cut made before Cuts kept their mix ever takes the plan's
       mix,
+      ...(audio ? { audio: audio.identity } : {}),
       starts: a.starts,
-      items: out.map(({ file: _f, ...i }) => i),
+      items: out.map(({ file: _f, encoded: _e, ...i }) => i),
       missing,
       at: prev?.key === a.key ? prev.at : this.now()
     }
@@ -2283,7 +2655,11 @@ export class Production extends EventEmitter {
    * Cut is. A shot whose files changed since the Cut was made can't be made again as it was: it comes from its
    * preview, scaled, and the outcome names it. Its files go once it's saved, or stopped.
    */
-  async exportCut(kind: 'working' | 'approved', dest: string): Promise<ExportState> {
+  exportCut(kind: 'working' | 'approved', dest: string, key?: string): Promise<ExportState> {
+    return this.exportAttempt(kind, dest, key)
+  }
+
+  private async exportAttempt(kind: 'working' | 'approved', dest: string, key?: string, destination?: ReturnType<typeof cutDestination>): Promise<ExportState> {
     // one at a time: a second never takes the place of the one under way
     if (this.exportBusy()) throw new Error(t('An export is already under way.'))
     const failed = (error: string) => {
@@ -2292,29 +2668,53 @@ export class Production extends EventEmitter {
       return this.exporting
     }
     // asked again after the Save dialog (a render or a sound may have gone meanwhile): the Cut bar says why
-    const refused = this.exportRefusal(kind)
+    const refused = this.exportRefusal(kind, key)
     if (refused) return failed(refused)
     const tools = this.deps.tools()!
-    // the Cut as it was assembled (its shots, trims, rate, music and mix), never the plan as it is now: an Approved
-    // Cut stays as approved while the plan moves on
-    const cut = this.s.cuts[kind]!
+    // one encoder for the whole export: a shot made with another one can't be copied next to it
+    const enc = videoEncoder(tools)
+    // Keep the exact selected cut; a new Working/Approved Cut cannot take over during the destination picker.
+    const cut = this.exportSelection(kind, key)!
     const fps = cut.fps ?? STUDIO_FPS
-    const out = this.cutShots(cut)!
-    const dir = join(this.data, 'export')
+    const out = this.cutShots(cut, key !== undefined)!
+    const root = join(this.data, 'export')
+    let dir: string | undefined
     // the export's own folder goes when it ends, so the copy is never saved inside it (folded where the disk folds case)
     const fold = (x: string) => (this.folds ? x.toLowerCase() : x)
-    const rel = relative(fold(dir), fold(resolve(dest)))
+    const rel = relative(fold(root), fold(resolve(dest)))
     if (!rel || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel))) return failed(t('Pick a place outside Studio’s own folder.'))
     const state: ExportState = (this.exporting = { cut: kind, attempt: ++this.exportTries, progress: 0 })
     this.exportStop = false
-    const stopped = () => this.exportStop || this.closed
+    const stopped = () => this.exportStop || this.closed || this.exporting !== state
     const fromPreview: string[] = []
+    let retryEncoding = false
     this.push()
     try {
-      // inside the try, so a folder that can't be made (a full disk, a locked file) shows in the Cut bar too
-      rmSync(dir, { recursive: true, force: true })
-      mkdirSync(join(dir, 'renders'), { recursive: true })
-      const full: typeof out = []
+      // An automatic encoder retry still belongs to the original Save dialog.
+      destination ??= cutDestination(dest)
+      // A film can reopen while the previous export winds down. Each attempt owns only its own files.
+      mkdirSync(root, { recursive: true })
+      if (!lstatSync(root).isDirectory()) throw new Error('Studio needs an export folder.')
+      dir = mkdtempSync(join(root, 'run-'))
+      mkdirSync(join(dir, 'renders'))
+      // Verify before spending time on full-size shots. Keep watching the same source generations through the mix.
+      const music = cut.music ? this.musicFile({ music: cut.music } as Plan) : null
+      const mix = cut.mix ?? this.mixOf(this.plan(), out)
+      const changed = () => new Error(t('The audio in that Cut changed. Show the new Cut, or save a copy of the one on screen.'))
+      const unstable = () => new Error(t('The sound in that Cut changed while it was being read. Try again.'))
+      const unavailable = () => new Error(t('That Cut is no longer available. Save a copy of the Cut instead.'))
+      if (key !== undefined && cut.music && !music) throw unavailable()
+      const audio = key !== undefined && (music || mix.clips?.length) ? await this.audioIdentity(music, cut.musicIn ?? 0, mix, fps) : undefined
+      if (audio === 'unstable') throw unstable()
+      if (audio === null) throw unavailable()
+      if (audio && audio.identity !== cut.audio) throw changed()
+      const checkSources = async () => {
+        const status = audio ? await audio.status() : undefined
+        if (status === 'unavailable') throw unavailable()
+        if (status === 'unstable') throw unstable()
+        if (status === 'changed') throw changed()
+      }
+      const full: (CutItem & { file: string; encoded?: VideoEncoder; render: Render })[] = []
       for (let i = 0; i < out.length; i++) {
         if (stopped()) throw new Error('stopped')
         const item = out[i]
@@ -2324,54 +2724,92 @@ export class Production extends EventEmitter {
         }
         const file = join(dir, 'renders', `${item.id}-${item.hash}.mp4`)
         step(0)
-        const made = await this.fullShot(tools, item, item.render, file, fps, step, stopped).catch(() => false)
+        const make = () => this.fullShot(tools, item, item.render, file, fps, step, stopped, enc).catch(() => false as const)
+        let made = await make()
+        // one more go, its files read and checked anew; a file still changing after that leaves the shot to its preview
+        if (made === 'touched' && !stopped()) made = await make()
         if (stopped()) throw new Error('stopped')
-        if (!made) {
+        if (made !== true) {
           // made from its preview, at the Cut's frames: the timing stays exact, only the picture is softer
-          await conform(tools, item.file, file, this.s.stage, fps, true)
+          await conform(tools, item.file, file, this.s.stage, fps, true, enc)
           fromPreview.push(item.id)
         }
         step(1)
-        full.push({ ...item, file })
+        full.push({ ...item, file, encoded: enc })
       }
       // a Stop during the last shot's conform: never assembled for nothing
       if (stopped()) throw new Error('stopped')
+      // a hardware encoder that failed while the shots were made switches the session to CPU: the export goes again
+      // with it, so every shot of it is in one encoder
+      if (videoEncoder(tools) !== enc) throw encoderChanged()
       state.progress = 0.96
       this.push()
-      // a Cut assembled before Cuts kept their mix takes the plan's
-      const music = cut.music ? this.musicFile({ music: cut.music } as Plan) : null
-      const mix = cut.mix ?? this.mixOf(this.plan(), out)
-      const a = await assemble(tools, join(dir, 'parts'), join(dir, 'cuts'), full.map(({ render: _r, ...x }) => x), music, cut.musicIn ?? 0, fps, mix)
+      await checkSources()
+      const a = await assemble(tools, join(dir, 'parts'), join(dir, 'cuts'), full.map(({ render: _r, ...x }) => x), music, cut.musicIn ?? 0, fps, mix, undefined, enc)
       if (stopped()) throw new Error('stopped')
-      copyFileSync(a.file, dest)
+      await saveCutCopy(a.file, destination, async () => {
+        await checkSources()
+        if (key !== undefined && (!cut.file || !existsSync(cut.file))) throw unavailable()
+      }, stopped)
       Object.assign(state, { progress: 1, done: true, file: dest, ...(fromPreview.length ? { fromPreview } : {}) })
       this.log(`${kind === 'working' ? 'Working' : 'Approved'} Cut exported at ${this.s.stage.w}×${this.s.stage.h} to ${dest}${fromPreview.length ? ` (${fromPreview.join(', ')} from ${fromPreview.length > 1 ? 'their previews' : 'its preview'})` : ''}`)
     } catch (e) {
       const why = stopped() ? EXPORT_STOPPED : String((e as Error).message || e).slice(0, 300)
       Object.assign(state, { error: why })
-      if (!this.exportStop) this.log(`Export failed: ${why}`)
+      if (this.exporting === state && !this.exportStop) this.log(`Export failed: ${why}`)
+      // a hardware encode that failed gets one more run on CPU, with Studio's status line saying why
+      // only a run that used the hardware encoder is the hardware encoder's fault: a CPU run that failed says so,
+      // and an error that named no encoder (a source, layer or concat FFmpeg could not read) is not blamed on it
+      const used = (e as { encoder?: VideoEncoder }).encoder
+      if (!stopped() && used === 'h264_nvenc' && /FFmpeg/.test(why)) {
+        fallBackToCpu(tools, e)
+        this.log(`Export retrying with CPU encoding (${tools.video?.reason})`)
+        retryEncoding = true
+      } else if (!stopped() && (e as { code?: string }).code === 'encoder_changed') {
+        // the encoder changed while the export ran: it goes again, with the new one
+        this.log('Export retrying with the new encoder')
+        retryEncoding = true
+      }
     } finally {
       // whichever way it ended, it isn't stopping any more
       delete state.stopping
-      this.exportStop = false
-      rmSync(dir, { recursive: true, force: true })
-      this.push()
+      if (dir) {
+        // A busy scratch file cannot turn a completed save into a failure or prevent an encoder retry.
+        try { rmSync(dir, { recursive: true, force: true }) } catch { /* best effort */ }
+        try { rmdirSync(root) } catch { /* another attempt may still be using it */ }
+      }
+      if (this.exporting === state) {
+        this.exportStop = false
+        this.push()
+      }
     }
-    return state
+    return retryEncoding ? this.exportAttempt(kind, dest, key, destination) : state
   }
 
   private exportBusy(): boolean {
     return !!this.exporting && !this.exporting.done && !this.exporting.error
   }
 
-  /** Why the Cut can't be exported now (asked before the Save dialog opens), or null. */
-  exportRefusal(kind: 'working' | 'approved'): string | null {
+  private exportSelection(kind: 'working' | 'approved', key?: string): CutState | undefined {
+    if (key === undefined) return this.s.cuts[kind]
+    const cut = this.cutSeen(kind, key)
+    // cutSeen only searches past Working Cuts, and otherwise returns the current is-kind Cut.
+    // Check the identity for both kinds; never accept a different Approved or Working Cut.
+    return cut?.key === key && cut.file && existsSync(cut.file) ? cut : undefined
+  }
+
+  /** Why the exact Cut can't be exported now (checked before and after the destination picker), or null. */
+  exportRefusal(kind: 'working' | 'approved', key?: string): string | null {
     if (this.exportBusy()) return t('An export is already under way.')
     if (!this.deps.tools()) return t('Exporting needs FFmpeg.')
-    const cut = this.s.cuts[kind]
+    const cut = this.exportSelection(kind, key)
+    if (!cut && key !== undefined) return t('That Cut is no longer available. Save a copy of the Cut instead.')
     if (!cut?.file || !cut.items.length) return t('That Cut has no shots yet.')
-    const shots = this.cutShots(cut)
-    if (!shots) return t('Some shots aren’t made yet: {shots}', { shots: cut.items.filter(i => !this.renderFor(cut, i)).map(i => i.id).join(', ') })
+    const exact = key !== undefined
+    if (exact && !cut.mix) return t('This older Cut has no saved audio mix. Save a copy of the Cut instead.')
+    if (exact && (cut.music || cut.mix?.clips?.length) && !cut.audio) return t('That Cut is no longer available. Save a copy of the Cut instead.')
+    const shots = this.cutShots(cut, exact)
+    if (!shots) return t('Some shots aren’t made yet: {shots}', { shots: cut.items.filter(i => !this.renderFor(cut, i, exact)).map(i => i.id).join(', ') })
     // the song and the sounds it was mixed with, still there
     const gone = [...(cut.music && !this.musicFile({ music: cut.music } as Plan) ? [cut.music] : []), ...(cut.mix?.clips ?? []).map(c => c.file).filter(f => !existsSync(f))]
     if (gone.length) return t('A sound in that Cut is gone: {files}', { files: [...new Set(gone.map(f => basename(f)))].join(', ') })
@@ -2379,17 +2817,17 @@ export class Production extends EventEmitter {
   }
 
   /** The render a Cut used for a shot (by its hash, version and the Cut's rate), while its file is there. */
-  private renderFor(cut: CutState, item: CutItem): Render | undefined {
+  private renderFor(cut: CutState, item: CutItem, exact = false): Render | undefined {
     const fps = cut.fps ?? STUDIO_FPS
     const rs = (this.s.scenes[item.id]?.renders ?? []).filter(r => r.hash === item.hash && (r.fps ?? STUDIO_FPS) === fps && existsSync(r.file))
-    return rs.find(r => r.version === item.version) ?? rs.at(-1)
+    return rs.find(r => r.version === item.version) ?? (exact ? undefined : rs.at(-1))
   }
 
   /** A Cut's shots as it was assembled, each with its render; null when one's render is gone. */
-  private cutShots(cut: CutState): (CutItem & { file: string; render: Render })[] | null {
+  private cutShots(cut: CutState, exact = false): (CutItem & { file: string; render: Render })[] | null {
     const out: (CutItem & { file: string; render: Render })[] = []
     for (const { behind: _b, broken: _x, ...i } of cut.items) {
-      const r = this.renderFor(cut, i)
+      const r = this.renderFor(cut, i, exact)
       if (!r) return null
       out.push({ ...i, file: r.file, render: r })
     }
@@ -2398,9 +2836,12 @@ export class Production extends EventEmitter {
 
   /**
    * One shot made again at full size, as its render was: false when it can't be (its files changed since that
-   * render, or it has no source Studio can read at full size), so the export takes its preview instead.
+   * render, or it has no source Studio can read at full size), so the export takes its preview instead. 'touched'
+   * when a file it read was changed meanwhile: the picture can't be trusted, though the file may hold the same bytes
+   * (a chmod, a backup's hard link), so it's worth making once more. Comparing the bytes afterwards isn't enough:
+   * a file swapped and put back would pass, with the other picture already in the shot.
    */
-  private async fullShot(tools: Tools, item: CutItem, r: Render, out: string, fps: number, step: (x: number) => void, stopped: () => boolean): Promise<boolean> {
+  private async fullShot(tools: Tools, item: CutItem, r: Render, out: string, fps: number, step: (x: number) => void, stopped: () => boolean, enc: VideoEncoder): Promise<boolean | 'touched'> {
     const sc = this.s.scenes[item.id]
     const plan = this.plan()
     const p = plan.scenes.find(x => x.id === item.id)
@@ -2409,8 +2850,20 @@ export class Production extends EventEmitter {
     if (this.isClip(item.id) && this.clipNow(item.id) !== this.baseOf(item.id)) return false
     const made = composes(p)
     const base = made ? this.bases[item.id] : item.hash
-    if (!base || (made && r.base !== base)) return false
+    // a render records its base only when Studio made it from one: a scene page whose last edit was taken out since
+    // has no source file to give that away
+    if (!base || r.base !== (made ? base : undefined)) return false
     const clip = this.isClip(item.id) ? this.clipFile(item.id) : null
+    // The scan cache can miss a same-size replacement with a preserved mtime. Check the
+    // original clip (including a still) against the reviewed base, even for a composed shot.
+    const clipStamp = clip && this.sourceVersion(clip)?.stamp
+    if (p.file && !clipStamp) return false
+    if (clip) {
+      const sum = await this.sourceDigest(clip, stopped)
+      if (stopped()) return false
+      if (this.sourceVersion(clip)?.stamp !== clipStamp) return 'touched'
+      if (this.clipVersion(sum) !== base) return false
+    }
     const still = !!clip && STILL.test(clip)
     const spec = this.renderOf(item.id)
     const raw = spec ? this.rawFile(item.id, base, spec) : null
@@ -2418,13 +2871,14 @@ export class Production extends EventEmitter {
     const baseOut = made ? out.replace(/\.mp4$/, '.base.mp4') : out
     let frames: number
     if (still) frames = 1
-    else if (clip || raw) frames = await conform(tools, (clip ?? raw)!, baseOut, this.s.stage, fps, true)
+    else if (clip || raw) frames = await conform(tools, (clip ?? raw)!, baseOut, this.s.stage, fps, true, enc)
     else {
       const res = await this.deps.renderer.render(this.sceneUrl(item.id), baseOut, {
         tools,
         size: this.s.stage,
         fps,
         full: true,
+        encoder: enc,
         isStale: () => stopped() || this.s.scenes[item.id]?.hash !== item.hash,
         onProgress: x => step(made ? x / 2 : x)
       })
@@ -2432,19 +2886,45 @@ export class Production extends EventEmitter {
       frames = res.frames
     }
     if (made) {
+      // A replacement can keep a layer's size and time. Check its bytes against the displayed render,
+      // and don't keep the shot if the file changes while the compositor reads it.
+      const files: Record<string, string> = {}
+      const inputs = new Map<string, { stamp: string; sum: string }>()
+      const layers: object[] = []
+      for (const op of p.ops ?? []) {
+        if (op.op !== 'layer') continue
+        const file = absOf(this.folder, op.file)
+        files[op.id!] = file
+        let input = inputs.get(file)
+        if (!input) {
+          const before = this.sourceVersion(file)
+          if (!before) return false
+          input = { stamp: before.stamp, sum: await this.sourceDigest(file, stopped) }
+          inputs.set(file, input)
+        }
+        layers.push({ ...op, file: input.sum })
+      }
+      const changed = () => [...inputs].some(([file, input]) => this.sourceVersion(file)?.stamp !== input.stamp)
+      // The plan can lose its last layer before the watcher updates the scene hash.
+      if (changed()) return 'touched'
+      if (this.madeHash(base, p, layers) !== item.hash) return false
       const n = await compose(tools, out, {
         base: still ? clip! : baseOut,
         scene: rangeOf(p, spec),
-        files: Object.fromEntries((p.ops ?? []).flatMap(op => (op.op === 'layer' ? [[op.id!, absOf(this.folder, op.file)]] : []))),
+        files,
         stage: this.s.stage,
         fps,
         full: true,
+        encoder: enc,
         isStale: () => stopped() || this.s.scenes[item.id]?.hash !== item.hash,
         onProgress: x => step(0.5 + x / 2)
       })
       if (n === 'stale') return false
+      if (changed()) return 'touched'
       frames = n
     }
+    // The source may have changed while FFmpeg was reading it.
+    if (clip && this.sourceVersion(clip)?.stamp !== clipStamp) return 'touched'
     // the Cut's timing is the render's: a shot that came out another length can't stand in for it
     return frames === r.frames
   }
@@ -2480,7 +2960,8 @@ export class Production extends EventEmitter {
     // a file something still has open (Windows refuses to delete it) stays until a later tidy: never fail the Cut over it
     const remove = (f: string, recursive = false) => {
       try {
-        rmSync(f, { force: true, recursive })
+        // no wait before it gives up on an open file: the whole app, the players' files with it, would wait too
+        rmSync(f, { force: true, recursive, retryDelay: 0 })
       } catch {
         /* next time */
       }
@@ -2503,7 +2984,92 @@ export class Production extends EventEmitter {
   private earlier: CutState[] = []
 
   private remember(c: CutState): void {
-    this.earlier = [...this.earlier.filter(x => x.key !== c.key), c].slice(-6)
+    const kept = [...this.earlier.filter(x => x.key !== c.key), c]
+    // the Cut a window still shows stays, its export and marks name it however many newer edits arrive; it goes
+    // once the window shows another
+    const shown = (x: CutState) => !!this.watched && !!x.file && basename(x.file) === this.watched
+    while (kept.length > 6) {
+      const i = kept.findIndex(x => !shown(x))
+      if (i < 0) break
+      kept.splice(i, 1)
+    }
+    this.earlier = kept
+  }
+
+  private sourceVersion(file: string) {
+    try {
+      const s = statSync(file, { bigint: true })
+      // same file = dev:ino:size; a metadata-only touch (chmod, xattr) moves the stamp without changing the content
+      return s.isFile() ? { same: `${s.dev}:${s.ino}:${s.size}`, stamp: `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}` } : null
+    } catch {
+      return null
+    }
+  }
+
+  private async sourceDigest(file: string, stopped?: () => boolean) {
+    const hash = createHash('sha1')
+    for await (const chunk of createReadStream(file)) {
+      if (stopped?.()) throw new Error('stopped')
+      hash.update(chunk)
+    }
+    return hash.digest('hex')
+  }
+
+  /**
+   * What a Cut's sound is, by the content of every file it mixes and every mix setting, never their paths nor the
+   * packets an FFmpeg build encoded them into: a moved folder or an upgraded FFmpeg keeps it, a changed or missing
+   * sound file does not. Null when a source file is gone; 'unstable' when a source was being replaced while it
+   * was read, or is there but can no longer be read (both retryable, unlike a missing file).
+   */
+  private async audioIdentity(music: string | null, musicIn: number, mix: Mix, fps: number) {
+    // A video can supply a sound. Stream each distinct file once, without the size/mtime-only scene cache.
+    const sums = new Map<string, string>()
+    const versions = new Map<string, { same: string; stamp: string }>()
+    for (const file of new Set([music, ...(mix.clips ?? []).map(c => c.file)])) {
+      if (file === null) continue
+      const before = this.sourceVersion(file)
+      if (!before) return null
+      versions.set(file, before)
+      let sum: string
+      try {
+        sum = await this.sourceDigest(file)
+      } catch {
+        // The stat read the file a moment ago, so it is there: a failed read is a lock or a file being written,
+        // which a retry can still read. That is not a missing source.
+        return 'unstable'
+      }
+      sums.set(file, sum)
+    }
+    const status = async (): Promise<'same' | 'changed' | 'unavailable' | 'unstable'> => {
+      for (const [file, before] of versions) {
+        const current = this.sourceVersion(file)
+        if (!current) return 'unavailable'
+        if (current.stamp === before.stamp) continue
+        // A same-size replacement can keep the inode and timestamps: compare the bytes before calling it changed, so
+        // a metadata-only touch (chmod, xattr) is not a changed soundtrack while a replaced file still is.
+        if (current.same !== before.same) return 'changed'
+        let sum: string
+        try {
+          sum = await this.sourceDigest(file)
+        } catch {
+          // The stat read the file a moment ago, so it is there: a failed read is a lock or a file being written,
+          // which a retry can still read. That is not a missing source.
+          return 'unstable'
+        }
+        if (sum !== sums.get(file)) return 'changed'
+        versions.set(file, current)
+      }
+      return 'same'
+    }
+    const drift = await status()
+    if (drift === 'unavailable') return null
+    if (drift === 'changed' || drift === 'unstable') return 'unstable'
+    const clips = (mix.clips ?? []).map(c => [sums.get(c.file), c.start, c.in ?? null, c.out ?? null, c.gain ?? null, c.fadeIn ?? null, c.fadeOut ?? null])
+    const identity = createHash('sha1')
+      // without music the start offset is ignored by assemble and never stored on the Cut; it must not change the identity
+      .update(JSON.stringify([!!music, music ? sums.get(music) : '', music ? musicIn : 0, fps, mix.musicGain ?? null, mix.musicFadeIn ?? null, mix.musicFadeOut ?? null, clips]))
+      .digest('hex')
+    return { identity, status }
   }
 
   /** The Cut a window shows: by id, or a Working Cut that was replaced while the window kept showing it (by its key). */
@@ -2545,7 +3111,7 @@ export class Production extends EventEmitter {
   approveCut(key?: string): number {
     const seen = this.cutSeen('working', key)
     // the cut the person watched is no longer kept: never approve the newer one in its place
-    if (!seen) throw new EditError('That cut is gone now. Show the newer cut, then approve it.')
+    if (!seen) throw new EditError(t('That cut is gone now. Show the newer cut, then approve it.'))
     const items = seen.items ?? []
     let n = 0
     for (const it of items) {
@@ -2720,11 +3286,70 @@ export class Production extends EventEmitter {
   }
 
   /**
+   * Scene-local frames for an agent to look at: a scene's own frames at scene-local seconds (`at_s`) or 0-based frames
+   * (`frame`) at the Cut's rate, from its own clip or page at the production's full size. Read-only: never moves the Stage.
+   */
+  private async sceneFrames(a: Record<string, unknown>): Promise<{ scene: string; version: number; fps: number; seconds?: number; frames: object[]; images: Image[] }> {
+    const id = typeof a.scene === 'string' ? a.scene.trim() : ''
+    if (!id) throw new Error('scene is a scene id from the plan')
+    const plan = this.plan()
+    const sc = plan.scenes.find(x => x.id === id)
+    if (!sc) throw new Error(`no scene ${id} in the plan; studio_plan lists the scenes`)
+    if (a.frame !== undefined && a.at_s !== undefined) throw new Error('give at_s or frame, not both')
+    const nums = (v: unknown, what: string, whole = false) => {
+      const list = Array.isArray(v) ? v : [v]
+      if (!list.length || list.length > 12 || list.some(x => typeof x !== 'number' || !Number.isFinite(x) || x < 0 || (whole && !Number.isInteger(x)))) {
+        throw new Error(`${what} is ${whole ? 'a whole frame number' : 'seconds into the scene'}, 0 or more${Array.isArray(v) ? ', up to 12' : ''}`)
+      }
+      return list as number[]
+    }
+    const fps = this.fps(plan)
+    let reqs: { frame: number; t: number }[]
+    if (a.frame !== undefined) reqs = nums(a.frame, 'frame', true).map(f => ({ frame: f, t: +((f / fps).toFixed(6)) }))
+    else if (a.at_s !== undefined) reqs = nums(a.at_s, 'at_s').map(t => ({ frame: Math.floor(t * fps + 1e-6), t }))
+    else throw new Error('scene frames: give at_s (seconds into the scene) or frame (0-based frame in the scene)')
+    const version = this.s.scenes[id]?.version ?? 0
+    const whole = wholeScene(sc)
+    const offset = whole ? 0 : secondsOf(sc.in ?? { value: 0, rate: 1 })
+    const cur = this.s.scenes[id]
+    const r = cur?.renders.at(-1)
+    // only a render of the scene as it is now tells its length; a stale one (the scene was edited, its render not
+    // redone yet) would refuse frames the Cut already plays
+    const renderDur = r && r.frames && r.hash === cur?.hash ? r.frames / (r.fps ?? fps) : undefined
+    const length = (() => {
+      if (whole) return renderDur ?? (sc.out ? secondsOf(sc.out) - secondsOf(sc.in ?? { value: 0, rate: 1 }) : undefined)
+      const sourceDur = renderDur ?? (this.isClip(id, plan) ? (this.secondsOf(this.clipFile(id, plan) ?? '') ?? undefined) : undefined)
+      const out = sc.out ? secondsOf(sc.out) : undefined
+      const inS = secondsOf(sc.in ?? { value: 0, rate: 1 })
+      return sourceDur !== undefined ? Math.min(sourceDur, out ?? sourceDur) - inS : out !== undefined ? out - inS : undefined
+    })()
+    // only a positive length bounds the scene: a hand-edited in >= out or a shorter clip must not refuse every frame
+    if (length !== undefined && length > 0 && reqs.some(x => x.t > length - 1e-6)) {
+      throw new Error(`scene ${id} is ${+length.toFixed(2)} s long; at_s and frame must be inside it`)
+    }
+    const shots = await this.shots(id, reqs.map(x => offset + x.t), { jpeg: true })
+    return {
+      scene: id,
+      version,
+      fps,
+      ...(renderDur !== undefined ? { seconds: +renderDur.toFixed(4) } : {}),
+      frames: reqs.map(x => ({ scene: id, version, frame: x.frame, time_s: +x.t.toFixed(4) })),
+      images: shots.map((buf, i) => ({
+        caption: `scene ${id} v${version} at ${reqs[i].t.toFixed(2)} s (frame ${reqs[i].frame} at ${+fps.toFixed(3)} fps)`,
+        b64: buf.toString('base64'),
+        mime: 'image/jpeg'
+      }))
+    }
+  }
+
+  /**
    * Frames of a Cut for an agent to look at: at given seconds, each from its scene's own files at the
    * production's full size where those are what the Cut shows (else the Cut's own frame), or a contact sheet of
    * a stretch, from the Cut itself.
    */
-  async framesFor(a: Record<string, unknown>): Promise<{ cut: string; fps: number; seconds: number; frames: object[]; images: Image[] }> {
+  async framesFor(a: Record<string, unknown>): Promise<{ cut?: string; scene?: string; version?: number; fps: number; seconds?: number; frames: object[]; images: Image[] }> {
+    if (a.scene !== undefined) return this.sceneFrames(a)
+    if (a.frame !== undefined) throw new Error('frame needs scene: give scene with frame, or at_s/from_s for the Cut')
     const id = typeof a.cut === 'string' && a.cut.trim() ? a.cut.trim() : 'working'
     const pass = this.s.passes.find(p => p.id === id || p.name === id)
     const c = pass ?? this.cutById(id)
@@ -3120,7 +3745,12 @@ export class Production extends EventEmitter {
       // before the poke: Claude's poke resolves on its first words, which belong under this line
       const shown = roomTalk(a) === 'stream' && (answer !== undefined || ns.some(x => !x.pokes))
       if (shown) this.chatLine(a.id, 'studio', answer !== undefined ? `You answered on ${n.id}` : `Sent ${n.batch ?? n.id}: ${ns.length} change${ns.length > 1 ? 's' : ''}`)
-      const r = await this.deps.reach.poke(a, text)
+      let r: { ok: boolean; why?: string }
+      try {
+        r = await this.deps.reach.poke(a, text)
+      } catch (e) {
+        r = { ok: false, why: pokeReason(e) }
+      }
       ns.forEach(x => (x.pokes = (x.pokes || 0) + 1))
       set(r.ok ? 'sent to the session' : `queued (${r.why}); the agent gets it when it next checks`)
       if (shown && !r.ok) this.chatLine(a.id, 'studio', `Not delivered yet: ${r.why}. ${a.name} gets it when it next checks.`)
@@ -3344,9 +3974,17 @@ export class Production extends EventEmitter {
 
   // ---- shelf
 
-  approveAsset(id: string): void {
-    const e = this.s.shelf.find(x => x.id === id)
-    if (!e) return
+  /** Whether it was approved: false when that version isn't on the shelf (any more), or has no file. */
+  approveAsset(id: string, slot?: string, version?: number): boolean {
+    // Older callers name only the file ID. The Shelf names the exact version, even
+    // when the same file also appears in another slot.
+    const byId = slot === undefined && version === undefined
+    const e = this.s.shelf.find(x => x.id === id && (byId || (x.slot === slot && x.version === version && x.bytes > 0)))
+    if (e) this.approveVersion(e)
+    return !!e
+  }
+
+  private approveVersion(e: ShelfItem): void {
     // one approved version a slot: what an agent said about another one no longer stands either
     for (const x of this.s.shelf) if (x.slot === e.slot) Object.assign(x, { approved: false, saidApproved: false })
     Object.assign(e, { approved: true, declined: false, saidApproved: false, decided: this.now() })
@@ -3354,13 +3992,24 @@ export class Production extends EventEmitter {
     this.push()
   }
 
-  /** Every version an agent said was approved in its chat, approved here at once: the person confirms what they already said. */
-  confirmSaid(): number {
-    // a slot has one approved version: the newest one said approved
-    const said = new Map<string, ShelfItem>()
-    for (const e of this.s.shelf) if (e.saidApproved && !e.approved && !e.declined && (said.get(e.slot)?.version ?? 0) < e.version) said.set(e.slot, e)
-    for (const e of said.values()) this.approveAsset(e.id)
-    return said.size
+  /** Confirm only the version on each submitted card. Check the whole batch before changing any slot. */
+  confirmSaid(targets: ShelfApproval[]): number {
+    if (!Array.isArray(targets) || !targets.length) return 0
+    const slots = new Map<string, ShelfItem[]>()
+    for (const e of this.s.shelf) {
+      if (!slots.has(e.slot)) slots.set(e.slot, [])
+      slots.get(e.slot)!.push(e)
+    }
+    const batch: ShelfItem[] = []
+    for (const target of targets) {
+      const e = slotVersion(slots.get(target?.slot) ?? [])
+      if (!e || e.id !== target.id || e.version !== target.version || !e.saidApproved || e.approved || e.declined || !e.bytes) return 0
+      batch.push(e)
+      slots.delete(e.slot)
+    }
+    // IDs derive from file content. The same bytes can appear in more than one slot.
+    for (const e of batch) this.approveVersion(e)
+    return batch.length
   }
 
   /**
@@ -3385,7 +4034,11 @@ export class Production extends EventEmitter {
   }
 
   /** Puts a file on the shelf; the same bytes again in a slot are no new version. */
-  publish(by: string, file: string, o: { title: string; slot?: string; note?: string; agent?: string; saidApproved?: boolean; mine?: boolean; prompt?: string; tool?: string }): ShelfItem & { unchanged?: boolean } {
+  publish(
+    by: string,
+    file: string,
+    o: { title: string; slot?: string; note?: string; agent?: string; saidApproved?: boolean; mine?: boolean; prompt?: string; tool?: string; role?: string; sourceCut?: string }
+  ): ShelfItem & { unchanged?: boolean } {
     if ((o.prompt?.trim().length ?? 0) > MAX_PROMPT) throw new Error(`prompt is at most ${MAX_PROMPT} characters`)
     if ((o.tool?.trim().length ?? 0) > MAX_TOOL) throw new Error(`tool is at most ${MAX_TOOL} characters`)
     // the Activity sheet is the person's: their own files read as theirs, not as the name agents know them by
@@ -3395,6 +4048,9 @@ export class Production extends EventEmitter {
     const ext = extname(file).toLowerCase() || '.bin'
     const slot = o.slot || o.title
     const same = this.s.shelf.filter(x => x.slot === slot)
+    const slotRole = o.role !== undefined ? this.cleanRole(o.role) : [...same].sort((a, b) => b.version - a.version).find(x => x.role)?.role
+    const sourceCut = o.sourceCut !== undefined && o.sourceCut !== '' ? this.cleanSourceCut(o.sourceCut) : undefined
+    if (sourceCut !== undefined && slotRole !== 'master') throw new Error('source_cut belongs to a master: publish with role "master"')
     const dup = same.find(x => x.sha === sha)
     if (dup) {
       // the same file again, now said approved in the agent's chat: marked so, for the person to confirm
@@ -3407,6 +4063,15 @@ export class Production extends EventEmitter {
       }
       if (o.tool?.trim() && !dup.tool) {
         dup.tool = o.tool.trim()
+        changed = true
+      }
+      // a role declared now, or a master's source Cut, is kept on the slot
+      if (slotRole && o.role !== undefined && same.some(x => x.role !== slotRole)) {
+        for (const x of same) x.role = slotRole
+        changed = true
+      }
+      if (sourceCut && dup.sourceCut !== sourceCut) {
+        dup.sourceCut = sourceCut
         changed = true
       }
       if (changed) this.push()
@@ -3428,12 +4093,16 @@ export class Production extends EventEmitter {
       created: this.now(),
       file: dest,
       bytes: buf.length,
+      ...(slotRole ? { role: slotRole } : {}),
+      ...(sourceCut ? { sourceCut } : {}),
       ...(o.agent ? { agent: o.agent } : {}),
       ...(o.saidApproved ? { saidApproved: true } : {}),
       ...(o.mine ? { mine: true } : {}),
       ...(o.prompt?.trim() ? { prompt: o.prompt.trim() } : {}),
       ...(o.tool?.trim() ? { tool: o.tool.trim() } : {})
     }
+    // the role belongs to the slot: every version shares it
+    if (slotRole && o.role !== undefined) for (const x of same) x.role = slotRole
     this.s.shelf.unshift(e)
     this.log(`${who} ${o.mine ? 'added' : 'published'} ${o.title} v${e.version}`)
     this.push()
@@ -3698,6 +4367,8 @@ export class Production extends EventEmitter {
       }
       // what it already read of the person's decisions isn't told again
       if (!prev && o.decisionsRead) a.decisionsRead = Math.max(a.decisionsRead ?? 0, o.decisionsRead)
+      // and that it wrote on the Plan before, so its nudge doesn't say "yet"
+      if (o.planWrote) a.planWrote = true
       // the Bot Chat notes it's owed still go. Not the ones it was left: a new id is another Hermes (or profile),
       // whose Bot Chat never got them, the moved note above all
       if (o.owed || a.owed) {
@@ -3803,6 +4474,11 @@ export class Production extends EventEmitter {
     }, WORKING_MS + 100)
   }
 
+  /** How to start a film that has footage but no Cut yet, and the default once a draft is authorized. */
+  private startRule(): string {
+    return `When ${this.person} authorizes a draft and the plan still has no shots, offer “Build editable draft” from chosen beats and their source ranges, or “Shelf comparison only”; never derive a timeline by adding every approved file. Once they authorize a draft, default to scene edits and review on the Stage, and offer suggest for changes that are their call (taste, timing, what to cut).`
+  }
+
   brief(remote = false, o: { agent?: string; from?: string } = {}): string {
     const pins = this.pins()
     const chatOf = o.agent ? this.s.agents[o.agent] : undefined
@@ -3814,21 +4490,22 @@ export class Production extends EventEmitter {
       return [
         `You are working on "${this.s.title}" in Conduit Studio, on ${this.person}'s ${this.deps.onHost ? 'Hermes host' : 'computer'}, with conduit_studio. The production and its files stay there; a file reaches it only when you publish it.`,
         `${cap(this.person)} watches each scene on the Stage and the assembled film in the Cut: the Working Cut shows the newest version of every scene, the Approved Cut what they approved.`,
-        `The Cut is a plan of scenes in order, at ${this.fps()} fps (rate changes it; sources gives each clip's own rate, and a Cut at the footage's rate cuts on its exact frames): read it with action=plan. Change one scene with edit=[{ "id", what changes, "after": the scene it follows }] and take scenes out with remove=[ids]; scenes=[...] replaces the whole plan. A scene is { "id", "asset": a shelf clip's slot, "version" (optional), "in_s", "out_s": where it starts and stops in its clip, in seconds (or "in", "out" as the clip's own frames, counted from 0 as the person sees them in the Shelf: { "value": 37, "rate": 24 }), "xfade_s": a crossfade from the scene before }; music=a shelf audio slot or null. Studio itself flips, crops, moves (push-ins, drifts, rotation), retimes (speed and ramps, reverse, freeze frames, remaps), shakes, dips to a colour and lays pictures over a scene: a scene's "ops", in order, each number a constant or keys [{ "t": seconds, "v", "ease" }]; change one value with set=[{ "scene", "op": its id, "param", "value" }] and send base_version (the plan's version) so a change made against an older plan is refused. Sounds under the Cut are audio=[{ "asset", "at", "scene", "gain" }]. Change those numbers rather than make a new take. To add a generated shot or footage, publish the file (action=publish, a slot saying what it is for), then put its slot in the plan. A new take is a new version: publish it to the same slot, then point the scene at it. The plan keeps the version it names, so nothing ${this.person} approved is replaced behind their back.`,
+        `The Cut is a plan of scenes in order, at ${this.fps()} fps (rate changes it; sources gives each clip's own rate, and a Cut at the footage's rate cuts on its exact frames): read it with action=plan. Change one scene with edit=[{ "id", what changes, "after": the scene it follows }] and take scenes out with remove=[ids]; scenes=[...] replaces the whole plan. A scene is { "id", "asset": a shelf clip's slot, "version" (optional), "in_s", "out_s": where it starts and stops in its clip, in seconds (or "in", "out" as the clip's own frames, counted from 0 as the person sees them in the Shelf: { "value": 37, "rate": 24 }), "xfade_s": a crossfade from the scene before }; music=a shelf audio slot or null. Studio itself flips, crops, moves (push-ins, drifts, rotation), retimes (speed and ramps, reverse, freeze frames, remaps), shakes, dips to a colour and lays pictures over a scene: a scene's "ops", in order, each number a constant or keys [{ "t": seconds, "v", "ease" }]; change one value with set=[{ "scene", "op": its id, "param", "value" }] and send base_version (the plan's version) so a change made against an older plan is refused. Sounds under the Cut are audio=[{ "asset", "at", "scene", "gain" }]. Change those numbers rather than make a new take. To add a generated shot or footage, publish the file (action=publish, a slot saying what it is for), then put its slot in the plan. A new take is a new version: publish it to the same slot, then point the scene at it. The plan keeps the version it names, so nothing ${this.person} approved is replaced behind their back, and nothing they approve reaches the Cut by itself: when they approve a version, put it in the plan in that same turn (notes and the plan's answer list what is out_of_step), so the Stage and the Cut show the film as it stands.`,
         `${cap(this.person)} sends changes on exact frames, often several at once (a batch): call notes when told changes are waiting, or after finishing a task. The answer has pictures of the frames they mean. Treat a batch as one set of decisions, resolve how they interact yourself, never undo anything under "keep", and close each with ack and one line on what you changed; ack answers with the frames as they look now: check them. ${
           chat
             ? `Ask a question about a note, or answer one they wrote on its thread, with reply (id, text). Anything about the whole film goes in your chat for this film${chatName ? ` ("${chatName}")` : ''}, in plain words: ${this.person} reads it in Studio's Room.${o.from && o.from !== chat ? ` You're calling from another chat: finish what you're doing here, and leave the rest of the film's work to that chat, where Studio sends its notes.` : ''}`
             : `${cap(this.person)} stays in Studio and doesn't read your chat while working there: ask a question about a note, or answer one they wrote on its thread, with reply (id, text), and say something about the whole film with reply and no id.`
         } Each note's thread comes with it in notes. When a call is ${this.person}'s (taste, timing, what to cut), suggest it with suggest instead of changing the plan: it shows on the picture in blue, pointing where you mean, and they try it, keep it or dismiss it there.`,
-        `When you need an asset you can't make (a still, a shot, a sound), ask ${this.person} with need (slot, prompt, kind, shape, seconds, note, beat: the shot it is for, tool: the generator): it shows on that shot in the Plan's shot list, they make it elsewhere and drop it on that slot in Studio, and you're told with your notes. Find other agents' work with find and copy it here with fetch. sources lists the footage and audio, which stretches the Cut uses and which it leaves out; rhythm gives the music's beats and hits and how far each cut is from a beat; transcript reads or writes a source's transcript, so ${this.person} can point at lines. board reads or lays out the beats (the Plan's shot list, each with camera and seconds), when ${this.person} wants to plan first. Say what you are doing with status.`,
+        `When a generator made what you publish (an image, video or music model), give publish its prompt and tool, every time: ${this.person} sees it beside that version. When you need an asset you can't make (a still, a shot, a sound), ask ${this.person} with need (slot, prompt, kind, shape, seconds, note, beat: the shot it is for, tool: the generator): it shows on that shot in the Plan's shot list, they make it elsewhere and drop it on that slot in Studio, and you're told with your notes. Find other agents' work with find and copy it here with fetch. sources lists the footage and audio, which stretches the Cut uses and which it leaves out; rhythm gives the music's beats and hits and how far each cut is from a beat; transcript reads or writes a source's transcript, so ${this.person} can point at lines. board reads or lays out the beats (the Plan's shot list, each with camera and seconds), when ${this.person} wants to plan first. Say what you are doing with status.`,
         `The film's Plan is pages anyone joining reads, and ${this.person} reads them in the Plan tab: start_here (in this answer) and the others with page. When you and ${this.person} settle something, in your film's chat or anywhere, write it on its page in that same turn, not at the end: what the film is, where it stands, what's next and its rules on Start here; dialogue, narration, lyrics and on-screen text on Script; who is in it and how it looks on Characters and look; what was chosen or turned down and why on Decisions. So the next agent knows the film without asking ${this.person}.`,
+        this.startRule(),
         pins.length ? `Pinned now: ${pins.map(describeAnchor).join('; ')}.` : ''
       ]
         .filter(Boolean)
         .join(' ')
     return [
       `You are working on "${this.s.title}" in Conduit Studio, in the folder ${this.folder}.`,
-      `${cap(this.person)} watches your scene live on the Stage (${this.s.sceneUrl}); every save shows within a second, and Studio renders each saved version into the Working Cut by itself. The Cut's plan is ${join(DATA_DIR, 'cut.json')}: { "page": the scene page's address (your dev server; Studio adds ?s=<scene id>), "scenes": [{ "id", "file" (a video clip, for a scene that is footage or a generated shot rather than code), "in", "out", "xfadeIn" }] in order, "music": a file in this folder or null, "rate": the Cut's frames a second (${this.fps()} now) }. A time is { "value", "rate" }: a clip's own frames, counted from 0 as ${this.person} sees them in the Shelf ({ "value": 37, "rate": 24 }), or seconds ({ "value": 1.5, "rate": 1 }); a plain number is frames at the Cut's rate. Edit it to change the Cut, or use studio_plan, which also changes one scene at a time (edit, remove) and one value alone (set). Studio itself flips, crops, moves, retimes, shakes, dips and lays pictures over a scene (a scene's "ops"; plan_reference in studio_join's answer says how, whatever your copy of studio_plan shows), so change those numbers rather than render the shot again. A new or regenerated clip is a new file: point the scene's "file" at it and Studio shows it as the scene's next version.`,
+      `${cap(this.person)} watches your scene live on the Stage (${this.s.sceneUrl}); every save shows within a second, and Studio renders each saved version into the Working Cut by itself. The Cut's plan is ${join(DATA_DIR, 'cut.json')}: { "page": the scene page's address (your dev server; Studio adds ?s=<scene id>), "scenes": [{ "id", "file" (a video clip, for a scene that is footage or a generated shot rather than code), "in", "out", "xfadeIn" }] in order, "music": a file in this folder or null, "rate": the Cut's frames a second (${this.fps()} now) }. A time is { "value", "rate" }: a clip's own frames, counted from 0 as ${this.person} sees them in the Shelf ({ "value": 37, "rate": 24 }), or seconds ({ "value": 1.5, "rate": 1 }); a plain number is frames at the Cut's rate. Edit it to change the Cut, or use studio_plan, which also changes one scene at a time (edit, remove) and one value alone (set). Studio itself flips, crops, moves, retimes, shakes, dips and lays pictures over a scene (a scene's "ops"; plan_reference in studio_join's answer says how, whatever your copy of studio_plan shows), so change those numbers rather than render the shot again. A new or regenerated clip is a new file: point the scene's "file" at it and Studio shows it as the scene's next version. Nothing ${this.person} approves on the shelf reaches the Cut by itself: when they approve a version, put it in the plan in that same turn (studio_notes and studio_plan's answer list what is out_of_step), so the Stage and the Cut show the film as it stands.`,
       `A scene shows on the Stage once its page calls the Studio hook: copy it into the project with studio_kit and call attachStudio({ tl, dur, seek }) after the timeline is built.`,
       `A scene made by another tool (Remotion, HyperFrames, Blender, an FFmpeg script, ComfyUI) can name the command that renders it: "render": { "cmd", "args" with {out} where the file goes, and any of {fps} {w} {h} {from} {to} {scene}, "inputs": the files it reads }. Studio runs it in this folder once ${this.person} allows that command line, renders again when an input changes, and shows its log when it fails; use the tool's own renderer this way rather than baking files by hand.`,
       `${cap(this.person)} sends changes, often several at once (a batch): call studio_notes when told changes are waiting, or after finishing a task. Treat a batch as one set of decisions, resolve how they interact yourself, never undo anything under "keep", and close each note with studio_ack and one line on what you changed. ${
@@ -3836,8 +4513,9 @@ export class Production extends EventEmitter {
           ? `${cap(this.person)} reads this conversation in Studio's Room and answers you here: say anything about the whole film in plain words, and ask a question about a note, or answer one they wrote on its thread, with studio_reply (id, text).`
           : `${cap(this.person)} stays in Studio and doesn't read your chat while working there: ask a question about a note, or answer one they wrote on its thread, with studio_reply (id, text), and say something about the whole film with studio_reply and no id.`
       } Each note's thread comes with it in studio_notes. When a call is ${this.person}'s (taste, timing, what to cut), suggest it with studio_suggest instead of changing the plan: it shows on the picture in blue, pointing where you mean, and they try it, keep it or dismiss it there.`,
-      `Put finished assets on the shelf with studio_publish. When you need an asset you can't make (a still, a shot, a sound), ask ${this.person} with studio_need (slot, prompt, kind, shape, seconds, note, beat: the shot it is for, tool: the generator): it shows on that shot in the Plan's shot list, they make it elsewhere and drop it on that slot, and you're told. Find other agents' work with studio_find and copy it into your project with studio_fetch. studio_sources lists the footage and audio and what the Cut leaves out; studio_rhythm gives the music's beats and hits and how far each cut is from a beat; studio_transcript reads or writes a source's transcript; studio_board reads or lays out the beats (the Plan's shot list, each with camera and seconds), when ${this.person} wants to plan first.`,
+      `Put finished assets on the shelf with studio_publish, and when a generator made one (an image, video or music model), give its prompt and tool, every time: ${this.person} sees it beside that version. When you need an asset you can't make (a still, a shot, a sound), ask ${this.person} with studio_need (slot, prompt, kind, shape, seconds, note, beat: the shot it is for, tool: the generator): it shows on that shot in the Plan's shot list, they make it elsewhere and drop it on that slot, and you're told. Find other agents' work with studio_find and copy it into your project with studio_fetch. studio_sources lists the footage and audio and what the Cut leaves out; studio_rhythm gives the music's beats and hits and how far each cut is from a beat; studio_transcript reads or writes a source's transcript; studio_board reads or lays out the beats (the Plan's shot list, each with camera and seconds), when ${this.person} wants to plan first.`,
       `The film's Plan is pages anyone joining reads, and ${this.person} reads them in the Plan tab: start_here (in this answer) and the others with studio_page. When you and ${this.person} settle something, write it on its page in that same turn, not at the end: what the film is, where it stands, what's next and its rules on Start here; dialogue, narration, lyrics and on-screen text on Script; who is in it and how it looks on Characters and look; what was chosen or turned down and why on Decisions. So the next agent knows the film without asking ${this.person}.`,
+      this.startRule(),
       pins.length ? `Pinned now: ${pins.map(describeAnchor).join('; ')}.` : ''
     ]
       .filter(Boolean)
@@ -3886,6 +4564,9 @@ export class Production extends EventEmitter {
       ...(answered.length ? { needs_answered: answered.map(n => ({ slot: n.slot, answer: n.filled ? `${this.person} gave it: shelf version ${this.s.shelf.find(e => e.id === n.filled)?.version ?? 1}, approved${n.promptBy === 'you' ? `, made from the prompt as ${this.person} changed it: “${n.prompt}”` : ''}` : 'not needed' })) } : {}),
       ...(suggested.length ? { suggestion_decisions: suggested.map(n => ({ id: n.id, text: n.text, decision: n.suggest!.state === 'kept' ? 'kept' : 'dismissed', ...(n.suggest!.stayed ? { still_in_plan: 'the plan changed after the person tried it, so its change was not taken back out; check the plan' } : {}) })) } : {}),
       ...(decided.length ? { shelf_decisions: decided.map(e => ({ slot: e.slot, version: e.version, title: e.title, decision: e.approved ? 'approved' : e.declined ? 'turned down' : 'undecided' })) } : {}),
+      // what the Cut still lacks of what was approved: approving a version doesn't put it in the plan
+      ...((lag => (lag.length ? { out_of_step: { lines: lag, what_to_do: `Nothing is added to the Cut automatically. Update a scene that plays an older approved version with ${a?.kind === 'hermes' ? 'conduit_studio, action plan' : 'studio_plan'}; for approved material, a master or an unclassified slot, ask ${this.person} where it belongs (classify a slot first when its role is unknown), or tell them why it stays out.` } } : {}))(this.outOfStep())),
+      ...((offer => (offer ? { no_cut: offer } : {}))(this.noCutOffer())),
       read_first: mine.some(n => n.batch)
         ? `Notes that share a batch were sent together: ${this.person} decided them as one set. Work out how they affect each other (new music can change where cuts belong; taking out a range moves everything after it) before you change anything, then make them all. Never undo anything under keep.`
         : undefined,
@@ -4019,10 +4700,74 @@ export class Production extends EventEmitter {
     const words = text.trim().slice(0, CHAT_LINE_CHARS)
     if (!words) return { ok: false, why: 'Nothing to send.' }
     this.chatLine(a.id, 'you', words)
-    const nudge = this.planNudge(a)
-    const r = await this.deps.reach.poke(a, nudge ? `${words}\n\n${nudge}` : words)
-    if (!r.ok) this.chatLine(a.id, 'studio', `Not delivered: ${r.why ?? 'the agent didn’t take it'}`)
+    // counted before the poke, so words sent while an earlier poke is still out count on from it; words that
+    // weren't delivered are taken back, so a nudge that went with them comes with the next ones
+    const said = (a.planSaid ?? 0) + 1
+    a.planSaid = said
+    const turn = this.planTurn(a.id)
+    const lag = this.outOfStep()
+    const told = lag.join(' ')
+    // what the Cut lacks of what was approved, each time that changes (not every turn while it stands)
+    const before = a.stepTold
+    const behind = told && told !== before ? this.stepNote(lag) : null
+    // marked told before the poke, so words sent while it's still out don't carry the same note again
+    a.stepTold = told || undefined
+    const nudge = [this.planNudge(a, said), behind].filter(Boolean).join('\n\n')
+    let r: { ok: boolean; why?: string }
+    try {
+      r = await this.deps.reach.poke(a, nudge ? `${words}\n\n${nudge}` : words)
+    } catch (e) {
+      r = { ok: false, why: pokeReason(e) }
+    }
+    if (!r.ok) {
+      // only while no delivered send or page write came since: one that did counted on from this one already
+      const now = this.s.agents[agentId]
+      if (now && (this.planDelivered.get(agentId) ?? 0) < turn && (now.planSaid ?? 0) > 0) now.planSaid = (now.planSaid ?? 0) - 1
+      // what didn't go out (a note, or that the lag cleared) is told with the next words
+      if (now && now.stepTold === (told || undefined)) now.stepTold = before
+      this.chatLine(agentId, 'studio', `Not delivered: ${r.why ?? 'the agent didn’t take it'}`)
+    } else {
+      this.planDeliveredAt(a.id, turn)
+      this.push()
+    }
     return r
+  }
+
+  /** Each agent's sends and Plan writes, numbered in order, so a failed send can tell whether anything came after it. */
+  private planTurns = new Map<string, number>()
+  private planTurn(agentId: string): number {
+    const n = (this.planTurns.get(agentId) ?? 0) + 1
+    this.planTurns.set(agentId, n)
+    return n
+  }
+
+  /** The turn of each agent's latest delivered send or written page: a failed send before it was counted on from. */
+  private planDelivered = new Map<string, number>()
+  private planDeliveredAt(agentId: string, turn: number): void {
+    this.planDelivered.set(agentId, Math.max(this.planDelivered.get(agentId) ?? 0, turn))
+  }
+
+  /** An agent kept from before Studio noted who wrote the Plan learns whether it did, from the pages' versions by its name. */
+  private seedPlanWrote(): void {
+    const unknown = Object.values(this.s.agents).filter(a => a.planWrote === undefined)
+    if (!unknown.length) return
+    try {
+      const writers = new Set(this.pages.names().flatMap(n => this.pages.versions(n).map(v => v.by)))
+      // a name two agents share (Studio's Claude Code sessions are all "Claude") can't say which one wrote
+      const named = new Map<string, number>()
+      for (const a of Object.values(this.s.agents)) named.set(a.name, (named.get(a.name) ?? 0) + 1)
+      for (const a of unknown) a.planWrote = named.get(a.name) === 1 && writers.has(a.name)
+    } catch {
+      // a Plan folder that can't be read now: the wording says "yet" until the agent writes
+    }
+  }
+
+  /** What the Room tells an agent Studio runs when the Cut lags behind what the person approved (outOfStep). */
+  stepNote(lag: string[]): string {
+    const stale = lag.some(l => / plays version \d+ of “/.test(l) && /; .* approved version \d+\.$/.test(l))
+    const update = stale ? ' Update a scene that plays an older approved version with studio_plan.' : ''
+    const ask = `For approved material, a master or an unclassified slot, ask ${this.person} where it belongs (classify it first when its role is unknown), or tell them why it stays out.`
+    return `[Studio: the Cut is behind what ${this.person} approved. ${lag.join(' ')} Nothing is added to the Cut automatically.${update} ${ask}]`
   }
 
   /**
@@ -4030,16 +4775,15 @@ export class Production extends EventEmitter {
    * Plan, so what they settle in the conversation lands on the Plan as they go (Eric, 2026-12-16: nothing reminded the
    * agent to fill in the pages); null on the words between. The person's line in the Room shows their words alone.
    */
-  planNudge(a: Agent): string | null {
-    const wrote = Math.max(0, ...this.pages.names().map(n => this.pages.versions(n).find(v => v.by === a.name)?.at ?? 0))
-    const since = (this.s.chats?.[a.id] ?? []).filter(l => l.by === 'you' && l.t >= wrote).length
+  planNudge(a: Pick<Agent, 'planWrote'>, since: number): string | null {
     if (since < PLAN_NUDGE_EVERY || since % PLAN_NUDGE_EVERY) return null
     const unwritten = PAGE_STARTERS.filter(n => {
       const found = this.pages.find(n)
       return !found || !(this.pages.read(found) ?? '').trim()
     })
     const names = unwritten.length > 1 ? `${unwritten.slice(0, -1).join(', ')} and ${unwritten.at(-1)}` : (unwritten[0] ?? '')
-    return `[Studio: ${this.person} has said ${since} things in this conversation since you last wrote a page of the Plan.${names ? ` ${names} ${unwritten.length === 1 ? 'is' : 'are'} not written yet.` : ''} If anything was settled since (a line of the script, a look, a decision), write it on its page with studio_page now; if nothing was, carry on.]`
+    const when = a.planWrote ? 'since you last wrote a page of the Plan' : 'and you haven’t written a page of the Plan yet'
+    return `[Studio: ${this.person} has said ${since} things in this conversation ${when}.${names ? ` ${names} ${unwritten.length === 1 ? 'is' : 'are'} not written yet.` : ''} If anything was settled (a line of the script, a look, a decision), write it on its page with studio_page now; if nothing was, carry on.]`
   }
 
   /**
@@ -4088,6 +4832,7 @@ export class Production extends EventEmitter {
 
   view(files: string, problem: string | null): StudioView {
     const version = this.planVersion()
+    const encoding = this.deps.tools()?.video
     return {
       id: this.s.id,
       title: this.s.title,
@@ -4114,6 +4859,7 @@ export class Production extends EventEmitter {
       idea: this.idea(),
       pages: this.pages.view(),
       facts: this.facts(),
+      outOfStep: this.outOfStep(),
       agents: Object.values(this.s.agents).map(full => {
         // reachability needs the inbox key; the view never carries it
         const c = this.deps.reach.capabilities(full)
@@ -4127,6 +4873,7 @@ export class Production extends EventEmitter {
       exporting: this.exporting ? { ...this.exporting } : null,
       files,
       problem,
+      ...(encoding ? { encoding } : {}),
       commands: this.commandAsks()
     }
   }
@@ -4136,7 +4883,45 @@ export class Production extends EventEmitter {
     const f = resolve(this.data, rel)
     return f.startsWith(this.data + sep) && existsSync(f) ? f : null
   }
+
+  private stills = new Map<string, Promise<string | null>>()
+  private stillRun: Promise<unknown> = Promise.resolve()
+  /**
+   * A still of a shelf clip for its card (half a second in, or its first frame when it's shorter), made once and kept
+   * in stills/ by the file's size and time: the Shelf and the Room draw these rather than a player for every clip, so
+   * the clip the person plays never waits behind a dozen others loading. One at a time; null when there's none.
+   */
+  shelfStill(rel: string): Promise<string | null> {
+    const f = this.fileFor(rel)
+    const tools = this.deps.tools()
+    if (!f || !VIDEO_FILE.test(f) || !this.s.shelf.some(e => samePath(e.file, f)) || !tools) return Promise.resolve(null)
+    let stamp: string
+    try {
+      const st = statSync(f)
+      stamp = `${st.size}:${Math.floor(st.mtimeMs)}`
+    } catch {
+      return Promise.resolve(null)
+    }
+    const out = join(this.data, STILLS_DIR, createHash('sha1').update(`${rel}\n${stamp}`).digest('hex').slice(0, 20) + '.jpg')
+    if (existsSync(out)) return Promise.resolve(out)
+    const running = this.stills.get(out)
+    if (running) return running
+    const made = this.stillRun
+      .then(async () => {
+        mkdirSync(join(this.data, STILLS_DIR), { recursive: true })
+        await poster(tools, f, 15, out, 30).catch(() => poster(tools, f, 0, out, 30))
+        return out
+      })
+      .catch(e => (this.log(`no still of ${rel}: ${(e as Error).message.slice(0, 160)}`), null))
+      .finally(() => this.stills.delete(out))
+    this.stills.set(out, made)
+    this.stillRun = made
+    return made
+  }
 }
+
+/** Where a production keeps its shelf clips' stills (Production.shelfStill): made again from the clips, so they never move with the film. */
+export const STILLS_DIR = 'stills'
 
 /** A plan's page address: none for null, blank or the text "null" (what a client sends for null when its copy of the tool only takes text). */
 const pageAddressOf = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() && v.trim() !== 'null' ? v.trim() : undefined)
@@ -4165,6 +4950,15 @@ export function rangeOf(p: PlanScene, spec: RenderSpec | null): PlanScene {
     op.op === 'freeze' ? { ...op, at: back(op.at) } : op.op === 'remap' ? { ...op, src: typeof op.src === 'number' ? back(op.src) : op.src.map(k => ({ ...k, v: back(k.v) })) } : op
   )
   return { ...p, in: undefined, out: p.out ? { value: back(secondsOf(p.out)), rate: 1 } : undefined, ...(ops ? { ops } : {}) }
+}
+
+/**
+ * Whether a scene's source already starts at its first used frame: a scene Studio composes, or a range render
+ * command over a file-less scene. Everything else (a clip, a code page, a whole-timeline command) starts at 0,
+ * so its in, out and frame times move back by in.
+ */
+export function wholeScene(p: PlanScene, spec: RenderSpec | null = p.file ? null : p.render ?? null): boolean {
+  return composes(p) || (!p.file && !!spec && rendersRange(spec))
 }
 
 export function timeOf(v: unknown, fps: number): RationalTime | undefined {

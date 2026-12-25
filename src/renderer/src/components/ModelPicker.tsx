@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { t } from '@shared/i18n'
 import type { ModelSwitch, OpenChat } from '../state/useChat'
-import { REASONING_LEVELS, groupModels, listedProviderRow, providersIncludingCurrent, reasoningWord, typedModelId, typedModelProviders } from '../state/models'
+import { REASONING_LEVELS, groupModels, listedProviderRow, offeredLevels, providersIncludingCurrent, reasoningWord, typedModelId, typedModelProviders } from '../state/models'
 import { Icon } from './icons'
 import { isPinned, pinnedRows, recentRows, type ModelPick } from '../state/modelQuickPicks'
 import { useModelQuickPicks, useModelVisibility } from './ModelOptions'
@@ -188,6 +188,10 @@ export function ModelPicker({ chat, profile, defaultModel, onClose, setModel, se
   }
 
   const reasoning = reasoningWord(chat.reasoning ?? '')
+  // The levels the model takes; a new draft runs on the profile's own model, on the row Hermes marks as its current one.
+  const levels = chatModel
+    ? offeredLevels(REASONING_LEVELS, listedProviderRow(listed ?? [], chatProvider), chatModel)
+    : offeredLevels(REASONING_LEVELS, listed?.find(provider => provider.is_current), defaultModel)
   const card = (
     <ModelCard
       title={t('Model')}
@@ -205,7 +209,7 @@ export function ModelPicker({ chat, profile, defaultModel, onClose, setModel, se
         </>
       }
     >
-      <ReasoningSteps levels={REASONING_LEVELS} value={reasoning} unsetTitle={reasoning ? undefined : t('Default')} disabled={!!busy} onPick={level => void apply('reasoning', () => setReasoning(level))} />
+      <ReasoningSteps levels={levels} value={reasoning} unsetTitle={reasoning ? undefined : t('Default')} disabled={!!busy} onPick={level => void apply('reasoning', () => setReasoning(level))} />
     </ModelCard>
   )
 

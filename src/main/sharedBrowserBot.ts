@@ -8,7 +8,8 @@
  * upstream/test_shared_browser.py checks each shape against a real gateway).
  *
  * Only a chat a window here shows is answered, with the browser of that
- * chat's bot. Kept free of Electron so the rules are tested on their own.
+ * chat's bot, and one that left the screen in the middle of its browser task
+ * until that turn ends (desktop issue 2007). Kept free of Electron so the rules are tested on their own.
  */
 
 import { botAddress } from '../shared/sharedBrowser'
@@ -29,6 +30,20 @@ export const PAUSED = 'The user paused you in the shared browser. Wait for them:
 export const NOT_ON_SCREEN =
   'The shared browser isn’t on screen in Conduit right now (its panel is closed, or something is open over it), so nothing was done. You act in it only where the user can watch: ask them to open the Browser panel beside this chat, then try again.'
 export const USER_BUSY = 'The user is using the page themselves right now, so nothing was done. Their input comes first: wait for them, then look at the page again (elements) before acting.'
+
+/** Said to a bot whose chat is off screen while another bot uses its own browser: one at a time (desktop issue 2007). */
+export const OTHER_BOT_BROWSING =
+  'Another bot is using its browser right now, so nothing was done. Your tab is as you left it. Try again in a moment; if it is still busy then, carry on with what doesn’t need the browser and come back to it.'
+
+/** Said to a bot whose page, out of view, asked something of the user: nothing opens over the chat they are in (desktop issue 2007). */
+export function turnedDownNote(what: ReadonlySet<'box' | 'download' | 'picker'>): string {
+  const said = [
+    ...(what.has('box') ? ['put up an alert or a question, which was answered as Cancel'] : []),
+    ...(what.has('download') ? ['started a download, which was not saved'] : []),
+    ...(what.has('picker') ? ['opened a file picker, which was closed (the upload action takes your own files)'] : [])
+  ]
+  return said.length ? `The page ${said.join(', and ')}: the user is in another chat, and nothing opens over it. If you need it, ask them to open this chat, then do it again.` : ''
+}
 
 /** How long the working line stays after a step no chat's turn is behind (the user's own fill), so it doesn't flicker between two. */
 export const WORKING_LINGERS_MS = 2500
@@ -52,7 +67,14 @@ export class WorkingLine {
   /** Browser key to its steps still running. */
   private readonly running = new Map<string, number>()
 
-  constructor(private readonly show: (key: string, working: boolean) => void) {}
+  /**
+   * `release`: the browser's turns are over (each chat's turn ended, or a step with no turn behind it lingered out),
+   * so the bot's tab for the turn goes (desktop issue 1928). A pause between steps turns the line off but keeps that.
+   */
+  constructor(
+    private readonly show: (key: string, working: boolean) => void,
+    private readonly release: (key: string) => void = () => undefined
+  ) {}
 
   /** A step in the browser began; `turn` is the chat it is a step of, none for the user's own. */
   began(key: string, turn?: { host: string; sessionId: string }): void {
@@ -75,7 +97,12 @@ export class WorkingLine {
     const wait = this.turns.has(key) ? WORKING_BETWEEN_STEPS_MS : WORKING_LINGERS_MS
     this.lingering.set(
       key,
-      setTimeout(() => this.off(key), wait)
+      setTimeout(() => {
+        // A turn still going keeps its chats, so its end still releases the bot's tab.
+        if (this.turns.has(key)) return this.dim(key)
+        this.off(key)
+        this.release(key)
+      }, wait)
     )
   }
 
@@ -96,7 +123,33 @@ export class WorkingLine {
       this.turns.delete(key)
       // A step still running (a press Hermes gave up on) ends in its own time, as one with no turn behind it.
       if (this.lingering.has(key)) this.off(key)
+      if (!this.running.has(key)) this.release(key)
     }
+  }
+
+  /** No window shows that chat any more: a turn whose end never came (Hermes lost mid-turn) no longer holds the
+   *  bot's tab, as its end would have. A tab pinned with no turn behind it (a replayed open) goes too, unless
+   *  another chat's turn or a step is still using the browser. */
+  chatGone(host: string, sessionId: string, key: string): void {
+    const held = this.turns.has(key)
+    this.event(host, { type: 'session.interrupted', session_id: sessionId })
+    if (!held && !this.running.has(key) && !this.lingering.has(key)) this.release(key)
+  }
+
+  /** Whether that chat's turn has used the browser and isn't over. */
+  uses(host: string, sessionId: string, key: string): boolean {
+    return this.turns.get(key)?.has(turnKey(host, sessionId)) === true
+  }
+
+  /** Whether a browser other than this one is in use now: a step running, or one just over. */
+  busyElsewhere(key: string): boolean {
+    return [...this.running.keys(), ...this.lingering.keys()].some(other => other !== key)
+  }
+
+  /** The line goes off for a pause between steps; the turn's chats stay. */
+  private dim(key: string): void {
+    this.settle(key)
+    this.show(key, false)
   }
 
   private settle(key: string): void {
@@ -157,6 +210,22 @@ export function tabForBotOpen(tabs: readonly { id: string; url: string; byBot: b
   const last = <T>(list: readonly T[]): T | undefined => list[list.length - 1]
   const pick = onSite.find(tab => tab.id === active) ?? last(onSite.filter(tab => tab.byBot)) ?? last(onSite)
   return pick ? { id: pick.id, same: false } : null
+}
+
+/**
+ * The tab the bot's actions go to (desktop issue 1928): while its turn goes on, the one it was using, wherever
+ * the user has looked since; else the one on screen. The user picking another tab changes what they see, not
+ * which tab the bot is using.
+ */
+export function drivenTabId(tabs: readonly { id: string; url: string }[], activeId: string | null, botTabId: string | null | undefined): string | null {
+  if (botTabId && tabs.some(tab => tab.id === botTabId && !!tab.url)) return botTabId
+  return activeId
+}
+
+/** The bot's tab while the user looks at another: it stays drawn under the one on screen, so the bot goes on. */
+export function tabBeneath(tabs: readonly { id: string; url: string }[], activeId: string | null, botTabId: string | null | undefined): string | null {
+  const driven = drivenTabId(tabs, activeId, botTabId)
+  return driven && driven !== activeId ? driven : null
 }
 
 /** The fewest letters of an address that name a tab by a part of it. */
@@ -343,15 +412,21 @@ export function windowText(page: { url: string; title: string; text: string }, s
 }
 
 /** The tabs open, told with a read when there's more than one. */
-export function withTabs(read: PageRead, tabs: readonly { id: string; title: string; url: string }[], activeId: string): PageRead {
+export function withTabs(read: PageRead, tabs: readonly { id: string; title: string; url: string }[], activeId: string, onScreen = true): PageRead {
   if (tabs.length < 2) return read
+  // The bot's own tab while the user looks at another (desktop issue 1928): the read was of the bot's tab.
+  const which = onScreen ? 'the one on screen' : 'your tab, while the user looks at another'
   return {
     ...read,
     active_tab_id: activeId,
     tabs: tabs.map(tab => ({ id: tab.id, kind: 'url', label: tab.title, url: tab.url })),
-    note: `${read.note ?? ''} Several tabs are open; this read used the one on screen (see tabs).`.trim()
+    note: `${read.note ?? ''} Several tabs are open; this read used ${which} (see tabs).`.trim()
   }
 }
+
+/** The bot's hands find its tab undrawn while the user is on a blank new tab (desktop issue 1928). */
+export const BOT_TAB_WAITING =
+  'The user is on a new blank tab of the shared browser, so your tab isn’t drawn right now and nothing was done. Wait a moment and try again; it’s drawn again once they go back to a page.'
 
 /** A request's answer, as Hermes takes it: JSON text in `value`. */
 export const answer = (body: Record<string, unknown> | PageRead): { value: string } => ({ value: JSON.stringify(body) })

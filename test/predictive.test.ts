@@ -41,6 +41,23 @@ describe('predictive replies', () => {
     expect(repliesBody('s1', 9, 'English', 'fast')).toEqual({ session_id: 's1', kind: 'replies', count: 5, language: 'English', model: 'fast', wait_s: 20 })
   })
 
+  it('skips only trailing reviews, never a new message or an unsettled reply', () => {
+    const answer: TranscriptItem = { kind: 'assistant', key: 'a', text: 'Done', streaming: false }
+    const review: TranscriptItem = { kind: 'review', key: 'r', summary: 'Memory updated', details: [] }
+    expect(settledReply([answer, review], false)).toBe('0:4:Done')
+    expect(settledReply([review], false)).toBeNull()
+    expect(settledReply([answer, review], true)).toBeNull()
+    const boundaries: TranscriptItem[] = [
+      { kind: 'user', key: 'u', text: 'Again' },
+      { kind: 'notice', key: 'n', text: 'Failed', tone: 'error' },
+      { ...answer, key: 'b', streaming: true },
+      { ...answer, key: 'b', commentaryOf: 'row' },
+      { ...answer, key: 'b', text: ' ' }
+    ]
+    for (const boundary of boundaries) expect(settledReply([answer, boundary, review], false)).toBeNull()
+    expect(settledReply([answer, review, boundaries[0], { ...answer, key: 'b' }, review], false)).toBe('1:4:Done')
+  })
+
   it('keys only a settled reply', () => {
     const user: TranscriptItem = { kind: 'user', key: 'u', text: 'hi' } as TranscriptItem
     const reply: TranscriptItem = { kind: 'assistant', key: 'a', text: 'Hello there', streaming: false }
@@ -49,6 +66,11 @@ describe('predictive replies', () => {
     expect(settledReply([user, { ...reply, streaming: true } as TranscriptItem], false)).toBeNull()
     expect(settledReply([reply, user], false)).toBeNull()
     expect(settledReply([user, { kind: 'notice', key: 'n', text: 'x', tone: 'error' }], false)).toBeNull()
+    // A projected progress note trailing the answer is not the chat's settled reply, and an answer
+    // after a note still is (desktop#2239).
+    const note = { ...reply, key: 'n', commentaryOf: 'row-2' } as TranscriptItem
+    expect(settledReply([user, reply, note], false)).toBeNull()
+    expect(settledReply([user, note, reply], false)).toBe('1:11:Hello there')
   })
 })
 

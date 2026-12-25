@@ -49,6 +49,15 @@ describe('shortcutFor', () => {
     expect(shortcutFor({ ...key('R', { ctrl: true, alt: true }), shiftKey: true }, false)).toBeNull()
   })
 
+  it('toggles the side panel on ⌘⇧B and Ctrl+Shift+B, with ⌘B still the workbench', () => {
+    expect(shortcutFor({ ...key('B', { meta: true }), shiftKey: true }, true)).toBe('toggle-side-panel')
+    expect(shortcutFor({ ...key('b', { meta: true }), shiftKey: true }, true)).toBe('toggle-side-panel')
+    expect(shortcutFor({ ...key('B', { ctrl: true }), shiftKey: true }, false)).toBe('toggle-side-panel')
+    expect(shortcutFor({ ...key('B', { ctrl: true }), shiftKey: true }, true)).toBeNull()
+    expect(shortcutFor(key('b', { meta: true }), true)).toBe('toggle-workbench')
+    expect(shortcutFor(key('b', { ctrl: true }), false)).toBe('toggle-workbench')
+  })
+
   it('opens the list on ⌘K and Ctrl+K as on ⌘/', () => {
     expect(shortcutFor(key('k', { meta: true }), true)).toBe('shortcuts')
     expect(shortcutFor(key('K', { ctrl: true }), false)).toBe('shortcuts')
@@ -77,6 +86,8 @@ describe('glyphs and groups', () => {
     expect(glyphs('text-bigger', false)).toBe('Ctrl+Plus')
     expect(glyphs('toggle-sidebar', true)).toBe('⌘\\')
     expect(glyphs('toggle-sidebar', false)).toBe('Ctrl+\\')
+    expect(glyphs('toggle-side-panel', true)).toBe('⌘⇧B')
+    expect(glyphs('toggle-side-panel', false)).toBe('Ctrl+Shift+B')
   })
 
   it('gives the wheel row its own title on both platforms', () => {
@@ -131,7 +142,7 @@ describe('glyphs and groups', () => {
 
   it('lists Quick Ask with its keys, and leaves it out without any', () => {
     expect(shortcutGroups(true, undefined, '⌥Space')[0].rows.at(-1)?.keys).toEqual(['⌥Space'])
-    expect(shortcutGroups(true)[0].rows).toHaveLength(12)
+    expect(shortcutGroups(true)[0].rows).toHaveLength(14)
   })
 
   it('lists Start Live Call with its keys after Quick Ask, and leaves it out without any', () => {
@@ -140,7 +151,7 @@ describe('glyphs and groups', () => {
       ['Quick Ask', 'Alt+Space'],
       ['Start Live Call', 'Ctrl+Alt+L']
     ])
-    expect(shortcutGroups(false, undefined, 'Alt+Space', null)[0].rows).toHaveLength(13)
+    expect(shortcutGroups(false, undefined, 'Alt+Space', null)[0].rows).toHaveLength(15)
   })
 
   it('lists Call in This Chat with its keys after Start Live Call, and leaves it out without any', () => {
@@ -149,7 +160,7 @@ describe('glyphs and groups', () => {
       ['Start Live Call', 'Ctrl+Alt+L'],
       ['Call in This Chat', 'Ctrl+Alt+K']
     ])
-    expect(shortcutGroups(false, undefined, 'Alt+Space', 'Ctrl+Alt+L', null)[0].rows).toHaveLength(14)
+    expect(shortcutGroups(false, undefined, 'Alt+Space', 'Ctrl+Alt+L', null)[0].rows).toHaveLength(16)
   })
 
   it('lists the chat tabs’ keys, Ctrl on a Mac too', () => {
@@ -179,6 +190,13 @@ describe('glyphs and groups', () => {
   it('lists ⌘K beside ⌘/ for the list itself', () => {
     expect(shortcutGroups(true).at(-1)?.rows[0]?.keys).toEqual(['⌘/', '⌘K'])
     expect(shortcutGroups(false).at(-1)?.rows[0]?.keys).toEqual(['Ctrl+/', 'Ctrl+K'])
+  })
+
+  it('lists the side panel toggle after the workbench', () => {
+    const rows = shortcutGroups(true)[0].rows
+    const at = rows.findIndex(r => r.title === 'Show or Hide Workbench')
+    expect(rows[at + 1]).toEqual({ title: 'Show or Hide Side Panel', keys: ['⌘⇧B'] })
+    expect(shortcutGroups(false)[0].rows.find(r => r.title === 'Show or Hide Side Panel')?.keys).toEqual(['Ctrl+Shift+B'])
   })
 })
 

@@ -9,7 +9,7 @@
  * model) comes in as `host`, read as a call reads it.
  */
 import { language, t } from '../../../shared/i18n'
-import { briefing, gptLiveBilling, sendsMemory, sendsPersona, teachesPhoneReads, voiceModeTitle, type Dialect, type VoiceMode } from './gptLive'
+import { briefing, gptLiveBilling, sendsPersona, teachesPhoneReads, voiceModeTitle, type Dialect, type VoiceMode } from './gptLive'
 import { geminiSendsMemory, geminiSendsPersona, instructions as geminiInstructions, resolvedSearch, searchMode } from './geminiLive'
 import { qwenSendsMemory, qwenSendsPersona } from './qwenLive'
 import { grokSendsMemory, grokSendsPersona, instructions as grokInstructions } from './grokLive'
@@ -21,6 +21,7 @@ import { callBrowserBlock, callBrowserTool, gptLiveBrowserBlock, previewCallBrow
 
 /** What a call reads from the host as it starts. */
 export interface PreviewHost {
+  startupMemory?: boolean
   /** The host has a web search (the Gemini and Qwen calls' Automatic search uses it). */
   hostSearch?: boolean
   /** The host's memory provider can be searched (recall_memory). */
@@ -60,7 +61,7 @@ export function livePreview(mode: VoiceMode, host: PreviewHost = {}, now = new D
   switch (mode) {
     case 'gpt':
       return preview(
-        briefing(lang, sendsPersona() ? persona : '', sendsMemory() ? memory : '', '', undefined, undefined, phoneNow, teachesPhoneReads(gptLiveBilling(), host.dialect) ? gptLivePhoneFirst([...PREVIEW_PHONE_TOOLS, callBrowserTool(browser.reads)]) + gptLiveBrowserBlock(browser) : '')
+        briefing(lang, sendsPersona() ? persona : '', host.startupMemory ? memory : '', '', undefined, undefined, phoneNow, teachesPhoneReads(gptLiveBilling(), host.dialect) ? gptLivePhoneFirst([...PREVIEW_PHONE_TOOLS, callBrowserTool(browser.reads)]) + gptLiveBrowserBlock(browser) : '')
       )
     case 'gemini':
     case 'qwen': {

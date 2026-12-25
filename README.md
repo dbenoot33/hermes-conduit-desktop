@@ -19,24 +19,34 @@ window of their own. Send pictures and files (attach, paste or drop them,
 and click one to preview it before it goes); several pictures in a message
 show as one mosaic, and open full screen with arrows, a strip of thumbnails
 and a grid of all of them,
-pop a chat out into its own window (it opens there again after you quit and
-reopen Conduit), ask from anywhere with Quick Ask, call
-your bot with the phone's voice modes (or from anywhere, in a small window,
+pop a chat or a bot out into its own window (right-click it and choose
+**Open in New Window**; it opens there again after you quit and reopen
+Conduit), ask from anywhere with Quick Ask, call your bot with the phone's voice modes (or from anywhere, in a small window,
 with keys you pick in Settings), and keep several Hermes hosts
 side by side. Close the window and Conduit stays in the tray (the menu bar
-on the Mac), so approvals and finished replies still reach you as
+on the Mac, where Settings > Windows & startup can hide its icon), so approvals and finished replies still reach you as
 notifications, and its icon (the taskbar button on Windows, the Dock on the
 Mac, the launcher on Linux) counts the chats waiting on you, or only what Needs you holds, as
 Settings > Notifications > App icon badge picks. Settings > Windows & startup > Open at Sign-In starts it there with your
 computer, with no window (the Microsoft Store's copy is turned on in Windows'
 Startup apps). It speaks the iPhone app's thirteen languages.
 
+Settings > Voice > Dictation keeps your own names and terms and the corrections
+speech to text should make. They live on your Hermes, so your phone, this
+computer and Hermes' own speech to text share them; edits made on one device
+are sent as individual word and correction changes (plugin 0.319 or later), so
+deleting or rewriting one entry here never replaces another device's changes.
+This computer keeps a copy for when Hermes is out of reach, and only sends the
+changes you made when it reconnects. Older plugins still take the whole list on
+save.
+
 **Live Pages** are pages your bot publishes and keeps updating (a tracker, a
 checklist, a calculator, a dashboard of whatever you follow), with the
 plugin's `conduit_page_publish` tool: ask for one and it shows in the reply,
 and in the Live Pages section of the rail, which lists the pages of every
-profile, bot and combined dashboard. A page keeps what you enter in it on
-your Hermes host, so it's the same on your phone; each publish is a version
+profile, bot and combined dashboard, as a gallery or a compact list. A page can save entries on your Hermes
+host through `window.hermes.storage` so they're available on your phone. A page
+that doesn't use storage won't remember your entries. Each publish is a version
 you can go back and look at. The section appears once a Hermes in reach has
 plugin 0.244 or later, and unpins like any other.
 
@@ -48,7 +58,10 @@ into Conduit's data folder. A bot is picked on its own dashboard, so a bot
 of the same name on another Hermes asks nothing until you pick it there; each
 chat asks you first, naming the Hermes that asks, and while a bot is in
 control a bar on top of your screen says so, with Stop (Ctrl+Alt+Shift+S, or
-⌘⌥⇧S on the Mac). Windows and the Mac; plugin 0.203 or later.
+⌘⌥⇧S on the Mac). Windows and the Mac; plugin 0.203 or later. On a Mac the
+first use asks for Accessibility and Screen Recording for Cua Driver, the
+driver's own app, which Conduit opens from its data folder (nothing goes in
+/Applications) and quits when Conduit does.
 
 Settings > Browser & this computer > Run on this computer lets bots you pick,
 on a Hermes on another computer, run commands and read, write and search
@@ -160,9 +173,32 @@ isn't code-signed yet, so Windows may say "Windows protected your PC": click
 may block it outright; a signed copy from the Microsoft Store is on its way.
 
 **Linux.** Make the AppImage executable (`chmod +x Conduit-linux-x86_64.AppImage`
-or `chmod +x Conduit-linux-arm64.AppImage`) and run it.
+or `chmod +x Conduit-linux-arm64.AppImage`) and run it as your normal user.
+AppImages newer than 1.2.3 include a static runtime, so Ubuntu 24.04 and later don't need
+`libfuse.so.2`. If FUSE mounting is unavailable, run
+`./Conduit-linux-x86_64.AppImage --appimage-extract-and-run` (use the Arm64
+filename on Arm). This uses temporary disk space on each launch.
+
+Extraction only solves mounting errors. For systems such as **Ubuntu 24.04+**
+that restrict the user namespaces Electron needs, use the native package
+when available in your release: `sudo apt install ./Conduit-linux-amd64.deb`
+(or `./Conduit-linux-arm64.deb` on Arm). Launch Conduit from the app menu
+as your regular user. The package supplies an AppArmor profile specific to
+`/opt/Conduit/conduit-desktop`. Don't disable the sandbox or relax system-wide
+AppArmor settings. Install each newer `.deb` the same way; only AppImages
+self-update on Linux. If you normally extract on launch, you may need to
+repeat the extract-and-run command after an update.
 
 ## Connect to your Hermes
+
+**Classic calls for family guests.** In Shared bots choose a bot, click Call,
+then confirm. No dashboard sign-in or provider subscription is required. The
+guest host must support Classic. Use an installed local system voice and an
+offline Vosk speech model (download one when prompted; this is the same
+model used for wake phrases). If no local voice is available, use text chat.
+Only text goes to the shared bot. The person running it can read that text,
+including in Private chats. Mute pauses the microphone, Interrupt skips
+playback, and End call returns to chat. Use Stop to cancel a running turn.
 
 ![Bots in Conduit for desktop](docs/media/bots.webp)
 
@@ -183,6 +219,13 @@ install.
    accessible without them.
    For other sign-in methods behind Cloudflare Access or another proxy,
    enter its service token or headers under **Behind Cloudflare Access or another proxy?**
+   A proxy that asks for a client certificate (mTLS: Caddy's or nginx's
+   client auth, Traefik, a company gateway) takes one there too: choose
+   **Choose Certificate…** and pick a `.p12` or `.pfx` file, or a PEM
+   certificate with its key. Conduit presents it only to that dashboard's
+   address, over HTTPS, and keeps it encrypted with the sign-in. Browser
+   sign-in's system browser uses the certificates installed on the computer
+   instead.
    A dashboard behind a login page of its own (oauth2-proxy, Google IAP,
    Authelia, Cloudflare Access without a service token), or an older Hermes
    that only signs in on its own page, offers **Open Sign-In Page**: you sign
@@ -191,6 +234,12 @@ install.
 3. Already signed in on the iPhone? Choose **Pair with your iPhone** instead,
    then in Conduit on the phone open Settings > Connection > Pair a Computer
    and scan the code.
+4. On Hermes Cloud? Choose **Sign in with Hermes Cloud**, sign in with your
+   Nous account in the browser, and pick an agent from the list: there's no
+   address to type and no sign-in per agent. Conduit signs in to Nous Portal
+   the way Hermes Desktop does, and asks the portal for each agent's sign-in
+   as it needs one. **Sign out of Hermes Cloud** on that screen forgets the
+   portal sign-in on this computer.
 
 Conduit remembers the sign-in, with its password or token encrypted by the
 Mac's Keychain or Windows' own encryption. Add more Hermes hosts with
@@ -215,7 +264,8 @@ covers Tailscale, Docker and setting up a dashboard by hand.
 
 ## Updates
 
-Conduit updates itself. It checks for a new version when it opens and every
+Except for native Linux packages such as `.deb`, Conduit updates itself.
+It checks for a new version when it opens and every
 few hours, downloads it in the background and installs it the next time you
 quit. To install it right away, choose **Restart to Update** in Settings >
 Updates or in the tray menu. A dot on the Settings button in the left rail
@@ -303,7 +353,7 @@ a screen the demo leaves empty, add its route to `hermes.ts` and its data to
     pnpm package
 
 builds an installer for the platform you're on, in `release/`. CI builds the
-Windows installer, the Mac dmg and the Linux AppImage, unsigned, for every
+Windows installer, the Mac dmg and Linux AppImage and .deb, unsigned, for every
 pull request that changes code or configuration (docs-only PRs skip CI).
 
 The screenshots in `docs/media/` come from a demo Hermes with a scripted
@@ -315,7 +365,7 @@ account.
 A `v*` tag matching `package.json`'s version (`v1.0.0` for `1.0.0`) runs
 `.github/workflows/release.yml`: it builds the Mac dmg and zip (signed with
 the Developer ID and notarized), the Windows installer (unsigned) and the
-Linux AppImages (x64 and Arm64) onto a draft GitHub release, and the Microsoft Store package
+Linux AppImages and .deb packages (x64 and Arm64) onto a draft GitHub release, and the Microsoft Store package
 as a workflow artifact to upload to Partner Center, which signs it.
 Publishing the draft releases it. A manual run of the workflow from main
 with publish checked does the same without a tag (GitHub makes the tag when

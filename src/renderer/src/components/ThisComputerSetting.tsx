@@ -43,7 +43,7 @@ export function ThisComputerSetting({ bots, host }: { bots: readonly { name: str
           {state.on && !state.shellReady && (
             <p className="meta">
               {state.platform === 'windows'
-                ? t('Commands need Git for Windows, which isn’t installed. Install it from git-scm.com, then restart Conduit.')
+                ? t('Commands need Git for Windows, which isn’t installed. Install it from git-scm.com, then restart CollaborativeIA.')
                 : t('Commands need bash, which wasn’t found on this computer.')}
             </p>
           )}

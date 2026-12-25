@@ -35,11 +35,11 @@ describe('the right-click menu on text', () => {
     expect(run.addToDictionary).toHaveBeenCalledWith('teh')
   })
 
-  it('offers both browsers for a web link beside a chat that has Conduit’s browser', () => {
+  it('offers both browsers for a web link beside a chat that has CollaborativeIA’s browser', () => {
     // Desktop issue 882, Eric 2026-11-29: "a way to choose open with in-app browser or normal computer one".
     const run = { ...actions(), openLinkInConduit: vi.fn(), openLinkOutside: vi.fn() }
     const items = editMenuTemplate(params({ linkURL: 'https://example.com/a?b=1' }), run)
-    expect(labels(items)).toEqual(['Open in Conduit’s Browser', 'Open in Default Browser', 'Copy Link'])
+    expect(labels(items)).toEqual(['Open in CollaborativeIA’s Browser', 'Open in Default Browser', 'Copy Link'])
     items[0].click?.({} as never, undefined, {} as never)
     items[1].click?.({} as never, undefined, {} as never)
     expect(run.openLinkInConduit).toHaveBeenCalledWith('https://example.com/a?b=1')
@@ -52,8 +52,8 @@ describe('the right-click menu on text', () => {
   it('offers both browsers for a page Hermes drew, the one links open in first', () => {
     const picked: string[] = []
     const computerFirst = browserChoiceTemplate('computer', where => picked.push(where))
-    expect(labels(computerFirst)).toEqual(['Open in Default Browser', 'Open in Conduit’s Browser'])
-    expect(labels(browserChoiceTemplate('conduit', () => undefined))).toEqual(['Open in Conduit’s Browser', 'Open in Default Browser'])
+    expect(labels(computerFirst)).toEqual(['Open in Default Browser', 'Open in CollaborativeIA’s Browser'])
+    expect(labels(browserChoiceTemplate('conduit', () => undefined))).toEqual(['Open in CollaborativeIA’s Browser', 'Open in Default Browser'])
     computerFirst[1].click?.({} as never, undefined, {} as never)
     computerFirst[0].click?.({} as never, undefined, {} as never)
     expect(picked).toEqual(['conduit', 'computer'])

@@ -31,14 +31,21 @@ interface Outcome {
  * restarted restarts it (or asks first while chats run) and then reads the
  * API server until it runs or says why not.
  */
-export function RoomSetupSection({ host, profile, profileName, conduitProfile }: { host: string; profile: string; profileName: string; conduitProfile: boolean }) {
+export function RoomSetupSection({ host, profile, profileName, conduitProfile, setup, onSaved }: {
+  host: string; profile: string; profileName: string; conduitProfile?: boolean
+  setup?: ReturnType<typeof roomSetupClient>; onSaved?: () => void
+}) {
   // The restart question comes after Hermes answers: a section gone by then (a dashboard switch) asks nothing (issue 1646).
   const { ask } = usePageDialogs()
-  const client = useRef(roomSetupClient((method, path, body, timeoutMs) => gateway.http(method, path, body, timeoutMs), conduitProfile))
-  client.current = roomSetupClient((method, path, body, timeoutMs) => gateway.http(method, path, body, timeoutMs), conduitProfile)
+  const client = useRef(setup ?? roomSetupClient((method, path, body, timeoutMs) => gateway.http(method, path, body, timeoutMs), !!conduitProfile))
+  client.current = setup ?? roomSetupClient((method, path, body, timeoutMs) => gateway.http(method, path, body, timeoutMs), !!conduitProfile)
   const key = `${host}|${profile}`
   const current = useRef(key)
   current.current = key
+  useEffect(() => {
+    current.current = key
+    return () => { current.current = '' }
+  }, [key])
   const [state, setState] = useState<{ key: string; state: RoomSetupState } | null>(null)
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [servers, setServers] = useState<Set<string>>(new Set())
@@ -88,6 +95,7 @@ export function RoomSetupSection({ host, profile, profileName, conduitProfile }:
       const read = await client.current.state(profile).catch(() => null)
       if (!read || at !== current.current) continue
       show(read, at, false)
+      onSaved?.()
       if (read.apiServer.running)
         return setOutcome({ text: t('The gateway restarted, and its API server runs at {address}.', { address: read.apiServer.address }) })
       if (read.apiServer.error && (read.apiServer.error !== before || check >= 5))
@@ -112,7 +120,7 @@ export function RoomSetupSection({ host, profile, profileName, conduitProfile }:
   }
 
   const setUp = async (interrupt = false) => {
-    if (!shown || working) return
+    if (!shown || working || current.current !== key) return
     const at = key
     setWorking(true)
     setOutcome(null)
@@ -121,10 +129,12 @@ export function RoomSetupSection({ host, profile, profileName, conduitProfile }:
       if (at !== current.current) return
       setEditing(false)
       show(result.state, at, false)
-      follow(result, at)
+      onSaved?.()
+      void follow(result, at)
     } catch (error) {
       if (at !== current.current) return
       setOutcome({ text: t('Could not set this Hermes up: {error}', { error: linksMessage(error) }), trouble: true })
+      onSaved?.()
       void load()
     } finally {
       setWorking(false)
@@ -175,7 +185,7 @@ export function RoomSetupSection({ host, profile, profileName, conduitProfile }:
               {b.message}
             </p>
           ))}
-          <button className="secondary" disabled={working} onClick={() => void load()}>
+          <button type="button" className="secondary" disabled={working} onClick={() => void load()}>
             {t('Check again')}
           </button>
         </>
@@ -189,7 +199,7 @@ export function RoomSetupSection({ host, profile, profileName, conduitProfile }:
           </p>
           <p>{toolsLine(s, profileName)}</p>
           {serversLine(s) ? <p className="meta">{serversLine(s)}</p> : null}
-          <button
+          <button type="button"
             className="secondary"
             disabled={working}
             onClick={() => {
@@ -211,7 +221,7 @@ export function RoomSetupSection({ host, profile, profileName, conduitProfile }:
         {!s.ready ? (
           <>
             <p className="warning-text">{t('Not ready for rooms yet')}</p>
-            <button className="link setup-fold" aria-expanded={showsSteps} onClick={() => setShowsSteps(!showsSteps)}>
+            <button type="button" className="link setup-fold" aria-expanded={showsSteps} onClick={() => setShowsSteps(!showsSteps)}>
               {t('What Set up does')}
             </button>
             {showsSteps ? (
@@ -236,7 +246,7 @@ export function RoomSetupSection({ host, profile, profileName, conduitProfile }:
         ) : null}
         {custom.length ? (
           <>
-            <button className="link setup-fold" aria-expanded={showsCustom} onClick={() => setShowsCustom(!showsCustom)}>
+            <button type="button" className="link setup-fold" aria-expanded={showsCustom} onClick={() => setShowsCustom(!showsCustom)}>
               {t('Only for rooms set to Custom')}
               {customOn(s, picked) ? <span className="meta"> · {customOn(s, picked)}</span> : null}
             </button>
@@ -270,7 +280,7 @@ export function RoomSetupSection({ host, profile, profileName, conduitProfile }:
         ) : null}
         <div className="link-actions">
           {editing ? (
-            <button
+            <button type="button"
               className="link"
               disabled={working}
               onClick={() => {
@@ -282,7 +292,7 @@ export function RoomSetupSection({ host, profile, profileName, conduitProfile }:
               {t('Cancel')}
             </button>
           ) : null}
-          <button className="primary" disabled={working || unchanged} onClick={save}>
+          <button type="button" className="primary" disabled={working || unchanged} onClick={save}>
             {working ? t('Working…') : editing ? t('Save') : t('Set up')}
           </button>
         </div>
@@ -292,12 +302,12 @@ export function RoomSetupSection({ host, profile, profileName, conduitProfile }:
 
   return (
     <section className="pset-section">
-      <h2>{t('This Hermes')}</h2>
+      <h2>{setup ? profileName : t('This Hermes')}</h2>
       {shown ? content(shown) : loadError ? null : <p className="meta">{t('Loading…')}</p>}
       {loadError ? (
         <>
           <p className="error-text">{loadError}</p>
-          <button className="secondary" onClick={() => void load()}>
+          <button type="button" className="secondary" onClick={() => void load()}>
             {t('Try again')}
           </button>
         </>
@@ -306,7 +316,7 @@ export function RoomSetupSection({ host, profile, profileName, conduitProfile }:
         <>
           <p className={outcome.trouble ? 'warning-text' : 'meta'}>{outcome.text}</p>
           {outcome.checksAgain ? (
-            <button
+            <button type="button"
               className="secondary"
               onClick={() => {
                 setOutcome(null)

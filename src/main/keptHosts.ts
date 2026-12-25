@@ -14,6 +14,7 @@
  */
 import { Connection, type ConnectionDeps, type ConnectionStore, type HandedSocket, type SocketFactory } from './connection'
 import type { Fetch } from './auth'
+import type { OidcGrant } from './oidc'
 import { BOTS_META_KEY } from '../shared/botsMeta'
 import type { ConnectionStatus, GatewayEventMessage, KeptHost, KeptHostState, PendingRequest } from '../shared/ipc'
 
@@ -24,13 +25,20 @@ import type { ConnectionStatus, GatewayEventMessage, KeptHost, KeptHostState, Pe
  */
 export const MAX_KEPT = 11
 /** What the window may ask a kept host over its socket. */
-export const KEPT_RPC_METHODS: readonly string[] = ['profiles.list', 'profiles.get_asset', 'groups.list', 'model.options', 'pet.info.meta', 'pet.info']
+export const KEPT_RPC_METHODS: readonly string[] = ['profiles.list', 'profiles.get_asset', 'groups.list', 'model.options', 'pet.info.meta', 'pet.info', 'setup.runtime_check', 'session.active_list', 'groups.capabilities']
 /**
- * The one change a kept socket takes: a bot's look in Hermes' `ui_meta['hermes-bots']` and nothing
+ * The changes a kept socket takes: a bot's look in Hermes' `ui_meta['hermes-bots']` and nothing
  * else in that call, so a category filed or renamed on the combined Bots grid reaches another
- * dashboard's bots without a switch, as the phone writes them.
+ * dashboard's bots without a switch, as the phone writes them; and New Bot made there in place
+ * (the phone's BotEditorSheet, no switch): the profile itself and its picture; and a room it hosts
+ * deleted from its row in the bots list (`groups.disband`, the room's id and nothing else).
  */
 export function keptRpcWritable(method: string, params: Record<string, unknown>): boolean {
+  // Delete Group Chat from another dashboard's room row, with no switch (#3280's audit): that room alone.
+  if (method === 'groups.disband') return typeof params.room_id === 'string' && !!params.room_id && Object.keys(params).every(key => key === 'room_id')
+  if (method === 'profiles.create') return typeof params.name === 'string' && !!params.name
+  if (method === 'profiles.set_asset')
+    return typeof params.name === 'string' && params.asset === 'avatar' && Object.keys(params).every(key => key === 'name' || key === 'asset' || key === 'data')
   if (method !== 'profiles.configure' || typeof params.name !== 'string') return false
   if (!Object.keys(params).every(key => key === 'name' || key === 'ui_meta' || key === 'ui_meta_expected_revisions')) return false
   const botsOnly = (value: unknown) =>
@@ -44,10 +52,25 @@ export function keptRpcWritable(method: string, params: Record<string, unknown>)
  * Conduit plugin starts there (Eric, 2026-11-28), its Live Pages, which the Live Pages list deletes
  * and whose own data a page opened from it saves (Eric, 2026-12-08: the list reaches every combined
  * dashboard), its Inbox feeds, which the Inbox creates, changes, deletes and marks read in place (Eric,
- * 2026-12-11: feeds reach every combined dashboard), and a chat's pin flag, synced pinned order (`keptPinWritable`, issue 1427) or synced chat categories
- * (issue 3899).
+ * 2026-12-11: feeds reach every combined dashboard), a new bot's Conduit plugin, which New Bot turns on
+ * when it makes the bot there in place, Control from Hermes' answers to its ticked bots (`/pc/result`, `/pc/ask`,
+ * `/pc/stop`, `/pc/computer`), which ask from every combined dashboard with no switch (#3280's audit), which plugin versions its Hermes installs (`/self/channel`, issue 5289), and a chat's pin flag, synced pinned order (`keptPinWritable`, issue 1427) or synced chat categories
+ * (issue 3899). A kept card's words and tables (`/boards/export`) are only written out: nothing there changes.
  */
-export const KEPT_WRITE_PATHS: readonly string[] = ['/api/cron/jobs', '/api/plugins/kanban/', '/api/plugins/conduit_push/self/update', '/api/plugins/conduit_push/pages/', '/api/plugins/conduit_push/feeds']
+export const KEPT_WRITE_PATHS: readonly string[] = [
+  '/api/cron/jobs',
+  '/api/plugins/kanban/',
+  '/api/plugins/conduit_push/self/update',
+  '/api/plugins/conduit_push/self/channel',
+  '/api/plugins/conduit_push/pages/',
+  '/api/plugins/conduit_push/boards/export',
+  '/api/plugins/conduit_push/feeds',
+  '/api/plugins/conduit_push/profiles/plugin',
+  '/api/plugins/conduit_push/pc/',
+  // A call ringing on another combined dashboard is answered and declined through its own connection (desktop#1237).
+  '/api/plugins/conduit_push/calls/presence',
+  '/api/plugins/conduit_push/calls/outcomes'
+]
 const KEPT_WRITE_METHODS: readonly string[] = ['POST', 'PUT', 'PATCH', 'DELETE']
 const KEPT_PIN_SESSION_KEYS = new Set(['pinned', 'profile', 'request_id', 'expected_revision', 'expected_generation'])
 const KEPT_PIN_PREFS_KEYS = new Set(['installation_id', 'device', 'changes'])
@@ -116,6 +139,64 @@ export function keptPinWritable(method: string, path: string, body: unknown): bo
   return false
 }
 /**
+ * Whether a change is a card tap's drop on another dashboard: `DELETE /boards/taps?id=` alone, which forgets a tap
+ * whose message couldn't go after a dashboard switch (desktop#2146), so no later message there hears it. Any window
+ * may send it: a chat window's card taps too. Never a new tap: that goes only to the shown dashboard.
+ */
+export function keptTapDropWritable(method: string, path: string): boolean {
+  if (method !== 'DELETE' || /\.\.|%2e/i.test(path)) return false
+  try {
+    const url = new URL(path, 'http://kept.invalid')
+    const keys = [...url.searchParams.keys()]
+    return (
+      url.pathname === '/api/plugins/conduit_push/boards/taps' &&
+      new Set(keys).size === keys.length &&
+      url.searchParams.getAll('id').length === 1 &&
+      /^[0-9a-f]{1,64}$/.test(url.searchParams.get('id') ?? '') &&
+      keys.every(key => key === 'id' || key === 'profile' || key === 'conduit_profile')
+    )
+  } catch {
+    return false
+  }
+}
+/**
+ * Whether a change deletes a bot on another dashboard: `DELETE /api/profiles/<name>` alone, from a far bot's
+ * Delete Bot (the same route the phone's delete uses). One profile name, nothing else.
+ */
+export function keptProfileDeleteWritable(method: string, path: string, body?: unknown): boolean {
+  if (method !== 'DELETE' || body !== undefined || /\.\.|%2e|%2f/i.test(path)) return false
+  try {
+    const url = new URL(path, 'http://kept.invalid')
+    return url.search === '' && /^\/api\/profiles\/[^/]+$/.test(url.pathname)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether a change makes a guest invite on another dashboard: `POST /api/plugins/conduit_push/guests/invites`
+ * alone, from a far bot's Share with a guest.
+ */
+export function keptGuestInviteWritable(method: string, path: string, body?: unknown): boolean {
+  if (method !== 'POST' || !body || typeof body !== 'object' || Array.isArray(body) || /\.\.|%2e/i.test(path)) return false
+  try {
+    const url = new URL(path, 'http://kept.invalid')
+    return url.pathname === '/api/plugins/conduit_push/guests/invites' && url.search === ''
+  } catch {
+    return false
+  }
+}
+
+/** Only the interactive room setup for a shared bot, never other room writes. */
+export function keptGuestSetupWritable(method: string, path: string, body: unknown): boolean {
+  if (method !== 'POST' || !body || typeof body !== 'object' || Array.isArray(body)) return false
+  if (!/^\/api\/plugins\/conduit_push\/rooms\/setup(?:\?(?:conduit_)?profile=[A-Za-z0-9][A-Za-z0-9_.-]{0,63})?$/.test(path)) return false
+  const row = body as Record<string, unknown>
+  return typeof row.interrupt === 'boolean' && Object.keys(row).every(key =>
+    key === 'interrupt' || ((key === 'ceiling' || key === 'mcp_servers') && Array.isArray(row[key]) && row[key].every(v => typeof v === 'string')))
+}
+
+/**
  * Whether a window's request pinned to `asked` (a host's URL) may go through the connection that now serves
  * `through`: one that names no host goes wherever the window's requests go, one that names a host goes only there.
  * A send queued before a dashboard switch would otherwise land on the dashboard shown after it (issue 1024).
@@ -130,6 +211,8 @@ export const STOP_GRACE_MS = 15_000
 export interface KeptHostsDeps {
   fetch: Fetch
   store: ConnectionStore
+  /** A Hermes Cloud agent's next grant (connection.ts's cloudGrant). */
+  cloudGrant?: (agent: string, url: string) => Promise<OidcGrant>
   createSocket: SocketFactory
   onChange: (hosts: KeptHost[]) => void
   /** The hosts with a dashboard window of their own (main/dashboardWindows.ts), kept whether combined or not. */
@@ -236,18 +319,26 @@ export class KeptHosts {
    * A request through a kept host's connection: a GET for anything it shows, and a change only to
    * what Tasks changes in place there (KEPT_WRITE_PATHS); the rest opens through a switch.
    */
-  async http<T>(url: string, path: string, method = 'GET', body?: unknown): Promise<T> {
-    if (method !== 'GET' && !(KEPT_WRITE_METHODS.includes(method) && keptWritable(path)) && !keptPinWritable(method, path, body))
+  async http<T>(url: string, path: string, method = 'GET', body?: unknown, timeoutMs?: number): Promise<T> {
+    if (
+      method !== 'GET' &&
+      !(KEPT_WRITE_METHODS.includes(method) && keptWritable(path)) &&
+      !keptPinWritable(method, path, body) &&
+      !keptTapDropWritable(method, path) &&
+      !keptProfileDeleteWritable(method, path, body) &&
+      !keptGuestInviteWritable(method, path, body) &&
+      !keptGuestSetupWritable(method, path, body)
+    )
       throw new Error('Only reads can go to another dashboard.')
     const kept = this.kept.get(url)
     if (!kept || kept.state !== 'live') throw notConnected()
-    return method === 'GET' ? kept.connection.http<T>('GET', path, undefined, 6_000) : kept.connection.http<T>(method, path, body)
+    return method === 'GET' ? kept.connection.http<T>('GET', path, undefined, timeoutMs ?? 6_000) : kept.connection.http<T>(method, path, body, timeoutMs)
   }
 
   /**
    * A read over a kept host's socket: only what lists that host's bots, reads their pictures, lists its group chats
    * and lists its models (a far scheduled job's model picker), reads its bots' pets (the small pet by a far bot's
-   * face); and a bot's look (keptRpcWritable).
+   * face), reads whether a new bot reaches a model; and a bot's look and a new bot (keptRpcWritable).
    */
   async rpc<T>(url: string, method: string, params: Record<string, unknown> = {}): Promise<T> {
     if (!KEPT_RPC_METHODS.includes(method) && !keptRpcWritable(method, params)) throw new Error('Only reads can go to another dashboard.')
@@ -270,6 +361,7 @@ export class KeptHosts {
       fetch: this.deps.fetch,
       store: pinned,
       oidcStore: store,
+      cloudGrant: this.deps.cloudGrant,
       createSocket: this.deps.createSocket,
       onStatus: status => {
         const kept = this.kept.get(url)

@@ -333,6 +333,8 @@ describe('FilmMirror', () => {
     expect(actRefusal('submit', null)).toBe('Nothing was waiting to be sent.')
     expect(actRefusal('approve-cut', 0)).toBe('Nothing in the Working Cut was left to approve.')
     expect(actRefusal('approve-cut', 3)).toBeNull()
+    expect(actRefusal('approve-asset', false)).toBe('That’s no longer in the film.')
+    expect(actRefusal('approve-asset', true)).toBeNull()
     expect(actRefusal('change-remove', undefined)).toBeNull()
   })
 

@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
-import { keptPicture, pictureHost, readGatewayPicture } from '../state/gatewayPictures'
+import { keptPicture, keptSentPicture, pictureHost, readGatewayPicture, readSentPicture, type PicturePlace } from '../state/gatewayPictures'
+import { namedFromChatFolder, sentFileWithoutFolder } from '../state/linkOpener'
 import { t } from '@shared/i18n'
 import { copyPicture, pictureFileName, saveFromUrl } from '../state/saveMedia'
 import { inSelectMenu } from './Select'
@@ -35,6 +36,21 @@ export function gatewaySource(path: string, name: string, profile?: string, dash
     kept: () => keptPicture(path, profile, dashboard),
     read: () => readGatewayPicture(path, profile, dashboard),
     from: pictureHost()
+  }
+}
+
+/**
+ * A chat's picture on the Hermes host, where a sent one can be named from the chat's folder (`place`): that one is
+ * found there first. Without a chat folder, a path into Hermes' own folder is in the home folder.
+ */
+export function chatSource(path: string, name: string, profile: string | undefined, place: PicturePlace | null): PictureSource {
+  if (!place || !namedFromChatFolder(path)) return gatewaySource(sentFileWithoutFolder(path), name, profile)
+  return {
+    key: gatewaySource(path, name, profile).key,
+    name,
+    kept: () => keptSentPicture(path, place, profile),
+    read: () => readSentPicture(path, place, profile),
+    from: `${pictureHost()}\0${place.folder}`
   }
 }
 

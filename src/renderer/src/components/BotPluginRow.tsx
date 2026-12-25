@@ -51,7 +51,7 @@ export function BotPluginRow({ bot, botName, host }: { bot: string; botName: str
 
   return (
     <section className="pset-section">
-      <p className="meta">{t("The Conduit plugin is off for {name}, so its notifications, group rooms, Folder and cards don't work.", { name: botName })}</p>
+      <p className="meta">{t("The CollaborativeIA plugin is off for {name}, so its notifications, group rooms, Folder and cards don't work.", { name: botName })}</p>
       {error ? <p className="error-text">{error}</p> : null}
       <div className="pset-row">
         <button className="secondary" onClick={() => void turnOn()} disabled={busy}>

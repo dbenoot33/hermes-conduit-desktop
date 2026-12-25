@@ -4,7 +4,8 @@
  * plugin. A shape with its facts (a date, something due, a job's recent runs,
  * a promise in the words it was made, a status, the steps of something
  * underway, a value that moved, someone you're waiting on, what a watch
- * found, a card body drawn like a chat's conduit_show card, or plain words)
+ * found, a card body drawn like a chat's conduit_show card, what to know
+ * before a calendar entry, or plain words)
  * and at most two actions. The morning brief's card carries its parts the
  * same way. A card from an older plugin, or one whose look this can't read,
  * has none and shows its words as before.
@@ -26,8 +27,27 @@ export type LookBody =
   | { shape: 'waiting'; person: string; what: string; since: Date | null }
   | { shape: 'found'; asked: string; answer: string; place: string }
   | { shape: 'drawn'; board: Board }
+  /** Getting ready for a calendar entry (plugin `pulse-prep`): lines from what you already have, each naming where it came from. */
+  | { shape: 'prep'; lines: PrepLine[] }
   | { shape: 'brief'; summary: string; today: BriefLine[]; open: BriefLine[]; held: number }
   | { shape: 'plain' }
+
+export interface PrepLine {
+  text: string
+  /** A chat, what Pulse remembers, or the calendar entry's own notes. */
+  from: 'chat' | 'memory' | 'calendar'
+  /** The chat's title, the remembered item's words, or the entry's title. */
+  title: string
+}
+
+function prepLine(raw: unknown): PrepLine | null {
+  if (!raw || typeof raw !== 'object') return null
+  const o = raw as Record<string, unknown>
+  const from = o.from
+  if (from !== 'chat' && from !== 'memory' && from !== 'calendar') return null
+  const line = typeof o.text === 'string' ? o.text.trim() : ''
+  return line ? { text: line, from, title: typeof o.title === 'string' ? o.title.trim() : '' } : null
+}
 
 export interface LookAction {
   label: string
@@ -139,6 +159,10 @@ function body(shape: string, facts: Row): LookBody | null {
       if (!card || typeof card !== 'object' || typeof card.type !== 'string' || !drawnCard(card)) return null
       return { shape, board: { cards: [card], tabs: false, next: [] } }
     }
+    case 'prep': {
+      const lines = (Array.isArray(facts.lines) ? facts.lines : []).map(prepLine).filter((l): l is PrepLine => l !== null)
+      return lines.length ? { shape, lines } : null
+    }
     case 'brief': {
       const counts = (facts.counts ?? {}) as Row
       const marks = (facts.line_marks && typeof facts.line_marks === 'object' ? facts.line_marks : {}) as Row
@@ -199,6 +223,8 @@ export function lookStyle(body: LookBody, now = new Date()): { tint: string; pla
       return { tint: 'var(--pulse-mint)', place: 'lead' }
     case 'drawn':
       return { tint: 'var(--accent)', place: 'under' }
+    case 'prep':
+      return { tint: 'var(--pulse-cyan)', place: 'under' }
     default:
       return { tint: 'var(--accent)', place: 'none' }
   }

@@ -153,7 +153,7 @@ export function AppearancePage({
       {host ? (
         <section className="pset-section">
           <h2 data-setting="appearance.openOn">{t('Open on')}</h2>
-          <p className="meta">{t('The page Conduit shows when it starts. It’s kept with this dashboard, so a phone signed in to it opens on the same tab.')}</p>
+          <p className="meta">{t('The page CollaborativeIA shows when it starts. It’s kept with this dashboard, so a phone signed in to it opens on the same tab.')}</p>
           <div className="segmented" role="group" aria-label={t('Open on')}>
             {LAUNCH_CHOICES.map(page => (
               <button key={page} aria-pressed={opensOn === page} onClick={() => chooseOpensOn(page)}>
@@ -163,7 +163,7 @@ export function AppearancePage({
           </div>
           {opensInstead ? (
             <p className="meta">
-              {t('{page} is unpinned from the rail on this computer, so Conduit opens on {other} here.', {
+              {t('{page} is unpinned from the rail on this computer, so CollaborativeIA opens on {other} here.', {
                 page: pageTitle(opensOn),
                 other: sectionTitle(opensInstead)
               })}
@@ -175,7 +175,7 @@ export function AppearancePage({
 
       <section className="pset-section">
         <h2 data-setting="appearance.theme">{t('Theme')}</h2>
-        <p className="meta">{t('Choose how Conduit appears across this device.')}</p>
+        <p className="meta">{t('Choose how CollaborativeIA appears across this device.')}</p>
         <div className="segmented" role="group" aria-label={t('Theme')}>
           {THEMES.map(choice => (
             <button
@@ -194,7 +194,7 @@ export function AppearancePage({
       {themes.length ? (
         <section className="pset-section" data-plugin-themes>
           <h2 data-setting="appearance.pluginTheme">{t('Theme from a plugin')}</h2>
-          <p className="meta">{t('Colors from a Hermes Desktop plugin you turned on. Pick Conduit to go back to Conduit’s own.')}</p>
+          <p className="meta">{t('Colors from a Hermes Desktop plugin you turned on. Pick CollaborativeIA to go back to CollaborativeIA’s own.')}</p>
           <div className="segmented wraps" role="group" aria-label={t('Theme from a plugin')}>
             <button aria-pressed={!pluginTheme} onClick={() => choosePluginTheme(null)}>
               Conduit
@@ -227,7 +227,7 @@ export function AppearancePage({
             <button key={choice} className="app-icon-choice" aria-pressed={icon === choice} onClick={() => chooseAppIcon(choice)}>
               <img src={appIconUrl(choice)} alt="" draggable={false} />
               <span>
-                {choice === 'light' ? t('Light') : t('Dark')}
+                {choice === 'light' ? t('Light') : choice === 'mark' ? t('CollaborativeIA Mark') : t('Dark')}
                 {icon === choice ? <Icon name="check" /> : null}
               </span>
             </button>
@@ -245,7 +245,7 @@ export function AppearancePage({
 
       <section className="pset-section">
         <h2 data-setting="appearance.accent">{t('Accent color')}</h2>
-        <p className="meta">{t('Choose the color of your own messages and Conduit’s highlights.')}</p>
+        <p className="meta">{t('Choose the color of your own messages and CollaborativeIA’s highlights.')}</p>
         <div className="accent-swatches" role="radiogroup" aria-label={t('Accent color')}>
           {ACCENTS.map(choice => {
             const fill = swatchColor(choice, dark)
@@ -323,7 +323,7 @@ export function AppearancePage({
         </div>
       </section>
 
-      <PetsSetting bot={bot} />
+      <PetsSetting bot={bot} host={host} />
 
       {children}
 

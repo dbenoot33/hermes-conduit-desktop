@@ -98,9 +98,14 @@ export function planAlert(inUse: ProviderQuota | null, now = Date.now()): PlanAl
 /**
  * The profile's quota for a chat on `provider`: kept at once, read again when
  * the chat, its provider or `turn` (a reply's end) changes, no more often
- * than `freshMs`. Off while `enabled` is false.
+ * than `freshMs`. Off while `enabled` is false. `chatOpening`: the chat on
+ * screen is still being read back (an open, a reconnect), and the read waits
+ * for it: Hermes answers one connection's requests one at a time, and
+ * `model.options` asks every provider for its quota (a second on Eric's
+ * host), so sent beside a return's resume it held the chat behind it (phone,
+ * 2026-12-17). The kept quota stands in meanwhile.
  */
-export function usePlanLimits(profile: string | undefined, provider: string | undefined, turn: unknown, freshMs = RING_FRESH_MS, enabled = true) {
+export function usePlanLimits(profile: string | undefined, provider: string | undefined, turn: unknown, freshMs = RING_FRESH_MS, enabled = true, chatOpening = false) {
   // Held with the profile it's for: the render after a profile switch draws that profile's kept quota, never the last one's.
   const [held, setHeld] = useState<{ profile?: string; quotas: ProviderQuota[] | null }>(() => ({ profile, quotas: keptQuotas(profile) }))
   useEffect(() => {
@@ -113,9 +118,9 @@ export function usePlanLimits(profile: string | undefined, provider: string | un
     }
   }, [profile, enabled])
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled || chatOpening) return
     void readPlanLimits(profile, freshMs)
-  }, [profile, provider, turn, freshMs, enabled])
+  }, [profile, provider, turn, freshMs, enabled, chatOpening])
   const quotas = held.profile === profile ? held.quotas : keptQuotas(profile)
   const { inUse, others } = planLimitsFor(enabled ? quotas : null, provider)
   const now = useRefreshAtQuotaReset(enabled ? quotas : null)

@@ -127,6 +127,31 @@ export function petRow(info: PetInfo, state: PetState): { row: number; frames: n
   return { row: Math.max(0, indexOf('idle')), frames: Math.max(1, count('idle')) }
 }
 
+/**
+ * The row a pet walks with, going `dir` (1 right, -1 left): a petdex sheet's own `running-right` / `running-left` rows
+ * face their way already (Hermes Desktop's roamWalkRow); a sheet without them runs in place on its `running` row,
+ * drawn facing left, so going right it's mirrored.
+ */
+export function petWalk(info: PetInfo, dir: 1 | -1): { row: number; frames: number; mirror: boolean } {
+  const rows = info.stateRows?.length ? info.stateRows : DEFAULT_STATE_ROWS
+  const fallback = Math.max(1, info.framesPerState ?? 6)
+  const named = (name: string) => {
+    const row = rows.indexOf(name)
+    if (row < 0) return null
+    return { row, frames: Math.max(1, info.framesByRow?.[name] ?? info.framesByState?.[name] ?? info.framesByState?.run ?? fallback) }
+  }
+  const right = named('running-right')
+  const left = named('running-left')
+  if (dir > 0) {
+    if (right) return { ...right, mirror: false }
+    if (left) return { ...left, mirror: true }
+  } else {
+    if (left) return { ...left, mirror: false }
+    if (right) return { ...right, mirror: true }
+  }
+  return { ...petRow(info, 'run'), mirror: dir > 0 }
+}
+
 /** A bot's pet, by dashboard (empty: the one on screen) and profile. */
 export const petKey = (host: string | undefined, profile: string | null | undefined) => `${host ?? ''}\n${(profile || 'default').toLowerCase()}`
 
@@ -426,14 +451,14 @@ export function showPetsAsPictures(on: boolean) {
   write(PICTURES_KEY, on ? 'on' : null)
 }
 
-/** Whether a face shows its bot's pet as its picture: pets as pictures and pets both on, for the dashboard on screen's bot. */
-export function usePetPicture(host?: string): boolean {
-  return petPictureOn(useStore($petsAsPictures), useStore($petsShown), host)
+/** Whether faces show their bots' pets as their pictures: pets as pictures and pets both on. */
+export function usePetPicture(): boolean {
+  return petPictureOn(useStore($petsAsPictures), useStore($petsShown))
 }
 
-/** Pets stand in for pictures only with both switches on, and only for the dashboard on screen's bots (no `host`). */
-export function petPictureOn(pictures: boolean, shown: boolean, host?: string): boolean {
-  return pictures && shown && !host
+/** Pets stand in for pictures only with both switches on, on every dashboard's bots: each pet is read from its own. */
+export function petPictureOn(pictures: boolean, shown: boolean): boolean {
+  return pictures && shown
 }
 
 /** The floating pet's size on this computer, on top of the size its bot's Hermes keeps (`display.pet.scale`). */
@@ -469,9 +494,12 @@ export function setPetBubble(bubble: PetBubble) {
   $petBubble.set(bubble)
   write(BUBBLE_KEY, bubble === DEFAULT_PET_BUBBLE ? null : bubble)
 }
-/** Another window picked a look (`storage` event): a popped-out pet's page takes it as soon as it's picked. */
+/**
+ * Another window picked a look (`storage` event): a popped-out pet's page takes it as soon as it's picked. A
+ * cleared storage (key null) is the default look again, as it reads after a reload.
+ */
 export function followPetBubble(event: { key: string | null; newValue: string | null }) {
-  if (event.key === BUBBLE_KEY) $petBubble.set(petBubbleFrom(event.newValue))
+  if (event.key === BUBBLE_KEY || event.key === null) $petBubble.set(petBubbleFrom(event.newValue))
 }
 if (typeof window !== 'undefined') window.addEventListener('storage', followPetBubble)
 

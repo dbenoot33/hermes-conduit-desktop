@@ -32,13 +32,13 @@ export function GraphicsSetting() {
         </label>
         <p className="meta">
           {state.turnedOffByConduit
-            ? t('Conduit turned this off because its graphics process kept stopping. Turn it back on to try again.')
-            : t('Turn this off if Conduit closes or goes blank when you resize or maximize its window.')}
+            ? t('CollaborativeIA turned this off because its graphics process kept stopping. Turn it back on to try again.')
+            : t('Turn this off if CollaborativeIA closes or goes blank when you resize or maximize its window.')}
         </p>
         {state.saveFailed && <p className="error-text">{t("Couldn't save")}</p>}
         {state.restartNeeded && (
           <p className="meta">
-            {t('This applies when Conduit restarts.')} <button className="link" onClick={() => window.conduit.restartApp()}>{t('Restart Now')}</button>
+            {t('This applies when CollaborativeIA restarts.')} <button className="link" onClick={() => window.conduit.restartApp()}>{t('Restart Now')}</button>
           </p>
         )}
       </dd>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { t } from '@shared/i18n'
 import { useStore } from '../state/pets'
-import { $petHatch, REFERENCE_MAX_BYTES, canHatch, draftPet, hatchPet, keepHatched, letGo, nameHatch, pickDraft } from '../state/petHatch'
+import { $petHatch, REFERENCE_MAX_BYTES, canHatch, clearHatchError, draftPet, hatchPet, isHostRefusal, keepHatched, letGo, nameHatch, pickDraft } from '../state/petHatch'
 import { PetSprite } from './PetSprite'
 
 /**
@@ -9,7 +9,7 @@ import { PetSprite } from './PetSprite'
  * and named, hatched, played, then kept as the bot's pet or let go. Shown only where Hermes has a model that can
  * draw one. A hatching started for another bot shows here too, named, so it isn't lost.
  */
-export function PetHatch({ profile, botTitle, onKept }: { profile: string; botTitle: string; onKept: () => void }) {
+export function PetHatch({ profile, botTitle, host, onKept }: { profile: string; botTitle: string; host?: string; onKept: () => void }) {
   const hatch = useStore($petHatch)
   const [able, setAble] = useState<boolean | null>(null)
   const [open, setOpen] = useState(false)
@@ -25,15 +25,24 @@ export function PetHatch({ profile, botTitle, onKept }: { profile: string; botTi
     let live = true
     // Another bot's Hermes may not draw: nothing is offered until it's asked.
     setAble(null)
-    void canHatch(profile).then(yes => live && setAble(yes))
+    void canHatch(profile, host).then(yes => live && setAble(yes))
     return () => {
       live = false
     }
-  }, [profile])
+  }, [profile, host])
 
   const running = hatch.step !== 'idle'
+  // A hatch belongs to the Hermes it was started on: shown from another one, its actions wait for a switch back.
+  const away = running && hatch.step !== 'failed' && !!hatch.host && !!host && hatch.host !== host
+  // A call refused because another Hermes is shown only says that: hidden while away, dropped once this one returns.
+  const error = !away && !isHostRefusal(hatch.error) ? hatch.error : null
+  useEffect(() => {
+    if (away || !isHostRefusal(hatch.error)) return
+    clearHatchError()
+  }, [away, hatch.error])
+
   if (!able && !running) return null
-  const forOther = running && hatch.profile !== profile
+  const forOther = running && !away && hatch.profile !== profile
 
   if (!running && !open) {
     return (
@@ -56,7 +65,13 @@ export function PetHatch({ profile, botTitle, onKept }: { profile: string; botTi
 
   return (
     <div className="pet-hatch" role="group" aria-label={t('Hatch a New Pet')}>
-      {forOther ? <p className="meta">{t('Hatching a pet for {agent}.', { agent: hatch.botTitle || hatch.profile })}</p> : null}
+      {away ? (
+        <p className="meta">
+          {t('Hatching a pet for {bot} on another Hermes. Switch back to that Hermes to continue.', { bot: hatch.botTitle || hatch.profile })}
+        </p>
+      ) : forOther ? (
+        <p className="meta">{t('Hatching a pet for {bot}.', { bot: hatch.botTitle || hatch.profile })}</p>
+      ) : null}
       {hatch.step === 'idle' || hatch.step === 'failed' ? (
         <>
           <p className="meta">
@@ -71,7 +86,7 @@ export function PetHatch({ profile, botTitle, onKept }: { profile: string; botTi
             placeholder={t('A sleepy red panda in a scarf')}
             aria-label={t('What the pet looks like')}
             onChange={e => setPrompt(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && (prompt.trim() || reference) && void draftPet(profile, prompt, reference?.dataUrl ?? null, botTitle)}
+            onKeyDown={e => e.key === 'Enter' && (prompt.trim() || reference) && void draftPet(profile, prompt, reference?.dataUrl ?? null, botTitle, host)}
           />
           <div className="pet-hatch-row">
             <input
@@ -100,13 +115,13 @@ export function PetHatch({ profile, botTitle, onKept }: { profile: string; botTi
             <button
               className="ask-btn primary"
               disabled={!prompt.trim() && !reference}
-              onClick={() => void draftPet(profile, prompt, reference?.dataUrl ?? null, botTitle)}
+              onClick={() => void draftPet(profile, prompt, reference?.dataUrl ?? null, botTitle, host)}
             >
               {t('Draw Looks')}
             </button>
           </div>
           {refError ? <p className="meta warns">{refError}</p> : null}
-          {hatch.error ? <p className="meta warns">{hatch.error}</p> : null}
+          {error ? <p className="meta warns">{error}</p> : null}
         </>
       ) : null}
       {hatch.step === 'drafting' || hatch.step === 'picking' || hatch.step === 'hatching' ? (
@@ -123,7 +138,7 @@ export function PetHatch({ profile, botTitle, onKept }: { profile: string; botTi
                   role="radio"
                   aria-checked={hatch.picked === draft.index}
                   className={`pet-draft${hatch.picked === draft.index ? ' on' : ''}`}
-                  disabled={hatch.step !== 'picking'}
+                  disabled={hatch.step !== 'picking' || away}
                   onClick={() => pickDraft(draft.index)}
                 >
                   <img src={draft.dataUri} alt="" draggable={false} />
@@ -138,6 +153,7 @@ export function PetHatch({ profile, botTitle, onKept }: { profile: string; botTi
               className="cap-search"
               value={hatch.name}
               maxLength={40}
+              disabled={away}
               aria-label={t('The pet’s name')}
               placeholder={t('Name')}
               onChange={e => nameHatch(e.target.value)}
@@ -145,16 +161,16 @@ export function PetHatch({ profile, botTitle, onKept }: { profile: string; botTi
           ) : null}
           <div className="pet-hatch-row">
             <span className="pet-hatch-gap" />
-            <button className="ask-btn" onClick={() => void letGo()}>
+            <button className="ask-btn" disabled={away} onClick={() => void letGo()}>
               {hatch.step === 'picking' ? t('Start Over') : t('Stop')}
             </button>
             {hatch.step === 'picking' ? (
-              <button className="ask-btn primary" disabled={!hatch.name.trim() || hatch.picked === null} onClick={() => void hatchPet()}>
+              <button className="ask-btn primary" disabled={away || !hatch.name.trim() || hatch.picked === null} onClick={() => void hatchPet()}>
                 {t('Hatch')}
               </button>
             ) : null}
           </div>
-          {hatch.error ? <p className="meta warns">{hatch.error}</p> : null}
+          {error ? <p className="meta warns">{error}</p> : null}
         </>
       ) : null}
       {hatch.step === 'hatched' || hatch.step === 'keeping' ? (
@@ -165,12 +181,12 @@ export function PetHatch({ profile, botTitle, onKept }: { profile: string; botTi
           </div>
           <div className="pet-hatch-row">
             <span className="pet-hatch-gap" />
-            <button className="ask-btn" disabled={hatch.step === 'keeping'} onClick={() => void letGo()}>
+            <button className="ask-btn" disabled={away || hatch.step === 'keeping'} onClick={() => void letGo()}>
               {t('Let It Go')}
             </button>
             <button
               className="ask-btn primary"
-              disabled={hatch.step === 'keeping'}
+              disabled={away || hatch.step === 'keeping'}
               onClick={() =>
                 void keepHatched().then(() => {
                   if ($petHatch.get().step !== 'idle') return
@@ -181,12 +197,12 @@ export function PetHatch({ profile, botTitle, onKept }: { profile: string; botTi
                 })
               }
             >
-              {t('Keep for {agent}', {
-                agent: forOther ? hatch.botTitle || hatch.profile : botTitle
+              {t('Keep for {bot}', {
+                bot: forOther || away ? hatch.botTitle || hatch.profile : botTitle
               })}
             </button>
           </div>
-          {hatch.error ? <p className="meta warns">{hatch.error}</p> : null}
+          {error ? <p className="meta warns">{error}</p> : null}
         </>
       ) : null}
     </div>

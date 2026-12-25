@@ -2,6 +2,8 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
+import { parseWork } from '../src/renderer/src/state/work'
+import { workChats } from '../src/renderer/src/state/workSide'
 import { settle } from './hookHarness'
 import { drag, hold, letGo, place } from './pointerDrag'
 
@@ -36,13 +38,16 @@ async function drawBots(props: Record<string, unknown> = {}) {
     )
   )
   await settle()
-  // Lay the list out top to bottom: each row 56 px high, its face the first 40 px.
+  // Lay the list out top to bottom: each row 56 px high, its face the first 40 px, and a bot's workstreams 32 px each under it.
   let top = 0
   for (const el of host.querySelectorAll<HTMLElement>('.bot-category-head, .bot-side-bot')) {
     place(el, { left: 0, top, width: 300, height: 56 })
     const face = el.querySelector('.bot-tile-face')
     if (face) place(face, { left: 4, top: top + 8, width: 40, height: 40 })
-    top += 60
+    const block = el.closest('.bot-side-block')
+    const kids = block?.querySelectorAll('.bot-side-kid').length ?? 0
+    if (block) place(block, { left: 0, top, width: 300, height: 56 + kids * 32 })
+    top += 60 + kids * 32
   }
   const row = (title: string) => [...host.querySelectorAll<HTMLElement>('.bot-side-bot')].find(el => el.querySelector('.row-title')?.textContent?.includes(title))!
   const box = (el: Element) => el.getBoundingClientRect()
@@ -58,6 +63,46 @@ describe('dragging on Bots', () => {
     expect(onMoveBot).toHaveBeenCalledWith('chongyun', 'ayaka', ['ayaka', 'bennett', 'chongyun'])
     expect(onOpen).not.toHaveBeenCalled()
     done()
+  })
+
+  it("goes by each bot's place, however many workstreams it has under it", async () => {
+    const chats = workChats(parseWork({ work: ['W1', 'W2', 'W3', 'W4', 'W5'].map(ref => ({ ref, kind: 'workstream', status: 'running', title: ref, session_id: `s-${ref}` })) }).items)
+    const props = { work: new Map([['bennett', { working: 5, needsYou: 0, chats }]]), onOpenWork: () => {}, onAllWork: () => {} }
+    const ids = ['ayaka', 'bennett', 'chongyun']
+    // Rows: Ayaka 0 to 56, Bennett 60 to 116 and its workstreams to 276, Chongyun 280 to 336.
+    const near = await drawBots(props)
+    const block = near.row('BENNETT').closest<HTMLElement>('.bot-side-block')!
+    expect(block.querySelectorAll('.bot-side-kid')).toHaveLength(5)
+    // Let go at the top of Bennett's row, Chongyun goes between the two: by the blocks' centers it went over Ayaka too.
+    await drag(near.row('CHONGYUN'), 200, near.box(near.row('BENNETT')).top + 6)
+    await settle()
+    expect(near.onMoveBot).toHaveBeenLastCalledWith('chongyun', 'bennett', ids)
+    near.done()
+
+    // Among its lower rows, Chongyun is still nearest to where it was.
+    const low = await drawBots(props)
+    await drag(low.row('CHONGYUN'), 200, 250)
+    await settle()
+    expect(low.onMoveBot).not.toHaveBeenCalled()
+    low.done()
+
+    // Down past the middle of its rows, Ayaka goes under them all.
+    const down = await drawBots(props)
+    await drag(down.row('AYAKA'), 200, 160)
+    await settle()
+    expect(down.onMoveBot).toHaveBeenLastCalledWith('ayaka', 'bennett', ids)
+    down.done()
+
+    // Bennett takes its workstreams along: the block slides, not the row out of it.
+    const whole = await drawBots(props)
+    await hold(whole.row('BENNETT'), 200, 88 + 40)
+    const moving = whole.row('BENNETT').closest<HTMLElement>('.bot-side-block')!
+    expect(moving.style.transform).toMatch(/translate3d\(0px, 40px/)
+    expect(whole.row('BENNETT').style.transform).toBe('')
+    expect(whole.row('CHONGYUN').closest<HTMLElement>('.bot-side-block')!.style.transform).toMatch(/translate3d\(0px, -/)
+    await letGo(whole.row('BENNETT'), 200, 88 + 40)
+    expect(whole.onMoveBot).toHaveBeenLastCalledWith('bennett', 'chongyun', ids)
+    whole.done()
   })
 
   it("starts a group chat when a bot is dropped on another's face", async () => {

@@ -3,6 +3,7 @@ import { t } from '@shared/i18n'
 import { gateway } from '../gateway'
 import { livePreview, type LivePreview, type PreviewHost } from '../state/livePreview'
 import { MEMORY_PATH, lastGptLiveDialect, withProfile, type VoiceMode } from '../state/gptLive'
+import { gptLiveMemory } from '../state/gptLiveMemory'
 import { canRecall } from '../state/liveCall'
 import { webSearchAvailable } from '../state/qwenLive'
 import { STATUS_PATH as LOCAL_STATUS_PATH, frontModel } from '../state/localLive'
@@ -16,7 +17,7 @@ async function previewHost(mode: VoiceMode, profile?: string): Promise<PreviewHo
     return { fastModel: !!frontModel(status)?.available }
   }
   // Only a call learns the events its host answers with: the last one's (desktop#363).
-  if (mode === 'gpt') return { dialect: lastGptLiveDialect(dashboardHost()) }
+  if (mode === 'gpt') return { dialect: lastGptLiveDialect(dashboardHost()), startupMemory: gptLiveMemory(dashboardHost(), profile).read() !== 'off' }
   if (mode !== 'gemini' && mode !== 'qwen' && mode !== 'grok') return {}
   const [recall, hostSearch] = await Promise.all([
     gateway.http('GET', withProfile(MEMORY_PATH, profile)).then(canRecall, () => false),
@@ -60,9 +61,9 @@ export function LivePreviewSheet({ mode, profile, onClose }: { mode: VoiceMode; 
 
   return (
     <div className="shortcuts-backdrop" onClick={onClose}>
-      <div className="shortcuts-sheet live-preview" role="dialog" aria-modal="true" aria-label={t('What Conduit sends')} onClick={e => e.stopPropagation()}>
+      <div className="shortcuts-sheet live-preview" role="dialog" aria-modal="true" aria-label={t('What CollaborativeIA sends')} onClick={e => e.stopPropagation()}>
         <header>
-          <h2>{t('What Conduit sends')}</h2>
+          <h2>{t('What CollaborativeIA sends')}</h2>
           <span className="spacer" />
           <button ref={done} className="link" onClick={onClose}>
             {t('Done')}
@@ -73,14 +74,14 @@ export function LivePreviewSheet({ mode, profile, onClose }: { mode: VoiceMode; 
         ) : preview ? (
           <>
             {preview.instructions === null ? (
-              <p className="meta">{t("Your fast model doesn't answer first, so Hermes answers each turn itself and Conduit sends no instructions.")}</p>
+              <p className="meta">{t("Your fast model doesn't answer first, so Hermes answers each turn itself and CollaborativeIA sends no instructions.")}</p>
             ) : (
               <>
                 <p className="meta">
                   {preview.isLocalLive
-                    ? t('Conduit sends this to your fast model as its instructions for every call; nothing else is added before it. Personality is read when a call starts.')
+                    ? t('CollaborativeIA sends this to your fast model as its instructions for every call; nothing else is added before it. Personality is read when a call starts.')
                     : t(
-                        "Conduit adds this to {mode}'s instructions for every call. Your Hermes server adds its own voice persona before it. Memory and personality are read when a call starts.",
+                        "CollaborativeIA adds this to {mode}'s instructions for every call. Your Hermes server adds its own voice persona before it. Memory and personality are read when a call starts.",
                         { mode: preview.mode }
                       )}
                 </p>
@@ -96,7 +97,7 @@ export function LivePreviewSheet({ mode, profile, onClose }: { mode: VoiceMode; 
             ) : null}
           </>
         ) : (
-          <p className="meta">{t('Turn on a live voice mode to see what Conduit sends.')}</p>
+          <p className="meta">{t('Turn on a live voice mode to see what CollaborativeIA sends.')}</p>
         )}
       </div>
     </div>

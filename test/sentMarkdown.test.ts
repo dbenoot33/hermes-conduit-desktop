@@ -26,6 +26,16 @@ describe("an Inbox feed report's body (Markdown sent)", () => {
     expect(html).toContain('<a href="https://sender.example/page" target="_blank" rel="noreferrer">site</a>')
   })
 
+  it('links to another app in a reply, never in a report (desktop issue 2257)', () => {
+    const text = '[My note](obsidian://open?vault=V&file=N), <obsidian://open?file=M>, [call](tel:+15551234) and ![x](obsidian://open)'
+    const reply = draw(text, false)
+    expect(reply).toContain('href="obsidian://open?vault=V&amp;file=N"')
+    expect(reply).toContain('href="obsidian://open?file=M"')
+    expect(reply).toContain('href="tel:+15551234"')
+    expect(reply).not.toContain('src="obsidian')
+    expect(draw(text, true)).not.toContain('href="obsidian')
+  })
+
   it('keeps a picture that is not on the web as its alt text alone', () => {
     const html = draw('![Graph](file:///etc/passwd)', true)
     expect(html).not.toContain('<img')

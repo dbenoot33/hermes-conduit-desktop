@@ -49,7 +49,7 @@ export function parseRulesList(value: unknown): LinkAskRulesEntry[] | null {
   })
 }
 
-const unexpected = () => new Error(t('The Conduit notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
+const unexpected = () => new Error(t('The CollaborativeIA notifier plugin gave an unexpected answer. Update it on your Hermes host and try again.'))
 
 export function linkAsksClient(http: Http) {
   return {

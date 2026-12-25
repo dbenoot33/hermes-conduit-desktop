@@ -23,6 +23,8 @@ export interface CallChatData {
   /** The chat's stored id, once a call's first message has made it. */
   storedId: string | null
   running: boolean
+  /** The chat's history is still opening. */
+  loading: boolean
   send: (text: string, attachments: StagedAttachment[], options: { takeOver?: boolean; spoken?: boolean }) => Promise<boolean | string | void>
   stop: () => void
   noteCorrection: (text: string, redirected?: boolean) => void
@@ -51,7 +53,7 @@ export function CallChatBridge({
   /** A call's first message made the chat: its id, so the call keeps it as its own. */
   onCreated?: (id: string) => void
 }) {
-  const { transcriptStore, chat, send, stop, noteCorrection } = useChat(
+  const { transcriptStore, chat, send, stop, noteCorrection, loading } = useChat(
     target.id,
     target.profile,
     sessionAuthority,
@@ -79,8 +81,8 @@ export function CallChatBridge({
   const callStop = useCallback(() => void stop(), [stop])
   // Before the browser paints: the call's screen never shows the chat that just opened.
   useLayoutEffect(() => {
-    onData({ store: transcriptStore, liveId, storedId, running, send: callSend, stop: callStop, noteCorrection })
-  }, [onData, transcriptStore, liveId, storedId, running, callSend, callStop, noteCorrection])
+    onData({ store: transcriptStore, liveId, storedId, running, loading, send: callSend, stop: callStop, noteCorrection })
+  }, [onData, transcriptStore, liveId, storedId, running, loading, callSend, callStop, noteCorrection])
   useEffect(() => () => onData(null), [onData])
   return null
 }

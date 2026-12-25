@@ -1,5 +1,5 @@
 /** Pure helpers for the Studio window's layout and its Bring in an agent sheet. */
-import { itemAt, stripTile, type Beat, type CutItem, type CutState } from '../../../shared/studio'
+import { STUDIO_FPS, itemAt, stripTile, type Beat, type CutItem, type CutState } from '../../../shared/studio'
 
 /** Where each item sits on the strip: from its start to the next one's (crossfades overlap, so lengths alone overrun the Cut). */
 export function stripSpans(c: Pick<CutState, 'items'> & Partial<Pick<CutState, 'starts' | 'frames'>>): { from: number; to: number }[] {
@@ -53,7 +53,7 @@ export function timelineLabels(shots: { i: number; x: number; w: number; title: 
   return out
 }
 
-/** Where a frame of one Cut is in another: the same shot, as far into it (clamped to its length), else the same time. */
+/** Where a frame survives in another Cut: the same render frame, else the same offset in that shot or the same time. */
 export function carry(from: { starts?: number[]; items: CutItem[]; fps?: number } | undefined, to: { starts?: number[]; items: CutItem[]; fps?: number; frames?: number } | undefined, frame: number): number {
   if (!to?.starts?.length) return 0
   const last = Math.max(0, (to.frames ?? 1) - 1)
@@ -64,11 +64,14 @@ export function carry(from: { starts?: number[]; items: CutItem[]; fps?: number 
     const js = to.items.map((x: CutItem, j: number) => (x.id === p.item.id ? j : -1)).filter((j: number) => j >= 0)
     const j = js[nth] ?? js[0]
     if (j != null) {
-      const len = to.items[j].out - to.items[j].in
-      return Math.min(last, to.starts[j] + Math.max(0, Math.min(p.offset, len - 1)))
+      const next = to.items[j]
+      const sameRender = next.hash === p.item.hash && next.version === p.item.version && (to.fps ?? STUDIO_FPS) === (from?.fps ?? STUDIO_FPS)
+      // In-points can move without changing the render. Keep its original frame, or the nearest one that survived.
+      const offset = sameRender ? p.item.in + p.offset - next.in : p.offset
+      return Math.min(last, to.starts[j] + Math.max(0, Math.min(offset, next.out - next.in - 1)))
     }
   }
-  const rate = (to.fps ?? 30) / (from?.fps ?? 30)
+  const rate = (to.fps ?? STUDIO_FPS) / (from?.fps ?? STUDIO_FPS)
   return Math.max(0, Math.min(last, Math.round(frame * rate)))
 }
 

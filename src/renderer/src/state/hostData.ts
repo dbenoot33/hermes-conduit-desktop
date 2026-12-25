@@ -24,6 +24,28 @@ const hostKeyed = (key: string, host: string) => key.endsWith(`.${host}`) || key
 const movedKey = (key: string, from: string, to: string) =>
   key.endsWith(`.${from}`) ? key.slice(0, key.length - from.length) + to : key === from ? to : key.split(`${from}\u0000`).join(`${to}\u0000`)
 
+/** Draft-clear records from both hosts, keeping the newest per chat and profile. */
+function mergeDraftClears(target: string, source: string): string {
+  try {
+    const kept: unknown = JSON.parse(target)
+    const moved: unknown = JSON.parse(source)
+    if (!Array.isArray(kept) || !Array.isArray(moved)) return target
+    const merged = new Map<string, Record<string, unknown>>()
+    const put = (clear: unknown) => {
+      if (!clear || typeof clear !== 'object') return
+      const record = clear as Record<string, unknown>
+      const name = `${String(record.chatId ?? '')}\u0000${String(record.profile ?? '').toLowerCase()}`
+      const previous = merged.get(name)
+      if (!previous || Number(record.at ?? 0) > Number(previous.at ?? 0)) merged.set(name, record)
+    }
+    kept.forEach(put)
+    moved.forEach(put)
+    return JSON.stringify([...merged.values()])
+  } catch {
+    return target
+  }
+}
+
 /** Copies `from`'s own keys to `to`'s, leaving any `to` already has. Returns the keys written, for `undoHostCopy`. */
 export function copyHostData(from: string, to: string, storage: Storage = localStorage): string[] {
   if (from === to) return []
@@ -63,6 +85,16 @@ export function finishHostMove(from: string, to: string, storage: Storage = loca
   try {
     for (const key of keys(storage)) {
       if (hostKeyed(key, from)) {
+        // Draft clears under both addresses keep the newest per chat; merge
+        // them before this old key is removed (copyHostData skips an existing target).
+        if (key.startsWith('conduit.chatSync.draftClears.') && key.endsWith(`.${from}`)) {
+          const targetKey = movedKey(key, from, to)
+          const oldClears = storage.getItem(key)
+          if (oldClears !== null) {
+            const targetClears = storage.getItem(targetKey)
+            storage.setItem(targetKey, targetClears === null ? oldClears : mergeDraftClears(targetClears, oldClears))
+          }
+        }
         storage.removeItem(key)
         continue
       }

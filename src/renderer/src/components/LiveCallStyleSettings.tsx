@@ -161,11 +161,11 @@ export function LiveCallStyleSettings({ mode, profile }: { mode: VoiceMode; prof
       </label>
       <p className="meta settings-caption">
         {t(
-          "Added to every live call after Conduit's own instructions: its personality, how it words things, or anything it should know about you. Conduit's instructions can't be shortened or replaced, because jobs, approvals and the call's tools depend on them, so where yours disagree, Conduit's come first. Applies to the next call."
+          "Added to every live call after CollaborativeIA's own instructions: its personality, how it words things, or anything it should know about you. CollaborativeIA's instructions can't be shortened or replaced, because jobs, approvals and the call's tools depend on them, so where yours disagree, CollaborativeIA's come first. Applies to the next call."
         )}
       </p>
       <button className="secondary live-preview-open" data-setting="voice.whatSent" onClick={() => setPreviewing(true)}>
-        {t('What Conduit sends')}
+        {t('What CollaborativeIA sends')}
       </button>
       {previewing ? <LivePreviewSheet mode={mode} profile={profile} onClose={() => setPreviewing(false)} /> : null}
     </>

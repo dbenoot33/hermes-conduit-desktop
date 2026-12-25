@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { MODE_FRAMES, paintFrame, resolvePreset, type OrbSize, type OrbState, type OrbTint } from '../vendor/thinking-orbs/engine.js'
+import { onBeat } from '../state/motionBeat'
 import { hexTint } from '../state/orbTint'
 
 export type { OrbState } from '../vendor/thinking-orbs/engine.js'
@@ -11,8 +12,9 @@ export type { OrbState } from '../vendor/thinking-orbs/engine.js'
  * (docs/design/animation-libraries.md in hermes-conduit, Eric 2026-11-29).
  *
  * Always beside words that say the same, so it's hidden from screen readers.
- * Under Reduce Motion it draws one still frame. Every orb on screen shares
- * one animation frame, and one scrolled away or in a hidden window stops.
+ * Under Reduce Motion it draws one still frame. Every orb on screen draws on
+ * the app's 30-a-second beat (state/motionBeat.ts), and one scrolled away or in
+ * a hidden window stops.
  */
 export function Orb({ state, size = 20, className }: { state: OrbState; size?: OrbSize; className?: string }) {
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -35,13 +37,14 @@ export function Orb({ state, size = 20, className }: { state: OrbState; size?: O
     const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)')
     const scheme = window.matchMedia?.('(prefers-color-scheme: dark)')
     let visible = true
+    let off: (() => void) | null = null
+    const rest = () => (off?.(), (off = null))
     const sync = () => {
       look = lookOf(element)
       if (motion?.matches || !visible) {
-        clock.delete(draw)
+        rest()
         still()
-      } else clock.add(draw)
-      tick()
+      } else off ??= onBeat(now => draw(now / 1000))
     }
     const io =
       typeof IntersectionObserver === 'undefined'
@@ -55,7 +58,7 @@ export function Orb({ state, size = 20, className }: { state: OrbState; size?: O
     scheme?.addEventListener?.('change', sync)
     sync()
     return () => {
-      clock.delete(draw)
+      rest()
       io?.disconnect()
       motion?.removeEventListener?.('change', sync)
       scheme?.removeEventListener?.('change', sync)
@@ -74,20 +77,6 @@ export function Orb({ state, size = 20, className }: { state: OrbState; size?: O
 
 /** The frame a still orb shows: one that reads as its state. */
 const STILL_AT = 0.6
-
-/** The orbs drawing now, all on one animation frame. */
-const clock = new Set<(seconds: number) => void>()
-let frameId = 0
-
-function tick() {
-  if (frameId || !clock.size || typeof requestAnimationFrame === 'undefined') return
-  frameId = requestAnimationFrame(now => {
-    frameId = 0
-    // A hidden window draws nothing; the first frame back picks up in phase.
-    if (document.visibilityState !== 'hidden') for (const draw of clock) draw(now / 1000)
-    tick()
-  })
-}
 
 /** Light dots on the dark look, dark ones on the light, tinted the working blue. */
 function lookOf(element: Element): { dark: boolean; tint?: OrbTint } {

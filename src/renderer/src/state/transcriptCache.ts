@@ -7,6 +7,8 @@
  * workstream still working) is kept as its stand-in: its rows as they were,
  * without the turn's live parts (the running turn, a message still sending,
  * held messages), which only the resume can give back (desktop#612).
+ * They stay through a dropped connection, so a chat picked while Hermes
+ * can't be reached still draws; savedTranscripts.ts keeps them across a restart.
  */
 import type { TranscriptState } from './transcript'
 
@@ -115,7 +117,24 @@ export function forgetTranscriptHosts(hosts: readonly string[]): void {
   for (const key of [...keptOlder.keys()]) if (!kept.has(key)) keptOlder.delete(key)
 }
 
-/** A dashboard's connection dropped: what was kept for it may not be current. The others' stay. */
+/** A chat deleted, or gone from Hermes. */
+export function forgetTranscript(storedId: string, profile: string | undefined, host = ''): void {
+  const key = keyOf(storedId, profile, host)
+  kept.delete(key)
+  ahead.delete(key)
+  keptOlder.delete(key)
+}
+
+/**
+ * A dashboard's connection dropped: its chats still draw, but rows may have
+ * been rewritten meanwhile, so the pages read back in them are read again.
+ */
+export function forgetOlderPages(host = ''): void {
+  const prefix = `${host}\n`
+  for (const key of [...keptOlder.keys()]) if (key.startsWith(prefix)) keptOlder.delete(key)
+}
+
+/** Forgets every chat kept for one dashboard; the others' stay. */
 export function forgetTranscripts(host = ''): void {
   const prefix = `${host}\n`
   for (const key of [...kept.keys()]) if (key.startsWith(prefix)) kept.delete(key)

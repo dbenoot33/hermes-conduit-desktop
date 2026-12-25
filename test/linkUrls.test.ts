@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isNewChatUrl, linkUrl, linkUrlFromArgs, newChatLink, NEW_CHAT_TITLE_MAX } from '../src/shared/linkUrls'
+import { isGuestUrl, isNewChatUrl, linkUrl, linkUrlFromArgs, newChatLink, NEW_CHAT_TITLE_MAX } from '../src/shared/linkUrls'
 
 describe('Link invites from other apps', () => {
   it('finds the invite among a launch’s arguments', () => {
@@ -36,5 +36,12 @@ describe('New chat links (hermes-conduit issue 3389)', () => {
     expect(isNewChatUrl('conduit://new')).toBe(true)
     expect(isNewChatUrl('conduit://newer')).toBe(false)
     expect(isNewChatUrl('conduit://link/abc')).toBe(false)
+  })
+
+  it('takes a guest invite link, not a bare one', () => {
+    expect(linkUrlFromArgs(['C:\\Conduit.exe', 'conduit://guest#eyJ2IjoxfQ'])).toBe('conduit://guest#eyJ2IjoxfQ')
+    expect(isGuestUrl(' conduit://guest#abc ')).toBe(true)
+    expect(isGuestUrl('conduit://guest#')).toBe(false)
+    expect(isGuestUrl('conduit://link/abc')).toBe(false)
   })
 })

@@ -61,7 +61,7 @@ async function refusal(answer: Response): Promise<string> {
   } catch {
     // Not Hermes' JSON.
   }
-  return answer.status === 404 ? t('Update the Conduit plugin on this host to see its pages.') : `${t('Hermes refused this page.')} (${answer.status})`
+  return answer.status === 404 ? t('Update the CollaborativeIA plugin on this host to see its pages.') : `${t('Hermes refused this page.')} (${answer.status})`
 }
 
 /** Once the app is ready: the host pages' scheme, and no permissions for either session. */
@@ -94,7 +94,7 @@ export function serveHostPages(dashboardFor: (key: string) => ShownDashboard | n
   })
   hostPages.protocol.handle(HOST_PAGE_SCHEME, async request => {
     const parts = hostPageParts(request.url)
-    if (!parts) return page(404, t('This page address isn’t one Conduit knows.'))
+    if (!parts) return page(404, t('This page address isn’t one CollaborativeIA knows.'))
     const dashboard = dashboardFor(parts.key)
     if (!dashboard || hostPageKey(dashboard.url) !== parts.key) return page(421, t('This page is on another Hermes. Switch to it to see the page.'))
     const origin = `${HOST_PAGE_SCHEME}://${parts.port}.${parts.key}`

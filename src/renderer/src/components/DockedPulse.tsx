@@ -5,6 +5,7 @@ import { setKeptAnswersHost } from '../state/keptAnswers'
 import { useBots } from '../state/useBots'
 import { usePulse } from '../state/usePulse'
 import { PulsePage } from './PulsePage'
+import { WEBVIEW_POPUPS } from '../state/webviewPopups'
 
 /**
  * Another combined dashboard's Pulse feed, in a frame on the main window's
@@ -56,5 +57,5 @@ export function DockedPulse() {
 
 /** The frame the main window's Pulse page shows another dashboard's feed in; the parent keys it by dashboard. */
 export function DockedPulseFrame({ host }: { host: string }) {
-  return <webview className="docked-chat-frame" src={dockedPulseUrl(window.location.href, host)} />
+  return <webview className="docked-chat-frame" {...WEBVIEW_POPUPS} src={dockedPulseUrl(window.location.href, host)} />
 }

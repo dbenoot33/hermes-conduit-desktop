@@ -33,7 +33,7 @@ export function ReopenChatWindowsSetting() {
           />
           {t('Reopen Chat Windows')}
         </label>
-        <p className="meta">{t('When Conduit opens again after you quit it, chats and Hermes that had a window of their own open in it again.')}</p>
+        <p className="meta">{t('When CollaborativeIA opens again after you quit it, chats and Hermes that had a window of their own open in it again.')}</p>
       </dd>
     </>
   )

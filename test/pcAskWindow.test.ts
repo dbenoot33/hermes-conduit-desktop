@@ -20,6 +20,7 @@ interface FakeWindow {
 }
 
 const electron = vi.hoisted(() => {
+  const faults = { bar: false }
   class BrowserWindow {
     options: Record<string, unknown>
     url = ''
@@ -31,6 +32,7 @@ const electron = vi.hoisted(() => {
       on: (name: string, handler: Handler) => (name === 'before-input-event' ? this.inputHandlers : this.navHandlers).push(handler)
     }
     constructor(options: Record<string, unknown>) {
+      if (faults.bar && options.title === 'CollaborativeIA control') throw new Error('bar failed')
       this.options = options
       const { x = 0, y = 0, width = 0, height = 0 } = options as Record<string, number>
       this.bounds = { x, y, width, height }
@@ -41,6 +43,9 @@ const electron = vi.hoisted(() => {
     }
     once(name: string, handler: Handler) {
       this.on(name, handler)
+    }
+    removeListener(name: string, handler: Handler) {
+      this.handlers[name] = (this.handlers[name] ?? []).filter(candidate => candidate !== handler)
     }
     emit(name: string) {
       for (const handler of this.handlers[name] ?? []) handler()
@@ -93,7 +98,7 @@ const electron = vi.hoisted(() => {
     }
   }
   return {
-    BrowserWindow,
+    BrowserWindow, faults, dialog: { showMessageBox: vi.fn() },
     globalShortcut: { register: vi.fn(), isRegistered: vi.fn(() => false), unregister: vi.fn() },
     // The ask's window takes the card's colour on Linux; the test's platform is not Linux,
     // but the option is read either way.
@@ -106,7 +111,7 @@ const electron = vi.hoisted(() => {
   }
 })
 vi.mock('electron', () => electron)
-const drive = vi.hoisted(() => ({ path: null as string | null, runs: [] as { action: string; done: (result?: Record<string, unknown> | Error) => void }[] }))
+const drive = vi.hoisted(() => ({ path: null as string | null, forget: vi.fn(), runs: [] as { action: string; done: (result?: Record<string, unknown> | Error) => void; confirm?: (box: null, what: string, app: string) => Promise<string> }[] }))
 vi.mock('../src/main/pcDriver', () => ({
   artifactFor: () => null,
   deleteDriver: vi.fn(),
@@ -116,23 +121,25 @@ vi.mock('../src/main/pcDriver', () => ({
   stopDriver: vi.fn()
 }))
 vi.mock('../src/main/pcExecutor', () => ({
-  OWN_TITLES: ['Conduit control'],
+  OWN_TITLES: ['CollaborativeIA control'],
+  NEEDS_PERMISSION: 'needs_permission',
   Executor: class {
-    run(_session: string, step: { action: string }) {
+    run(_session: string, step: { action: string }, confirm?: (box: null, what: string, app: string) => Promise<string>) {
       return new Promise((resolve, reject) =>
-        drive.runs.push({ action: step.action, done: result => (result instanceof Error ? reject(result) : resolve(result ?? { ok: true })) })
+        drive.runs.push({ action: step.action, confirm, done: result => (result instanceof Error ? reject(result) : resolve(result ?? { ok: true })) })
       )
     }
-    forget() {}
+    forget(session?: string) { drive.forget(session) }
   }
 }))
+const pcBots = vi.hoisted(() => ({ list: ['https://a.example\ndefault'] }))
 vi.mock('../src/main/settings', () => ({
   choosePcControl: vi.fn(() => true),
-  pcControlSettings: () => ({ on: true, name: '', bots: ['https://a.example\ndefault'], id: 'computer-1' })
+  pcControlSettings: () => ({ on: true, name: '', bots: pcBots.list, id: 'computer-1' })
 }))
 
-import { driver } from '../src/main/pcDriver'
-import { askPage, askPc, barOutOfCapture, barPage, closePcAsk, endScreenBar, initPcControl, pcControlState, runPcRequest, setPcControl, showScreenBar, stopControl } from '../src/main/pcControl'
+import { driver, stopDriver } from '../src/main/pcDriver'
+import { askPage, askPc, barOutOfCapture, barPage, closePcAsk, endScreenBar, initPcControl, pcControlState, runPcRequest, runTalkClick, setPcControl, showScreenBar, stopControl } from '../src/main/pcControl'
 import type { PcRequest } from '../src/shared/ipc'
 
 const request = (session: string, extra: Partial<PcRequest> = {}): PcRequest => ({
@@ -162,7 +169,7 @@ describe('askPc', () => {
     const shown = askPc(request('s1'))
     await tick()
     const win = windows[0] as unknown as InstanceType<typeof electron.BrowserWindow>
-    expect(win.options).toMatchObject({ frame: false, alwaysOnTop: true, show: false, title: 'Conduit control' })
+    expect(win.options).toMatchObject({ frame: false, alwaysOnTop: true, show: false, title: 'CollaborativeIA control' })
     // Centered on the screen under the cursor.
     expect(win.options.x).toBe(1920 + (2560 - 440) / 2)
     expect(win.setAlwaysOnTop).toHaveBeenCalledWith(true, 'screen-saver')
@@ -336,6 +343,124 @@ describe('more than one ask', () => {
   })
 })
 
+describe('a click’s ask (Show me where)', () => {
+  it('shows once nothing else runs, holds other actions, names its own bot, and Stop is a stop', async () => {
+    stopControl(false)
+    drive.path = '/driver'
+    drive.runs.length = 0
+    const first = runPcRequest(request('c1', { needs_ok: false, bot: 'Nahida', action: 'click' }))
+    const other = runPcRequest(request('c2', { needs_ok: false, bot: 'Furina' }))
+    await tick()
+    expect(drive.runs).toHaveLength(2)
+    const before = windows.length
+    const answer = drive.runs[0].confirm!(null, '“Send”', 'Mail')
+    await new Promise(resolve => setTimeout(resolve, 80))
+    // Furina's action still runs: no card yet.
+    expect(windows.length).toBe(before)
+    drive.runs[1].done()
+    await other
+    await new Promise(resolve => setTimeout(resolve, 80))
+    const card = windows.at(-1)!
+    expect(decodeURIComponent(card.url)).toContain('Nahida')
+    expect(decodeURIComponent(card.url)).toContain('Click “Send”?')
+    // Another action waits while it's up.
+    let ran = false
+    const held = runPcRequest(request('c3', { needs_ok: false })).then(result => ((ran = true), result))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(ran).toBe(false)
+    stopControl(false)
+    await expect(answer).resolves.toBe('stopped')
+    await expect(held).resolves.toMatchObject({ ok: false, code: 'stopped' })
+    drive.runs[0].done()
+    await first
+  })
+
+  it('is a no on Don’t Click and a yes on Click', async () => {
+    stopControl(false)
+    drive.path = '/driver'
+    drive.runs.length = 0
+    const run = runPcRequest(request('c4', { needs_ok: false, action: 'click' }))
+    await tick()
+    const no = drive.runs[0].confirm!(null, '', '')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    windows.at(-1)!.navigate('conduit-ask://deny')
+    await expect(no).resolves.toBe('no')
+    const yes = drive.runs[0].confirm!(null, '', '')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    windows.at(-1)!.navigate('conduit-ask://allow')
+    await expect(yes).resolves.toBe('yes')
+    drive.runs[0].done()
+    await run
+  })
+
+  it('takes two chats’ clicks one after the other, neither waiting on the other forever', async () => {
+    stopControl(false)
+    drive.path = '/driver'
+    drive.runs.length = 0
+    const one = runPcRequest(request('c5', { needs_ok: false, bot: 'Nahida', action: 'click' }))
+    const two = runPcRequest(request('c6', { needs_ok: false, bot: 'Furina', action: 'click' }))
+    await tick()
+    const before = windows.length
+    // Both ask at once: the second waits for the first's card, and the first doesn't wait for the second.
+    const first = drive.runs[0].confirm!(null, '“Send”', 'Mail')
+    const second = drive.runs[1].confirm!(null, '“Delete”', 'Mail')
+    await new Promise(resolve => setTimeout(resolve, 80))
+    expect(windows.length).toBe(before + 1)
+    expect(decodeURIComponent(windows.at(-1)!.url)).toContain('Nahida')
+    windows.at(-1)!.navigate('conduit-ask://allow')
+    await expect(first).resolves.toBe('yes')
+    drive.runs[0].done()
+    await one
+    await new Promise(resolve => setTimeout(resolve, 80))
+    expect(decodeURIComponent(windows.at(-1)!.url)).toContain('Furina')
+    windows.at(-1)!.navigate('conduit-ask://deny')
+    await expect(second).resolves.toBe('no')
+    drive.runs[1].done()
+    await two
+  })
+
+  it('unticking a bot closes its click’s ask, up or still waiting its turn', async () => {
+    stopControl(false)
+    const tickBots = (bots: string[]) => {
+      pcBots.list = bots
+      setPcControl({ bots })
+    }
+    tickBots(['https://a.example\ndefault', 'https://a.example\nzhongli'])
+    drive.path = '/driver'
+    drive.runs.length = 0
+    const one = runPcRequest(request('c7', { needs_ok: false, action: 'click' }))
+    const two = runPcRequest(request('c8', { needs_ok: false, profile: 'zhongli', bot: 'Zhongli', action: 'click' }))
+    await tick()
+    const first = drive.runs[0].confirm!(null, '', '')
+    const waiting = drive.runs[1].confirm!(null, '', '')
+    await new Promise(resolve => setTimeout(resolve, 80))
+    const card = windows.at(-1)!
+    // Zhongli unticked while its ask waits behind Furina's: it never shows.
+    tickBots(['https://a.example\ndefault'])
+    expect(card.destroyed).toBe(false)
+    card.navigate('conduit-ask://deny')
+    await expect(first).resolves.toBe('no')
+    await expect(waiting).resolves.toBe('no')
+    expect(windows.at(-1)).toBe(card)
+    drive.runs[0].done()
+    drive.runs[1].done()
+    await Promise.all([one, two])
+    // And with its card up: unticking closes it.
+    tickBots(['https://a.example\ndefault', 'https://a.example\nzhongli'])
+    const three = runPcRequest(request('c9', { needs_ok: false, profile: 'zhongli', bot: 'Zhongli', action: 'click' }))
+    await tick()
+    const up = drive.runs[2].confirm!(null, '', '')
+    await new Promise(resolve => setTimeout(resolve, 80))
+    const upCard = windows.at(-1)!
+    expect(decodeURIComponent(upCard.url)).toContain('Zhongli')
+    tickBots(['https://a.example\ndefault'])
+    await expect(up).resolves.toBe('no')
+    expect(upCard.destroyed).toBe(true)
+    drive.runs[2].done()
+    await three
+  })
+})
+
 describe('the control bar', () => {
   // Desktop issue 1886: on macOS 27 the bar came up over the whole display, a red wall.
   it('is a 40 px strip that can’t go full screen and is put back when something resizes it', async () => {
@@ -345,7 +470,7 @@ describe('the control bar', () => {
     await tick()
     drive.runs[0].done()
     await expect(run).resolves.toMatchObject({ ok: true })
-    const bar = windows.find(w => w.options.height === 40 && w.options.title === 'Conduit control')!
+    const bar = windows.find(w => w.options.height === 40 && w.options.title === 'CollaborativeIA control')!
     expect(bar.options).toMatchObject({ width: 560, height: 40, x: 680, y: 8, fullscreenable: false, maxHeight: 40, minHeight: 40 })
     bar.bounds = { x: 0, y: 0, width: 1920, height: 1080 }
     bar.emit('resize')
@@ -363,7 +488,7 @@ describe('barOutOfCapture', () => {
     await tick()
     drive.runs[0].done()
     await expect(run).resolves.toMatchObject({ ok: true })
-    const bar = windows.find(w => w.options.height === 40 && w.options.title === 'Conduit control')!
+    const bar = windows.find(w => w.options.height === 40 && w.options.title === 'CollaborativeIA control')!
     // The creation's own showInactive isn't the restore the capture does.
     bar.showInactive.mockClear()
     bar.hide.mockClear()
@@ -519,7 +644,7 @@ describe('the allow list, per dashboard', () => {
 })
 
 describe('the bar for Run on this computer', () => {
-  const liveBars = () => windows.filter(w => w.options.title === 'Conduit control' && !w.destroyed)
+  const liveBars = () => windows.filter(w => w.options.title === 'CollaborativeIA control' && !w.destroyed)
 
   it('holds the bar past the minute while a screen command runs, and lingers only after the last ends', () => {
     vi.useFakeTimers()
@@ -588,6 +713,36 @@ describe('the bar for Run on this computer', () => {
     expect(liveBars()).toHaveLength(0)
   })
 
+  it('takes the bar away when the driver couldn’t start or macOS hasn’t let it act (issue 2401)', async () => {
+    stopControl(false)
+    drive.path = '/driver'
+    const died = runPcRequest(request('s50', { needs_ok: false }))
+    await tick()
+    drive.runs.at(-1)!.done(new Error('gone'))
+    await died
+    stopControl(false)
+    vi.mocked(driver).mockImplementationOnce(async () => { throw new Error('driver exited (code 1): no app') })
+    const failing = runPcRequest(request('s50', { needs_ok: false }))
+    expect(liveBars()).toHaveLength(1)
+    expect(await failing).toMatchObject({ ok: false, code: 'driver', message: 'The driver failed: driver exited (code 1): no app' })
+    expect(liveBars()).toHaveLength(0)
+    expect(pcControlState().active).toBeNull()
+
+    const waiting = runPcRequest(request('s50', { needs_ok: false }))
+    await tick()
+    drive.runs.at(-1)!.done({ ok: false, code: 'needs_permission' })
+    await waiting
+    expect(liveBars()).toHaveLength(0)
+
+    // One that acted keeps its bar a while, as before.
+    const worked = runPcRequest(request('s50', { needs_ok: false }))
+    await tick()
+    drive.runs.at(-1)!.done()
+    await worked
+    expect(liveBars()).toHaveLength(1)
+    stopControl(false)
+  })
+
   it('doesn’t run an action the user stopped while the driver started', async () => {
     stopControl(false)
     drive.path = '/driver'
@@ -606,6 +761,21 @@ describe('the bar for Run on this computer', () => {
     started()
     expect(await run).toMatchObject({ ok: false, code: 'stopped' })
     expect(drive.runs).toHaveLength(0)
+  })
+
+  it('says stopped, not failed, when the Stop is what ended the driver’s start', async () => {
+    drive.path = '/driver'
+    const died = runPcRequest(request('s45', { needs_ok: false }))
+    await tick()
+    drive.runs.at(-1)!.done(new Error('gone'))
+    await died
+    let fail!: (error: Error) => void
+    vi.mocked(driver).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    const run = runPcRequest(request('s46', { needs_ok: false }))
+    await tick()
+    stopControl(false)
+    fail(new Error('driver stopped'))
+    expect(await run).toEqual({ ok: false, code: 'stopped' })
   })
 
   it('every Stop tells Run on this computer, which ends the bots on the screen lately (issue 1819)', async () => {
@@ -644,7 +814,7 @@ describe('the bar for Run on this computer', () => {
       expect(screenStopped).toHaveBeenLastCalledWith([])
       clock.mockRestore()
       // Refused without acting on the screen: not named.
-      for (const code of ['no_target', 'stale', 'unsupported_action']) {
+      for (const code of ['no_target', 'stale', 'unsupported_action', 'no_frame']) {
         const refused = runPcRequest(request(`s42-${code}`, { needs_ok: false }))
         await tick()
         drive.runs.at(-1)!.done({ ok: false, code })
@@ -671,5 +841,101 @@ describe('the bar for Run on this computer', () => {
     } finally {
       initPcControl({ notify: () => undefined, stopped: () => undefined })
     }
+  })
+})
+
+describe('runTalkClick', () => {
+  const target = () => new electron.BrowserWindow({ title: 'Settings' }) as unknown as Parameters<typeof runTalkClick>[1]
+  const captured = { ok: true, app: 'Fixture', width: 800, height: 600 }
+  const held = { text: 'press cmd+return', app: 'Fixture', mode: 'live' }
+
+  beforeEach(() => {
+    stopControl(false)
+    drive.path = '/driver'
+    drive.forget.mockClear()
+    vi.mocked(stopDriver).mockClear()
+    electron.dialog.showMessageBox.mockReset()
+    electron.faults.bar = false
+  })
+
+  it('rejects concurrent requests and releases its captured session when done', async () => {
+    const window = target()
+    const first = runTalkClick({ text: 'scroll down', app: 'Fixture' }, window)
+    await tick()
+    await expect(runTalkClick({ text: 'type a', app: 'Other' }, window)).resolves.toMatchObject({ ok: false, code: 'busy' })
+    expect(drive.runs.map(step => step.action)).toEqual(['capture'])
+    drive.runs[0]!.done(captured)
+    await expect(first).resolves.toMatchObject({ ok: true, mode: 'dry-run' })
+    expect(drive.forget).toHaveBeenCalledWith('talk-click')
+  })
+
+  it('does not act when the native confirmation is declined', async () => {
+    const window = target()
+    electron.dialog.showMessageBox.mockResolvedValue({ response: 0 })
+    const first = runTalkClick(held, window)
+    await tick()
+    drive.runs[0]!.done(captured)
+    await expect(first).resolves.toMatchObject({ ok: false, mode: 'live' })
+    expect(electron.dialog.showMessageBox).toHaveBeenCalledWith(window, expect.objectContaining({ defaultId: 0, cancelId: 0 }))
+    expect(drive.runs.map(step => step.action)).toEqual(['capture'])
+    expect(drive.forget).toHaveBeenCalledWith('talk-click')
+  })
+
+  it('Stop aborts confirmation and a late Run cannot post input', async () => {
+    const window = target()
+    let finish!: (value: { response: number }) => void
+    electron.dialog.showMessageBox.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const first = runTalkClick(held, window)
+    await tick()
+    drive.runs[0]!.done(captured)
+    await tick()
+    const options = electron.dialog.showMessageBox.mock.calls[0]?.[1] as { signal: AbortSignal }
+    expect(options.signal.aborted).toBe(false)
+    stopControl(false)
+    expect(options.signal.aborted).toBe(true)
+    finish({ response: 1 })
+    await expect(first).resolves.toMatchObject({ ok: false })
+    expect(drive.runs.map(step => step.action)).toEqual(['capture'])
+    expect(drive.forget).toHaveBeenCalledWith('talk-click')
+  })
+
+  it('reports a failed control bar without stopping the shared driver', async () => {
+    const window = target()
+    electron.faults.bar = true
+    try {
+      await expect(runTalkClick(held, window)).resolves.toMatchObject({ ok: false, code: 'failed', message: 'CollaborativeIA couldn’t show its control bar.' })
+    } finally { electron.faults.bar = false }
+    expect(stopDriver).not.toHaveBeenCalled()
+    expect(drive.runs).toEqual([])
+    const next = runTalkClick({ text: 'scroll down', app: 'Fixture' }, window)
+    await tick()
+    drive.runs[0]!.done(captured)
+    await expect(next).resolves.toMatchObject({ ok: true })
+  })
+
+  it('takes a live run’s bar away when macOS hasn’t let the driver act (issue 2401)', async () => {
+    const run = runTalkClick({ text: 'scroll down', app: 'Fixture', mode: 'live' }, target())
+    await tick()
+    expect(pcControlState().active).not.toBeNull()
+    drive.runs[0]!.done({ ok: false, code: 'needs_permission', message: 'Turn on Cua Driver.' })
+    await expect(run).resolves.toMatchObject({ ok: false, code: 'needs_permission', message: 'Turn on Cua Driver.' })
+    expect(pcControlState().active).toBeNull()
+  })
+
+  it('is busy while a bot’s ask is open, and runs once the ask is denied', async () => {
+    const ask = askPc(request('s50'))
+    await tick()
+    const window = target()
+    await expect(runTalkClick({ text: 'scroll down', app: 'Fixture' }, window)).resolves.toMatchObject({
+      ok: false, code: 'busy', message: 'A agent is waiting for your answer.'
+    })
+    expect(drive.runs).toEqual([])
+    windows[0].navigate('conduit-ask://deny')
+    await expect(ask).resolves.toBe('denied')
+    await tick()
+    const run = runTalkClick({ text: 'scroll down', app: 'Fixture' }, window)
+    await tick()
+    drive.runs[0]!.done(captured)
+    await expect(run).resolves.toMatchObject({ ok: true, mode: 'dry-run' })
   })
 })

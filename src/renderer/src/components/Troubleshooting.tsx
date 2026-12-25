@@ -35,7 +35,7 @@ export function Troubleshooting({
       <h1>{topicName(topic)}</h1>
       <p>
         {topic === 'network'
-          ? t('Pick how Conduit should reach your self-hosted Hermes dashboard, then check what that way needs.')
+          ? t('Pick how CollaborativeIA should reach your self-hosted Hermes dashboard, then check what that way needs.')
           : topic === 'tls'
             ? t('Checks for HTTPS and certificate problems when connecting to your dashboard.')
             : t('Checks for Cloudflare Access service-token problems when connecting to your dashboard.')}

@@ -26,7 +26,7 @@ export function headerIssue(name: string, value: string): string | null {
   const trimmed = name.trim()
   if (!trimmed) return t('Enter a header name.')
   if (!TOKEN.test(trimmed)) return `${trimmed}: ${t('This isn’t a valid header name. Use letters, digits, and dashes.')}`
-  if (RESERVED.has(trimmed.toLowerCase())) return `${trimmed}: ${t("Conduit manages this header itself, so it can't be set here.")}`
+  if (RESERVED.has(trimmed.toLowerCase())) return `${trimmed}: ${t("CollaborativeIA manages this header itself, so it can't be set here.")}`
   if (/[\r\n\0]/.test(value)) return t("Header values can't contain line breaks.")
   return null
 }

@@ -140,21 +140,21 @@ export function HermesCallSettings({ profile, onNewChat }: { profile?: string; o
       {state === 'loading' ? <p className="meta settings-caption">{t('Loading call settings…')}</p> : null}
       {state === 'failed' ? <p className="meta settings-caption">{t("Couldn't read Hermes' call settings.")}</p> : null}
       {state === 'unsupported' ? (
-        <p className="meta settings-caption">{t('The Conduit plugin on your Hermes host needs an update for calls from Hermes.')}</p>
+        <p className="meta settings-caption">{t('The CollaborativeIA plugin on your Hermes host needs an update for calls from Hermes.')}</p>
       ) : null}
       {status && draft ? (
         <>
           {toggle('calls.enabled', t('Hermes can call me'), draft.enabled, on => change({ enabled: on }), !status.canRing)}
           <p className="meta settings-caption">
             {t(
-              "When a job you asked about is done, Hermes calls you so you can talk it through. Conduit rings on this computer while it's open, and your iPhone rings too if you use Conduit there."
+              "When a job you asked about is done, Hermes calls you so you can talk it through. CollaborativeIA rings on this computer while it's open, and your iPhone rings too if you use CollaborativeIA there."
             )}
           </p>
           {!status.canRing ? (
             <p className="meta settings-caption">
-              {t('Turn on notifications for this profile in Conduit on your iPhone first, in Settings under Notifications: Hermes calls you through them.')}{' '}
+              {t('Turn on notifications for this profile in CollaborativeIA on your iPhone first, in Settings under Notifications: Hermes calls you through them.')}{' '}
               <a className="link" href={APP_STORE_URL} target="_blank" rel="noreferrer">
-                {t('Get Conduit on iPhone')}
+                {t('Get CollaborativeIA on iPhone')}
               </a>
             </p>
           ) : null}
@@ -180,7 +180,7 @@ export function HermesCallSettings({ profile, onNewChat }: { profile?: string; o
                 </p>
               ) : test.state === 'unreadable' ? (
                 <p className="meta settings-caption" role="status">
-                  {t("Hermes answered in a way this version of Conduit doesn't understand. Update Conduit and try again.")}
+                  {t("Hermes answered in a way this version of CollaborativeIA doesn't understand. Update CollaborativeIA and try again.")}
                 </p>
               ) : null}
             </>
@@ -202,7 +202,7 @@ export function HermesCallSettings({ profile, onNewChat }: { profile?: string; o
                     </button>
                   </div>
                   <p className="meta settings-caption">
-                    {t('Opens a new chat with “{prompt}” ready to send. Send it, and Conduit rings when Hermes replies.', { prompt: testCallPrompt() })}
+                    {t('Opens a new chat with “{prompt}” ready to send. Send it, and CollaborativeIA rings when Hermes replies.', { prompt: testCallPrompt() })}
                   </p>
                 </>
               ) : null}
@@ -252,11 +252,25 @@ export function HermesCallSettings({ profile, onNewChat }: { profile?: string; o
                 <>
                   {toggle('calls.alerts', t('Call about approvals and questions'), draft.alerts, on => change({ alerts: on }))}
                   <p className="meta settings-caption">
-                    {draft.alerts && draft.quiet_at_screen
+                    {draft.alerts && draft.ring_near_expiry
+                      ? draft.quiet_at_screen
+                        ? t('Hermes calls when a question has waited for you, shortly before an approval times out, or when a request fails. In a live call you can answer out loud.')
+                        : t('Hermes calls when a question has waited a minute, shortly before an approval times out, or when a request fails. In a live call you can answer out loud.')
+                      : draft.alerts && draft.quiet_at_screen
                       ? t('Hermes calls when it has waited for your OK or an answer, or when a request fails. In a live call you can answer out loud.')
                       : t(
                           'Hermes calls when it has waited a minute for your OK or an answer, or when a request fails. In a live call you can answer out loud.'
                         )}
+                  </p>
+                </>
+              ) : null}
+              {draft.alerts && draft.ring_near_expiry !== undefined ? (
+                <>
+                  {toggle('calls.ringNearExpiry', t('Ring about approvals just before they expire'), draft.ring_near_expiry, on => change({ ring_near_expiry: on }))}
+                  <p className="meta settings-caption">
+                    {t(
+                      "An approval nobody has answered calls five minutes before it times out, or after 1 hour 50 minutes if that's sooner, instead of soon after it's raised. With a timeout of six minutes or less, nothing changes."
+                    )}
                   </p>
                 </>
               ) : null}
@@ -265,7 +279,7 @@ export function HermesCallSettings({ profile, onNewChat }: { profile?: string; o
                   {toggle('calls.quietAtScreen', t("Wait while I'm at a screen"), draft.quiet_at_screen, on => change({ quiet_at_screen: on }))}
                   <p className="meta settings-caption">
                     {t(
-                      "When this is on, Hermes waits longer before calling, up to 10 minutes, while you're talking to it in Hermes Desktop, the dashboard or a terminal, or have the chat open in Conduit, and a failed request there only sends a notification."
+                      "When this is on, Hermes waits longer before calling, up to 10 minutes, while you're talking to it in Hermes Desktop, the dashboard or a terminal, or have the chat open in CollaborativeIA, and a failed request there only sends a notification."
                     )}
                   </p>
                 </>
