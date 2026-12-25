@@ -35,7 +35,7 @@ export interface SectionRailProps {
   inboxAvailable?: boolean
   /** Whether a dashboard in reach keeps Live Pages; the section stands in the rail only then. */
   pagesAvailable?: boolean
-  /** Conduit Studio's opt-in: off, Studio leaves the rail and its line in this menu points to Settings. */
+  /** CollaborativeIA Studio's opt-in: off, Studio leaves the rail and its line in this menu points to Settings. */
   studioOn?: boolean
   /** The Workbench's switch: off, Code leaves the rail and its line in this menu points to Settings. */
   workbenchOn?: boolean

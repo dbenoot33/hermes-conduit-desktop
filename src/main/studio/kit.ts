@@ -7,7 +7,7 @@
  */
 export const KIT_FILE = 'studio-kit.ts'
 
-export const KIT_SOURCE = `// Conduit Studio scene hook. Written by Conduit (studio_kit); safe to commit.
+export const KIT_SOURCE = `// CollaborativeIA Studio scene hook. Written by Conduit (studio_kit); safe to commit.
 // Call once the scene's timeline exists:
 //   attachStudio({ dur: 12, seek: t => { tl.pause().time(t, false) }, tl, w: 1920, h: 1080 })
 // dur: seconds. seek(t) must draw the frame at t seconds exactly, every time (no wall clock); return

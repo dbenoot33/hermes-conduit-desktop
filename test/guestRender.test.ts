@@ -19,11 +19,11 @@ describe('guest screens', () => {
     const html = renderToStaticMarkup(createElement(GuestJoinCard as never, {
       preview: { ownerName: 'Eric', bots: [{ id: 'f', name: 'Furina' }, { id: 'z', name: 'Zhongli' }], expired: false, alreadyJoined: false },
     }))
-    expect(html).toContain('Eric is sharing 2 bots with you')
+    expect(html).toContain('Eric is sharing 2 agents with you')
     expect(html).toContain('Zhongli')
     expect(html).toContain('Only join if you trust who runs Hermes.')
     expect(html).toContain('Guest Access is for family members who trust each other.')
-    expect(html).toContain('Private keeps your chats out of the host&#x27;s chat list in Conduit.')
+    expect(html).toContain('Private keeps your chats out of the host&#x27;s chat list in CollaborativeIA.')
     expect(html).toContain('The host administrator can still read messages and files their machine processes.')
     expect(html).toContain('If the host uses a hosted AI model, its provider may also process what you send.')
     expect(html).not.toContain('read anything you send them')
@@ -92,7 +92,7 @@ describe('guest screens', () => {
       row: { chat: 'c', bot: 'f', text: 'Hi', sentAt: 0, retryOf: null, gone: false, snapshot }, bot: { id: 'f', name: 'Furina' }, now: 0, retried: false,
       onRetry: () => {}, onCheckAgain: () => {}, onAnswer: () => {},
     }))
-    expect(html).toContain('This message didn&#x27;t reach the bot. Retry to send it again.')
+    expect(html).toContain('This message didn&#x27;t reach the agent. Retry to send it again.')
     expect(html).not.toContain('This reply didn&#x27;t finish.')
     expect(html).toContain('>Retry<')
   })
@@ -129,7 +129,7 @@ describe('guest screens', () => {
       owners: [{ inbox: 'i', ownerName: 'Eric', guestName: 'Mei', guestId: 'g', bots: [], joined: true, features: [], notify: true }],
       onJoinAnother: () => undefined,
     }))
-    expect(html).toContain('Ask Eric to remove or replace a bot, or send you a fresh invite.')
+    expect(html).toContain('Ask Eric to remove or replace an agent, or send you a fresh invite.')
     expect(html).not.toContain('Furina')
   })
 })

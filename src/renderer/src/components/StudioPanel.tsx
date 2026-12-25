@@ -1,5 +1,5 @@
 /**
- * Conduit Studio beside a bot's chat (Eric, 2026-12-09: the dedicated window,
+ * CollaborativeIA Studio beside a bot's chat (Eric, 2026-12-09: the dedicated window,
  * and a compact form beside the chat). The production the bot works on: its
  * Working Cut to watch, who is doing what, what Studio did last, and a note on
  * the frame on screen that goes to the bot at once. Everything else (the

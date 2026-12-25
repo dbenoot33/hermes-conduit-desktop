@@ -24,7 +24,7 @@ describe('guest copy', () => {
 
   it('join card copy for one and many bots', () => {
     expect(sharingTitle('Eric', [furina])).toBe('Eric is sharing Furina with you')
-    expect(sharingTitle('Eric', [furina, { id: 'z', name: 'Zhongli' }])).toBe('Eric is sharing 2 bots with you')
+    expect(sharingTitle('Eric', [furina, { id: 'z', name: 'Zhongli' }])).toBe('Eric is sharing 2 agents with you')
     expect(sharingTitle(null, [furina])).toBe('Your host is sharing Furina with you')
     expect(ownerLabel('  ')).toBe('Your host')
   })
@@ -43,15 +43,15 @@ describe('guest copy', () => {
 
   it('a stale bot asks the owner to repair it or send a fresh invite, not setup or network', () => {
     expect(joinErrorMessage('stale_bot', 'Eric'))
-      .toBe('One of the bots in this invite is no longer available. Ask Eric to remove or replace it, or send a fresh invite.')
+      .toBe('One of the agents in this invite is no longer available. Ask Eric to remove or replace it, or send a fresh invite.')
     expect(joinErrorMessage('stale_bot', 'Eric')).not.toContain('Set up')
     expect(joinErrorMessage('stale_bot', 'Eric')).not.toContain('Check your connection')
     expect(refusal('stale_bot', 'Furina'))
       .toBe('Furina is no longer available. Ask whoever shared it to remove or replace it, or send you a fresh invite.')
     expect(requestErrorMessage('stale_bot', 'Furina', 'Eric'))
       .toBe('Furina is no longer available. Ask whoever shared it to remove or replace it, or send you a fresh invite.')
-    expect(noBotsSharedNote('Eric')).toBe('Ask Eric to remove or replace a bot, or send you a fresh invite.')
-    expect(noBotsSharedAnyNote()).toBe('Ask the owner to remove or replace a agent, or send you a fresh invite.')
+    expect(noBotsSharedNote('Eric')).toBe('Ask Eric to remove or replace an agent, or send you a fresh invite.')
+    expect(noBotsSharedAnyNote()).toBe('Ask the owner to remove or replace an agent, or send you a fresh invite.')
   })
 
   it('unreadable storage, a failed save and a join on its way each say so', () => {
@@ -123,7 +123,7 @@ describe('guest copy', () => {
 
   it('revoked copy for one and many bots', () => {
     expect(revokedTitle({ owner: 'i', ownerName: 'Eric', bots: ['Furina'] })).toBe('Eric stopped sharing Furina')
-    expect(revokedTitle({ owner: 'i', ownerName: 'Eric', bots: ['Furina', 'Zhongli'] })).toBe('Eric stopped sharing their bots with you')
+    expect(revokedTitle({ owner: 'i', ownerName: 'Eric', bots: ['Furina', 'Zhongli'] })).toBe('Eric stopped sharing their agents with you')
   })
 
   it('a chat draws every turn this computer sent to it, from any window, until the page holds it', () => {

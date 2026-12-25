@@ -353,12 +353,12 @@ export interface ConduitApi {
   setAppLock(on: boolean): Promise<boolean>
   askHostAtLaunch(): Promise<boolean>
   setAskHostAtLaunch(on: boolean): Promise<boolean>
-  /** Conduit Studio's opt-in (Settings › Browser & this computer): off, its window, server and FFmpeg search don't start. */
+  /** CollaborativeIA Studio's opt-in (Settings › Browser & this computer): off, its window, server and FFmpeg search don't start. */
   studioOn(): Promise<boolean>
   setStudioOn(on: boolean): Promise<boolean>
   /** Studio's video encoder now (GPU NVENC or CPU), and the reason when it fell back to CPU. */
   studioEncoder(): Promise<VideoEncoding>
-  /** Settings › Conduit Studio: Auto (GPU when it can encode), GPU (NVENC) or CPU. */
+  /** Settings › CollaborativeIA Studio: Auto (GPU when it can encode), GPU (NVENC) or CPU. */
   setStudioEncoder(preference: EncoderPreference): Promise<VideoEncoding>
   /** The coding Workbench's opt-in (Settings › Browser & this computer): off, the Workbench and the rail's Code are gone. */
   workbenchOn(): Promise<boolean>
@@ -784,7 +784,7 @@ export interface ConduitApi {
   naturalScroll(): Promise<boolean>
   /** Updates the sections the Mac's View menu binds to ⌘1–⌘7, in rail order. */
   setRailSections(sections: readonly RailSection[]): void
-  /** Opens Conduit Studio's window (Studio in the rail; src/main/studio), on a production when named. */
+  /** Opens CollaborativeIA Studio's window (Studio in the rail; src/main/studio), on a production when named. */
   openStudio(productionId?: string): void
   /** The Studio production a Hermes bot works on now, for the Studio tab beside its chat; null when none. */
   studioBeside(host: string, profile: string): Promise<StudioView | null>
@@ -856,7 +856,7 @@ export type MenuAction =
   | 'live-call-here'
   /** To a call window: the main window started a call, which takes the microphone. */
   | 'end-call'
-  /** Conduit Studio asked for while it is off: Settings, on its switch. */
+  /** CollaborativeIA Studio asked for while it is off: Settings, on its switch. */
   | 'studio-settings'
 
 export interface OpenChatRequest {
@@ -917,7 +917,7 @@ export interface ChatWindowRequest {
   host?: string
   /** Shown in the main window's chat pane rather than a window of its own: another combined dashboard's chat, opened in place. */
   docked?: boolean
-  /** Docked in Conduit Studio's Room, a bot's chat for a film: shown with no header, since the Room names the bot and the film. */
+  /** Docked in CollaborativeIA Studio's Room, a bot's chat for a film: shown with no header, since the Room names the bot and the film. */
   studio?: boolean
   /** Words the message box starts with (a Pulse card's Do it). */
   draft?: string

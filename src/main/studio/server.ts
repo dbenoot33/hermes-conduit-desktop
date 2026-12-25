@@ -81,7 +81,7 @@ const MIME: Record<string, string> = {
 }
 
 export const STUDIO_INSTRUCTIONS =
-  'Conduit Studio: the person directing watches your scene live and sends changes on exact frames, often several at once. When told Studio changes are waiting, call studio_notes. Close each with studio_ack; ask or answer on a note with studio_reply. Use studio_kit once to add the scene hook, studio_publish and studio_fetch for the shared shelf.'
+  'CollaborativeIA Studio: the person directing watches your scene live and sends changes on exact frames, often several at once. When told Studio changes are waiting, call studio_notes. Close each with studio_ack; ask or answer on a note with studio_reply. Use studio_kit once to add the scene hook, studio_publish and studio_fetch for the shared shelf.'
 
 /** A time in a scene: the clip's own frames as { value, rate }, or a number of frames at the Cut's rate. */
 const TIME = { type: ['number', 'object'], properties: { value: { type: 'number' }, rate: { type: 'number' } } } as const
@@ -145,7 +145,7 @@ export const STUDIO_TOOLS = [
   {
     name: 'studio_join',
     description:
-      'Join a Conduit Studio production (done by the first Studio call; call again after a restart): the one named by production, else the one this folder belongs to, else the one open in Studio. Your later calls stay with it. Returns the brief: what the production is, how the person sees your work, and the rules. When the person asks you to make a video here and no production is open for this folder, call it with start=true to start one; it shows in their Studio at once.',
+      'Join a CollaborativeIA Studio production (done by the first Studio call; call again after a restart): the one named by production, else the one this folder belongs to, else the one open in Studio. Your later calls stay with it. Returns the brief: what the production is, how the person sees your work, and the rules. When the person asks you to make a video here and no production is open for this folder, call it with start=true to start one; it shows in their Studio at once.',
     inputSchema: { type: 'object', properties: { production: { type: 'string', description: 'the name of the production to join, as Studio shows it' }, start: { type: 'boolean', description: 'start a production in your working folder if there is none' }, title: { type: 'string', description: 'the production’s name, when starting one' } } }
   },
   {
@@ -553,7 +553,7 @@ export class StudioServer {
           this.server = null
           throw e
         }
-        console.warn(`Conduit Studio: couldn't write its address to ${file}:`, (e as Error).message)
+        console.warn(`CollaborativeIA Studio: couldn't write its address to ${file}:`, (e as Error).message)
       }
     })
     return this.port
@@ -750,8 +750,8 @@ export class StudioServer {
       if (!p)
         throw new Error(
           named
-            ? `No Conduit Studio production is called "${named}". Join with start=true and that title to start it, or ask the person which one.`
-            : 'No Conduit Studio production is open. Join with start=true and a title to start one when the person asks you to, or ask them to open one in Studio.'
+            ? `No CollaborativeIA Studio production is called "${named}". Join with start=true and that title to start it, or ask the person which one.`
+            : 'No CollaborativeIA Studio production is open. Join with start=true and a title to start one when the person asks you to, or ask them to open one in Studio.'
         )
       return p
     }
@@ -763,17 +763,17 @@ export class StudioServer {
     // a name goes first, as for a bot; start=true only starts one when no production has that name
     const byName = named ? this.hub.byTitle(named) : undefined
     let p = byName ?? (info.production ? this.hub.byId(info.production) : ((kept && name !== 'studio_join' ? this.hub.byId(kept) : undefined) ?? this.hub.forAgent(info)))
-    if (named && !byName && a.start !== true) throw new Error(`No Conduit Studio production is called "${named}". Ask the person which one, or join without a name for the one open in Studio.`)
+    if (named && !byName && a.start !== true) throw new Error(`No CollaborativeIA Studio production is called "${named}". Ask the person which one, or join without a name for the one open in Studio.`)
     const near = p && cwd0 && !relative(p.folder, cwd0).startsWith('..')
     if (name === 'studio_join' && a.start === true && !byName && cwd0 && !near) p = this.hub.start(cwd0, str('title') ?? named)
     // a name nothing answers to never lands the agent quietly in the folder's production instead
     else if (named && !byName && str('production'))
       throw new Error(
         near
-          ? `No Conduit Studio production is called "${named}", and this folder already belongs to "${p!.title}". Join that one by its name, or start yours from a folder of its own.`
-          : `No Conduit Studio production is called "${named}", and there's no folder to start it in. Ask the person which one, or start it from the folder it should live in.`
+          ? `No CollaborativeIA Studio production is called "${named}", and this folder already belongs to "${p!.title}". Join that one by its name, or start yours from a folder of its own.`
+          : `No CollaborativeIA Studio production is called "${named}", and there's no folder to start it in. Ask the person which one, or start it from the folder it should live in.`
       )
-    if (!p) throw new Error('No Conduit Studio production is open for this folder. Call studio_join with start=true to start one here, or ask the person to open the folder in Conduit Studio.')
+    if (!p) throw new Error('No CollaborativeIA Studio production is open for this folder. Call studio_join with start=true to start one here, or ask the person to open the folder in CollaborativeIA Studio.')
     if (name === 'studio_join') this.chose.set(who, p.id)
     return p
   }
@@ -1024,7 +1024,7 @@ addEventListener('message', e => {
  */
 function answer(res: ServerResponse, file: string, start = 0, end = Infinity): void {
   pipeline(createReadStream(file, { start, end }), res, e => {
-    if (e && e.code !== 'ERR_STREAM_PREMATURE_CLOSE') console.warn(`Conduit Studio: ${basename(file)} stopped partway:`, e.message)
+    if (e && e.code !== 'ERR_STREAM_PREMATURE_CLOSE') console.warn(`CollaborativeIA Studio: ${basename(file)} stopped partway:`, e.message)
   })
 }
 

@@ -118,7 +118,7 @@ describe('a bot’s chat for a film', () => {
     // made with no turn: the person starts it from the Room
     expect(calls.some(c => c.method === 'prompt.submit')).toBe(false)
     const claude: Agent = { id: 'cc-1', name: 'Claude', kind: 'claude-code', joined: 1, lastCall: 1 }
-    await expect(chats.ensure(production(claude), claude)).rejects.toThrow(/Hermes bot/)
+    await expect(chats.ensure(production(claude), claude)).rejects.toThrow(/Hermes agent/)
   })
 
   it('on a gateway that owns its sessions (Hermes 1.0), makes the chat with only its create fields and hands over in a hidden first turn', async () => {
@@ -210,7 +210,7 @@ describe('the Bot Chat hearing where a film stands', () => {
     const a = { ...nahida(), chat: 'film-1' }
     const p = production(a)
     expect(await chats.moved(p, a)).toBe(false)
-    expect(p.logs.filter(l => l.includes("Nahida's Bot Chat didn't get Studio's note"))).toHaveLength(1)
+    expect(p.logs.filter(l => l.includes("Nahida's Agent Chat didn't get Studio's note"))).toHaveLength(1)
     // every note and Room opening reaches the bot: no new try, no new log line
     for (let i = 0; i < 5; i++) await chats.ensure(p, a)
     await settle()

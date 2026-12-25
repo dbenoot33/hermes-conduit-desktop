@@ -22,7 +22,7 @@ const JOIN_PRIVACY = "Guest Access is for family members who trust each other. P
 const SHARE_RISK = 'Guest Access is for family members who trust each other. You can still read messages and files your Hermes processes, even in Private chats. If your Hermes uses a hosted AI model, its provider may also process what Mei sends.'
 const SHARED_WARNING = 'One Furina for both of you. Mei sees all your chats with Furina, including every past one, and you see theirs.'
 const SHARED_MANY = 'Mei can see all your chats with these agents, including past ones. You can see theirs too.'
-const PRIVATE_WARNING = "Mei starts fresh with their own chats. Your chats with Furina stay yours, and you don't see theirs in Conduit."
+const PRIVATE_WARNING = "Mei starts fresh with their own chats. Your chats with Furina stay yours, and you don't see theirs in CollaborativeIA."
 const PERMISSIONS = "Mei can do what Furina's permissions allow, on your Hermes and your keys."
 const PERMISSIONS_MANY = "Mei can do what these agents' permissions allow, on your Hermes and your keys."
 

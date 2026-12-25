@@ -63,7 +63,7 @@ describe('notifications', () => {
   })
 
   it("says which bot replied in its Bot Chat, which Hermes titles the same for every bot", () => {
-    const chat = { storedId: 's', title: 'Bot Chat', bot: 'Herta' }
+    const chat = { storedId: 's', title: 'Agent Chat', bot: 'Herta' }
     expect(turnNotification('l', { text: '', status: 'complete' }, chat)).toMatchObject({ title: 'Herta', body: 'Replied.' })
     expect(requestNotification({ id: 'r', method: 'approval', sessionId: 'l', params: { description: 'x' }, receivedAt: 0 }, chat).title).toBe('Needs your OK · Herta')
     expect(placedNotification({ title: 'Herta', body: 'Done.', tag: 't' }, 'W3 · Fix the export', chat).title).toBe('W3 · Fix the export · Herta')

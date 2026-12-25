@@ -21,7 +21,7 @@ export function chatWindowTitle(chat: string, bot?: string): string {
 /** The main window's title: the chat it shows, so time trackers and window lists can tell chats apart. */
 export function mainWindowTitle(chat: string): string {
   const name = chat.trim()
-  return name && name !== 'CollaborativeIA' ? `${name} · Conduit` : 'CollaborativeIA'
+  return name && name !== 'CollaborativeIA' ? `${name} · CollaborativeIA` : 'CollaborativeIA'
 }
 
 /**

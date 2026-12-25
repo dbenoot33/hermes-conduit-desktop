@@ -84,7 +84,7 @@ export function GuestApp({ owners, insideFullApp = false, onClose, onConnectOwn,
             onClosed={() => setOpen(now => now?.kind === 'chat' && now.key === open.key && now.owner === open.owner ? null : now)} />
         ) : (
           <div className="guest-empty"><p className="hint">{owners.some((o) => o.joined && o.bots.length)
-            ? t('Pick a agent to chat with.')
+            ? t('Pick an agent to chat with.')
             : owners.some((o) => o.joined) ? noBotsSharedAnyNote() : t('Finishing your join…')}</p></div>
         )}
       </main>

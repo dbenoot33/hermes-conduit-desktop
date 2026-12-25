@@ -1,6 +1,6 @@
 /**
  * The films Studio knows on one machine: Home's list (registry.json), the ones open now, and how an agent's call finds
- * its film. Conduit's main process (index.ts) and the engine on a Hermes host (Conduit Studio on iPhone, stage 3) keep
+ * its film. Conduit's main process (index.ts) and the engine on a Hermes host (CollaborativeIA Studio on iPhone, stage 3) keep
  * films the same way; only what makes a production and what follows an open differ, and they come in as deps.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'

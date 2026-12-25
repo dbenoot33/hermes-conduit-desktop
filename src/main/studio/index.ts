@@ -1,5 +1,5 @@
 /**
- * Conduit Studio in the main process: the productions the person opened
+ * CollaborativeIA Studio in the main process: the productions the person opened
  * (registry.json in Conduit's data folder), FFmpeg, the local server agents
  * reach through the MCP bridge, and the Studio window.
  *

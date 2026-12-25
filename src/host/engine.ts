@@ -1,5 +1,5 @@
 /**
- * Conduit Studio's engine on the person's own Hermes host (Conduit Studio on iPhone, stage 3): the films a bot makes
+ * CollaborativeIA Studio's engine on the person's own Hermes host (CollaborativeIA Studio on iPhone, stage 3): the films a bot makes
  * there live there, so the phone directs them, and new cuts get made, with the person's computer off. A film lives where
  * its footage is made, on the person's computer or their own host, never a service outside their machines (Eric,
  * 2026-12-14).
@@ -293,7 +293,7 @@ export class HostEngine {
           mkdirSync(aside, { recursive: true })
           if (existsSync(folder)) renameSync(folder, join(aside, `${basename(folder)}-${Date.now()}`))
         } catch (e) {
-          if (!pending) console.warn(`Conduit Studio engine: ${entry?.title ?? id} moved away, but its folder stayed for now:`, (e as Error).message)
+          if (!pending) console.warn(`CollaborativeIA Studio engine: ${entry?.title ?? id} moved away, but its folder stayed for now:`, (e as Error).message)
           left = folder
         }
       }
@@ -301,7 +301,7 @@ export class HostEngine {
         if (left) writeFileSync(file, JSON.stringify({ film: id, folder: left }))
         else rmSync(file, { force: true })
       } catch (e) {
-        console.warn(`Conduit Studio engine: the release of ${entry?.title ?? id} couldn’t be noted:`, (e as Error).message)
+        console.warn(`CollaborativeIA Studio engine: the release of ${entry?.title ?? id} couldn’t be noted:`, (e as Error).message)
       }
     }
   }

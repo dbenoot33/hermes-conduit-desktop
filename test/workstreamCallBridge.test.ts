@@ -197,7 +197,7 @@ describe('a call kept with a workstream’s chat sends requests into that workst
     })
     await settle()
     expect(homeSends).toEqual([])
-    expect(said).toContain("didn't reach the bot")
+    expect(said).toContain("didn't reach the agent")
     view.unmount()
   })
 
@@ -246,7 +246,7 @@ describe('a call kept with a workstream’s chat sends requests into that workst
     })
     await settle()
     expect(waitingPicture).toBeTruthy()
-    expect(said).toContain("didn't reach the bot")
+    expect(said).toContain("didn't reach the agent")
     expect(said).not.toContain('picture didn’t go')
     view.unmount()
   })

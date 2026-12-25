@@ -121,7 +121,7 @@ export function GuestJoin({ initialText = '', onCancel, onJoined }: {
           <GuestJoinCard preview={preview} />
         ) : (
           <>
-            <p>{t("Someone shared a agent with you? Paste the invite they sent you. You don't need a Hermes of your own.")}</p>
+            <p>{t("Someone shared an agent with you? Paste the invite they sent you. You don't need a Hermes of your own.")}</p>
             <label className="field">
               {t('Invite')}
               <textarea

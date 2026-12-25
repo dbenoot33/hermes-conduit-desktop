@@ -90,7 +90,7 @@ describe('guest join card', () => {
     await act(async () => findButton(host, 'Join')!.click())
     await settle()
     const alert = host.querySelector('[role="alert"]')?.textContent ?? ''
-    expect(alert).toBe('One of the bots in this invite is no longer available. Ask Eric to remove or replace it, or send a fresh invite.')
+    expect(alert).toBe('One of the agents in this invite is no longer available. Ask Eric to remove or replace it, or send a fresh invite.')
     expect(alert).not.toContain('Set up')
     expect(alert).not.toContain('Check your connection')
     expect(findButton(host, 'Reset guest access')).toBeUndefined()

@@ -1,5 +1,5 @@
 /**
- * Conduit Studio's media work, all through FFmpeg: encoding a scene's frames,
+ * CollaborativeIA Studio's media work, all through FFmpeg: encoding a scene's frames,
  * assembling a Cut frame-exactly, one exact frame of a file, loudness for the
  * music lane. Kept free of Electron so it is tested on its own.
  *

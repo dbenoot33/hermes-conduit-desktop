@@ -1151,7 +1151,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
         />
       ) : null}
       <main className="chat chat-window-chat" ref={pane} aria-label={headerTitle}>
-        {/* in Conduit Studio's Room the Room names the bot and the film: no header (Eric, 2026-12-13) */}
+        {/* in CollaborativeIA Studio's Room the Room names the bot and the film: no header (Eric, 2026-12-13) */}
         {request.studio ? null : embedded ? (
           // In the main window's side panel: the same header, with the pane's own buttons (a workstream's Back to
           // the work list and Open Chat; the beside pane's Open in New Window, Swap and Close) in place of the

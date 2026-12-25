@@ -1,5 +1,5 @@
 /**
- * The films that live on the person's Hermes host (Conduit Studio on iPhone, stage 3): a film a Hermes bot starts
+ * The films that live on the person's Hermes host (CollaborativeIA Studio on iPhone, stage 3): a film a Hermes bot starts
  * there has its home there, where Studio's own engine (src/host) renders it with the PC off. Studio's window opens
  * them too, from Home's "On your Hermes host":
  *

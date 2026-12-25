@@ -1,5 +1,5 @@
 /**
- * How Studio's engine on a Hermes host reaches the Conduit plugin that started it (Conduit Studio on iPhone, stage 3):
+ * How Studio's engine on a Hermes host reaches the Conduit plugin that started it (CollaborativeIA Studio on iPhone, stage 3):
  * over the engine's stdin and stdout, one JSON object a line, never over the network, so the plugin's routes need no
  * key and nothing listens on a port. The plugin (hermes-conduit-notifier's studio_engine.py) runs each ask in its own
  * process and answers it by id:

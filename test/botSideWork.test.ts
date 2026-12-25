@@ -135,7 +135,7 @@ describe("a bot's workstreams in the Bots list", () => {
     expect(block('herta')).toBeNull()
     expect(names()).toEqual(['iPad build'])
     await search('nothing here')
-    expect(host.textContent).toContain('No bots match')
+    expect(host.textContent).toContain('No agents match')
   })
 
   it("follow the tiles for pinned bots, with the bot's face, and another dashboard's bots have theirs", async () => {

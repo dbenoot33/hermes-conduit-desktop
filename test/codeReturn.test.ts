@@ -43,8 +43,8 @@ it.each(['tab', 'timeline'])('returns to the chosen Code shell after viewing the
     expect(picked).toBeTruthy()
     const turn = via === 'timeline' ? 1 : 0
     render(false, turn)
-    if (!turn) select('Bot’s Commands')
-    expect(selected()).toBe('Bot’s Commands')
+    if (!turn) select('Agent’s Commands')
+    expect(selected()).toBe('Agent’s Commands')
     expect(input()).toBeNull()
     // Return before the next frame. The old input must regain focus.
     render(true, turn)
@@ -54,7 +54,7 @@ it.each(['tab', 'timeline'])('returns to the chosen Code shell after viewing the
     expect(document.activeElement).toBe(picked)
 
     render(false, turn)
-    expect(selected()).toBe('Bot’s Commands')
+    expect(selected()).toBe('Agent’s Commands')
     select('newest')
     render(true, turn)
     expect(selected()).toBe('newest')

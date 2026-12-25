@@ -819,7 +819,7 @@ const screenWindows: ScreenWindowSet<BrowserWindow> = new ScreenWindowSet(
 function chatWindowDashboards(): string[] {
   return shownHost ? [shownHost, ...keptHosts.wanted(shownHost)] : []
 }
-// Hermes bots reach Conduit Studio through their plugin on every dashboard Conduit is connected to (studio/hermes.ts).
+// Hermes bots reach CollaborativeIA Studio through their plugin on every dashboard Conduit is connected to (studio/hermes.ts).
 setStudioHermes({
   hosts: () => chatWindowDashboards(),
   link: host => (host === shownHost ? connection : keptHosts.connection(host))
@@ -2658,7 +2658,7 @@ if (!app.requestSingleInstanceLock()) {
       })
     })
     registerIpc()
-    // Conduit Studio is opt-in (Eric 2026-12-10): off, none of its services start
+    // CollaborativeIA Studio is opt-in (Eric 2026-12-10): off, none of its services start
     if (studioOn()) void startStudio().catch(e => console.error('CollaborativeIA Studio did not start:', e))
     watchDeviceReports(() => send(IPC.deviceReportsChanged, null))
     createWindow()

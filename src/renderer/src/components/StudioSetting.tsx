@@ -3,7 +3,7 @@ import { t } from '@shared/i18n'
 import type { EncoderPreference, VideoEncoding } from '@shared/studio'
 
 /**
- * Settings › Browser & this computer › Conduit Studio: a mode, on unless
+ * Settings › Browser & this computer › CollaborativeIA Studio: a mode, on unless
  * turned off here (Eric 2026-12-10; Studio's home has a tip pointing here).
  * Off, Studio's window, its local server for agents and its FFmpeg search
  * don't start, and it leaves the rail; the rail's menu and the Mac's File

@@ -935,7 +935,7 @@ function Shell({
   const [appsRequest, setAppsRequest] = useState<AppsRequest | null>(null)
   // The rail brand's Your Picture: Settings opens on Appearance, where it's chosen.
   const [appearanceRequest, setAppearanceRequest] = useState<number | null>(null)
-  // Conduit Studio's mode (on unless turned off), and an ask to show its switch in Settings (Studio asked for while off)
+  // CollaborativeIA Studio's mode (on unless turned off), and an ask to show its switch in Settings (Studio asked for while off)
   // starts on, as the setting does, so the rail doesn't drop Studio while the answer comes
   const [studioOn, setStudioOn] = useState(true)
   /** Settings asked for on an opt-in's switch (Studio's, the Workbench's) while it is off: the switch's settings id. */
@@ -2006,7 +2006,7 @@ function Shell({
   const panes = useMemo(() => pluginPanes(pluginContributions), [pluginContributions])
   const paneTitles = useMemo(() => Object.fromEntries(panes.map(pane => [paneTab(pane.key), pane.title])), [panes])
   const [paneOpen, setPaneOpen] = useState<string | null>(null)
-  // The bot's Conduit Studio production, in compact form beside its chat (Eric, 2026-12-09): a tab while it works on one.
+  // The bot's CollaborativeIA Studio production, in compact form beside its chat (Eric, 2026-12-09): a tab while it works on one.
   const [studioPanelOpen, setStudioPanelOpen] = useState(false)
   const studioView = useStudioBeside(section === 'chats' && !dockedChat ? (status.url ?? null) : null, selected.profile ?? 'default', studioOn)
   // The side panel's tabs (Eric, 2026-11-20, option C, softer): the bot's Work, In This Chat and the chat's Files, where the chat has them, one open at a time.

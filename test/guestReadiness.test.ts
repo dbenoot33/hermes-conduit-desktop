@@ -291,13 +291,13 @@ describe('owner readiness', () => {
     await click('.guest-owner-row')
     const note = () => document.querySelector('.guest-readiness-note')?.textContent ?? ''
     const switches = () => [...document.querySelectorAll<HTMLInputElement>('input[role=switch]')]
-    expect(note()).toContain('Set up another bot')
+    expect(note()).toContain('Set up another agent')
     expect(switches()[0]!.disabled).toBe(true)
     expect(switches()[1]!.disabled).toBe(true)
     expect(document.body.textContent).toContain('Set up')
     meiReady = true
     await click('.guest-readiness button:last-child')
-    expect(note()).toContain('Add a ready replacement bot')
+    expect(note()).toContain('Add a ready replacement agent')
     expect(switches()[0]!.disabled).toBe(false)
     await click('input[role=switch]', 0)
     expect(shared).toEqual(['default', 'mei'])
@@ -468,7 +468,7 @@ describe('owner readiness', () => {
     await click('.guest-owner-row')
     await settle()
     const note = document.querySelector('.guest-readiness-note')?.textContent ?? ''
-    expect(note).toContain('Add a ready replacement bot')
+    expect(note).toContain('Add a ready replacement agent')
     expect(note).toContain('remove this one')
     expect(note).toContain('revoke this guest’s access')
     const switches = () => [...document.querySelectorAll<HTMLInputElement>('input[role=switch]')]
@@ -530,7 +530,7 @@ describe('owner readiness', () => {
     await click('.guest-owner-row')
     await settle()
     const note = document.querySelector('.guest-readiness-note')?.textContent ?? ''
-    expect(note).toContain('Set up another bot')
+    expect(note).toContain('Set up another agent')
     expect(note).toContain('remove this one')
     expect(note).not.toContain('Add a bot to this host')
     expect(document.body.textContent).not.toContain('New Mei')

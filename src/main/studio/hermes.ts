@@ -1,5 +1,5 @@
 /**
- * Hermes bots in Conduit Studio. A bot calls the plugin's conduit_studio tool
+ * Hermes bots in CollaborativeIA Studio. A bot calls the plugin's conduit_studio tool
  * on its own Hermes; the plugin queues the call (hermes-conduit-notifier's
  * studio_store.py) and this relay, one long poll per dashboard Conduit is
  * connected to, takes it, runs it as the matching Studio tool for that bot
@@ -369,7 +369,7 @@ export class HermesRelay {
     try {
       await link.http('POST', `${BASE}/studio/result`, { computer: me.id, id: call.id, result: answer }, 60_000)
     } catch (e) {
-      console.warn('CollaborativeIA Studio: an answer to a agent did not arrive:', (e as Error).message)
+      console.warn('CollaborativeIA Studio: an answer to an agent did not arrive:', (e as Error).message)
     }
   }
 

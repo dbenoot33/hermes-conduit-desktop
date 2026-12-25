@@ -99,7 +99,7 @@ describe('guest Classic', () => {
         await f.hear('Dinner?')
         if (how === 'grant') f.grant.mockResolvedValue({ ok: false } as never)
         if (how !== 'refused') await f.render('my-turn', how === 'failed' ? 'failed' : 'done', 'text', 'busy')
-        expect(f.host.textContent).toContain(how === 'grant' ? 'Check bot access' : 'The reason is in the chat')
+        expect(f.host.textContent).toContain(how === 'grant' ? 'Check agent access' : 'The reason is in the chat')
         expect(f.speak).not.toHaveBeenCalled()
       } finally { await f.unmount() }
     }

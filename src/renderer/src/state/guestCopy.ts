@@ -104,9 +104,9 @@ export const requestErrorMessage = (code: string, bot: string, owner: string | n
 
 /** When an owner has no current bots to show: truthful repair or fresh-invite advice, never setup or network. */
 export const noBotsSharedNote = (owner: string | null) =>
-  t('Ask {owner} to remove or replace a agent, or send you a fresh invite.', { owner: ownerLabel(owner) })
+  t('Ask {owner} to remove or replace an agent, or send you a fresh invite.', { owner: ownerLabel(owner) })
 export const noBotsSharedAnyNote = () =>
-  t('Ask the owner to remove or replace a agent, or send you a fresh invite.')
+  t('Ask the owner to remove or replace an agent, or send you a fresh invite.')
 
 /** What each tool did in a reply that stopped short. */
 export const toolLines = (tools: readonly LostTool[], bot: string) => tools.map((tool) =>

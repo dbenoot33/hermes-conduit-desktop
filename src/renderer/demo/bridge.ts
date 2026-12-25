@@ -99,7 +99,7 @@ export function createDemoBridge(): ConduitApi {
     naturalScroll: async () => false,
     hotkey: async () => ({ accelerator: null, registered: false }),
     hostIsThisComputer: async () => false,
-    // Conduit Studio runs on a computer, not in a web page: its switch shows, and stays off
+    // CollaborativeIA Studio runs on a computer, not in a web page: its switch shows, and stays off
     studioOn: async () => false,
     setStudioOn: async () => false,
     studioEncoder: async () => ({ preference: 'auto' as const, encoder: 'libx264' as const, reason: null }),

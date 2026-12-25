@@ -66,7 +66,7 @@ const sharedPool = {
       provider: 'openrouter',
       entries: [
         { id: 'env1', index: 1, label: 'OPENROUTER_API_KEY', source: 'env:OPENROUTER_API_KEY', auth_type: 'api_key' },
-        { id: 's1', index: 2, label: 'Conduit (all profiles)', source: 'manual', auth_type: 'api_key' }
+        { id: 's1', index: 2, label: 'CollaborativeIA (all profiles)', source: 'manual', auth_type: 'api_key' }
       ]
     }
   ]
@@ -98,21 +98,21 @@ describe('buildEntries', () => {
     const own = buildEntries({
       env,
       sharedPool,
-      profilePool: { providers: [{ provider: 'openrouter', entries: [{ id: 'p1', index: 1, label: 'Conduit (this profile)', source: 'manual' }] }] },
+      profilePool: { providers: [{ provider: 'openrouter', entries: [{ id: 'p1', index: 1, label: 'CollaborativeIA (this profile)', source: 'manual' }] }] },
       onMainProfile: false
     })
     expect(keyState(byID(own).get('openrouter')!)).toBe('own')
     const copy = buildEntries({
       env,
       sharedPool,
-      profilePool: { providers: [{ provider: 'openrouter', entries: [{ id: 'old', index: 1, label: 'Conduit (all profiles)', source: 'manual' }] }] },
+      profilePool: { providers: [{ provider: 'openrouter', entries: [{ id: 'old', index: 1, label: 'CollaborativeIA (all profiles)', source: 'manual' }] }] },
       onMainProfile: false
     })
     expect(providerStatus(byID(copy).get('openrouter')!)).toBe('oldCopy')
     const copied = buildEntries({
       env,
       sharedPool,
-      profilePool: { providers: [{ provider: 'openrouter', entries: [{ id: 's1', index: 1, label: 'Conduit (all profiles)', source: 'manual' }] }] },
+      profilePool: { providers: [{ provider: 'openrouter', entries: [{ id: 's1', index: 1, label: 'CollaborativeIA (all profiles)', source: 'manual' }] }] },
       onMainProfile: false
     })
     expect(keyState(byID(copied).get('openrouter')!)).toBe('shared')
@@ -181,7 +181,7 @@ describe('ProviderService', () => {
     const service = new ProviderService(request, 'default', ['default', 'furina'])
     const entry = byID(buildEntries({ env, sharedPool, onMainProfile: true })).get('openrouter')!
     expect(await service.share(' sk-new ', entry)).toBe(true)
-    expect(calls[0]).toBe('POST /api/credentials/pool?profile=default {"provider":"openrouter","api_key":"sk-new","label":"Conduit (all profiles)"}')
+    expect(calls[0]).toBe('POST /api/credentials/pool?profile=default {"provider":"openrouter","api_key":"sk-new","label":"CollaborativeIA (all profiles)"}')
     expect(calls).toContain('DELETE /api/credentials/pool/openrouter/2?profile=default')
     expect(calls).toContain('DELETE /api/credentials/pool/openrouter/1?profile=furina')
     expect(calls.some(c => c.includes('pool/openrouter/1?profile=default'))).toBe(false)
@@ -201,7 +201,7 @@ describe('ProviderService', () => {
     ).get('anthropic')!
     expect(await service.override('sk-mine', entry)).toBe(true)
     expect(calls[0]).toContain('POST /api/credentials/pool?profile=nahida')
-    expect(calls[0]).toContain('"label":"Conduit (this profile)"')
+    expect(calls[0]).toContain('"label":"CollaborativeIA (this profile)"')
     expect(calls).toContain('DELETE /api/credentials/pool/anthropic/1?profile=nahida')
     expect(calls).toContain('DELETE /api/env?profile=nahida {"key":"ANTHROPIC_API_KEY","profile":"nahida"}')
   })

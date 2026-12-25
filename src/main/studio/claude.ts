@@ -1,5 +1,5 @@
 /**
- * Claude Code in Conduit Studio: Studio starts it itself, headless (`claude -p`, stream-json), in the production's
+ * Claude Code in CollaborativeIA Studio: Studio starts it itself, headless (`claude -p`, stream-json), in the production's
  * folder with Studio's MCP server as its only one. So a change the person sends reaches it at once: a turn of its
  * own, or the next turn once the one it is in ends (headless Claude Code can't be steered mid-turn).
  *
@@ -312,7 +312,7 @@ function save(dataDir: string, key: string, sessionId: string | null): void {
 /** The first words a Claude Code Studio starts gets. */
 export function claudeFirstPrompt(p: { title: string }, ask: string): string {
   return [
-    `You are working with the person in Conduit Studio on the production “${p.title}”, in this folder. They watch your work on Studio’s Stage and in the assembled Cut, and send you changes pinned to exact frames.`,
+    `You are working with the person in CollaborativeIA Studio on the production “${p.title}”, in this folder. They watch your work on Studio’s Stage and in the assembled Cut, and send you changes pinned to exact frames.`,
     'Call studio_join first: it gives you the brief and the rules. When told changes are waiting, call studio_notes, do them, and close each with studio_ack. The person reads this conversation in Studio’s Room and answers you here: talk to them in plain words. Answer a note’s thread with studio_reply, and suggest their calls with studio_suggest.',
     ask.trim() ? `The person asks: ${ask.trim()}` : 'Then say in one short line that you are ready, and stop until changes come.'
   ].join('\n\n')

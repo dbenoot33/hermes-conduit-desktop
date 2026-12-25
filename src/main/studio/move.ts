@@ -1,5 +1,5 @@
 /**
- * Moving a film between the person's computer and their Hermes host (Conduit Studio on iPhone, stage 4): a copy of
+ * Moving a film between the person's computer and their Hermes host (CollaborativeIA Studio on iPhone, stage 4): a copy of
  * its folder the person asks for, never automatic (hermes-conduit-notifier's studio_move.py has the routes). What both
  * ends share: which of the folder's files go, and the film's record made to fit its new place (its paths, and the
  * Hermes its bots are reached on), so it opens there as it was.

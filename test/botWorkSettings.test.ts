@@ -174,11 +174,11 @@ describe('Edit Bot > Work > Coordination watch budget', () => {
     expect(calls[0]).toMatchObject({ method: 'GET', host: HOST_A })
     expect(calls[0]!.path).toBe('/api/plugins/conduit_push/workstreams/settings?profile=worker')
     expect(page.container.textContent).toContain('Watch Budget')
-    expect(page.container.textContent).toContain('30 helper model reads and 12 Bot Chat wakeups per rolling hour.')
+    expect(page.container.textContent).toContain('30 helper model reads and 12 Agent Chat wakeups per rolling hour.')
     expect(page.container.textContent).toContain('High allows 120 reads and 48 wakeups')
     expect(page.container.textContent).toContain('helper model reading')
     expect(page.container.textContent).toContain('don’t cap total tokens or ordinary work completion updates')
-    expect(page.container.textContent).toContain('Bot Chat wakeups')
+    expect(page.container.textContent).toContain('Agent Chat wakeups')
     expect(page.container.textContent).toContain('tokens')
     expect(page.container.textContent).toContain('miss checks or delay alerts')
     expect(page.container.textContent).toContain('workstreams run at once')
@@ -192,7 +192,7 @@ describe('Edit Bot > Work > Coordination watch budget', () => {
     expect(posts()[0]).toMatchObject({ host: HOST_A })
     expect(posts()[0]!.path).toBe('/api/plugins/conduit_push/workstreams/settings?profile=worker')
     expect(trigger('Watch Budget')!.textContent).toContain('Economy')
-    expect(page.container.textContent).toContain('10 helper model reads and 4 Bot Chat wakeups per rolling hour.')
+    expect(page.container.textContent).toContain('10 helper model reads and 4 Agent Chat wakeups per rolling hour.')
 
     // Another setting's save does not carry watch_budget, and the budget stays shown.
     const automatic = [...page.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(
@@ -221,7 +221,7 @@ describe('Edit Bot > Work > Coordination watch budget', () => {
     expect(commits.filter(text => text.includes(warning))).toEqual([])
     expect(posts()).toHaveLength(0)
     expect(trigger('Watch Budget')!.textContent).toContain('Custom')
-    expect(page.container.textContent).toContain('45 helper model reads and 9 Bot Chat wakeups per rolling hour.')
+    expect(page.container.textContent).toContain('45 helper model reads and 9 Agent Chat wakeups per rolling hour.')
     const reads = page.container.querySelector('input[aria-label="Helper Model Reads"]')!
     const wakeups = page.container.querySelector('input[aria-label="Agent Chat Wakeups"]')!
     expect((reads as HTMLInputElement).value).toBe('45')
@@ -252,7 +252,7 @@ describe('Edit Bot > Work > Coordination watch budget', () => {
     expect(posts()).toHaveLength(2)
     expect(posts()[1]!.body).toEqual({ watch_budget: { reads: 50, wakeups: 9 } })
     expect(row.watch_budget).toEqual({ reads: 50, wakeups: 9 })
-    expect(page.container.textContent).toContain('50 helper model reads and 9 Bot Chat wakeups per rolling hour.')
+    expect(page.container.textContent).toContain('50 helper model reads and 9 Agent Chat wakeups per rolling hour.')
     expect(page.container.textContent).not.toContain(warning)
     expect(buttonWithText(page.container, 'Apply')!.disabled).toBe(true)
   })
@@ -294,7 +294,7 @@ describe('Edit Bot > Work > Coordination watch budget', () => {
     expect(posts()[0]!.body).toEqual({ watch_budget: { reads: 45, wakeups: 9 } })
     expect(Object.keys(posts()[0]!.body as object)).toEqual(['watch_budget'])
     expect(trigger('Watch Budget')!.textContent).toContain('Custom')
-    expect(page.container.textContent).toContain('45 helper model reads and 9 Bot Chat wakeups per rolling hour.')
+    expect(page.container.textContent).toContain('45 helper model reads and 9 Agent Chat wakeups per rolling hour.')
 
     await choose('Watch Budget', 'High')
     expect(posts()).toHaveLength(2)
@@ -386,7 +386,7 @@ describe('Edit Bot > Work > Coordination watch budget', () => {
     await choose('Watch Budget', 'Economy')
     expect(page.container.textContent).toContain('Couldn’t save that change. Try again.')
     expect(trigger('Watch Budget')!.textContent).toContain('Standard')
-    expect(page.container.textContent).toContain('30 helper model reads and 12 Bot Chat wakeups per rolling hour.')
+    expect(page.container.textContent).toContain('30 helper model reads and 12 Agent Chat wakeups per rolling hour.')
 
     // A legacy-shaped answer that omits the echoed pair is not a save either.
     serve({ [`${HOST_A}|worker`]: baseSettings() }, { legacy: true })

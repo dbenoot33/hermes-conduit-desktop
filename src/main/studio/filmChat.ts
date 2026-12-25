@@ -125,7 +125,7 @@ export class FilmChats {
     }
     const who = this.person()
     const handoff = [
-      `[Conduit Studio] This is your chat for the film "${p.title}" in Conduit Studio. ${who.charAt(0).toUpperCase() + who.slice(1)} talks to you here from Studio's Room, beside the film, and reads every reply you write here, so talk about the film in plain words.`,
+      `[CollaborativeIA Studio] This is your chat for the film "${p.title}" in CollaborativeIA Studio. ${who.charAt(0).toUpperCase() + who.slice(1)} talks to you here from Studio's Room, beside the film, and reads every reply you write here, so talk about the film in plain words.`,
       `It is a chat of its own for this film: it isn't a workstream and never counts toward your workstream limit. Studio sends you its notes and changes here. Use conduit_studio as before, joining with production "${p.title}" first. Notes pinned to a frame, a clip, a sound or an asset have threads of their own: answer one with conduit_studio action reply and its id.`,
       home
         ? earlier
@@ -243,13 +243,13 @@ export class FilmChats {
       p,
       a,
       'moved',
-      `Conduit Studio: work on the film "${p.title}" moved to its own chat${name ? `, "${name}"` : ''}. Studio's notes and changes for the film go there now.`
+      `CollaborativeIA Studio: work on the film "${p.title}" moved to its own chat${name ? `, "${name}"` : ''}. Studio's notes and changes for the film go there now.`
     )
   }
 
   /** Each bot's Bot Chat hears that the person approved a cut of the film. */
   async approved(p: ChatProduction & { filmChatAgents(): Agent[] }, cut: string, shots: number): Promise<void> {
-    const text = `Conduit Studio: the cut of "${p.title}" was approved in Studio (${shots === 1 ? '1 shot' : `${shots} shots`} newly approved).`
+    const text = `CollaborativeIA Studio: the cut of "${p.title}" was approved in Studio (${shots === 1 ? '1 shot' : `${shots} shots`} newly approved).`
     await Promise.all(p.filmChatAgents().map(a => this.botChatNote(p, a, `approved:${cut}`, text)))
   }
 

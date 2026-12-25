@@ -43,7 +43,7 @@ async function open() {
   const click = (label: string) =>
     act(async () => [...document.querySelectorAll<HTMLElement>('button, [role="option"]')].find(b => b.textContent?.trim() === label)!.click())
   const pickSage = async () => {
-    await act(async () => host.querySelector<HTMLElement>('.pulse-head [aria-label="Bot"]')!.click())
+    await act(async () => host.querySelector<HTMLElement>('.pulse-head [aria-label="Agent"]')!.click())
     await click('Sage')
   }
   return { host, click, pickSage }

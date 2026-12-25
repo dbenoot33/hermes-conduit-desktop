@@ -536,7 +536,7 @@ export class FilmMirror {
         const bytes = await readFile(out)
         await link.upload(`${at}/preview?computer=${computer}&f=${encodeURIComponent(w.key)}&mime=${encodeURIComponent(PROXY_MIME[kind])}`, new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) as Uint8Array<ArrayBuffer>)
       } catch (e) {
-        console.warn(`Conduit Studio: no phone copy of ${basename(w.src)}:`, (e as Error).message)
+        console.warn(`CollaborativeIA Studio: no phone copy of ${basename(w.src)}:`, (e as Error).message)
         continue
       }
       state = readMirror(film.data)

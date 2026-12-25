@@ -96,7 +96,7 @@ describe('moving a film', () => {
 
   it('fits its record to the new place: the folder’s paths, with that system’s separators, and the Hermes its bots are on', () => {
     const from = 'C:\\Users\\Micro\\Videos\\CollaborativeIA Studio\\Anime'
-    const text = JSON.stringify({ cuts: { working: { file: 'C:\\Users\\Micro\\Videos\\CollaborativeIA Studio\\Anime\\.conduit-studio\\cuts\\w.mp4' } }, other: 'c:/users/micro/videos/conduit studio/anime/clip.mov', near: 'C:\\Users\\Micro\\Videos\\CollaborativeIA Studio\\Anime 2\\x.mp4', words: 'Anime', agents: { a: { kind: 'hermes', host: 'https://pc' }, b: { kind: 'codex' } } })
+    const text = JSON.stringify({ cuts: { working: { file: 'C:\\Users\\Micro\\Videos\\CollaborativeIA Studio\\Anime\\.conduit-studio\\cuts\\w.mp4' } }, other: 'c:/users/micro/videos/collaborativeia studio/anime/clip.mov', near: 'C:\\Users\\Micro\\Videos\\CollaborativeIA Studio\\Anime 2\\x.mp4', words: 'Anime', agents: { a: { kind: 'hermes', host: 'https://pc' }, b: { kind: 'codex' } } })
     const s = JSON.parse(movedState(text, from, '/root/.hermes/studio/films/Anime', 'hermes-host'))
     expect(s.cuts.working.file).toBe('/root/.hermes/studio/films/Anime/.conduit-studio/cuts/w.mp4')
     expect(s.other).toBe('/root/.hermes/studio/films/Anime/clip.mov')

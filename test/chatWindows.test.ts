@@ -176,12 +176,12 @@ describe('chat windows of their own', () => {
     expect(chatWindowTitle('Nahida', 'Nahida')).toBe('Nahida')
     expect(chatWindowTitle('Trip plans')).toBe('Trip plans')
     expect(chatWindowTitle('  ', 'Nahida')).toBe('Nahida')
-    expect(chatWindowTitle('')).toBe('Conduit')
+    expect(chatWindowTitle('')).toBe('CollaborativeIA')
   })
   it('names the main window for the chat it shows, and plain Conduit without one', () => {
-    expect(mainWindowTitle('Trip plans')).toBe('Trip plans · Conduit')
-    expect(mainWindowTitle(' ')).toBe('Conduit')
-    expect(mainWindowTitle('Conduit')).toBe('Conduit')
+    expect(mainWindowTitle('Trip plans')).toBe('Trip plans · CollaborativeIA')
+    expect(mainWindowTitle(' ')).toBe('CollaborativeIA')
+    expect(mainWindowTitle('CollaborativeIA')).toBe('CollaborativeIA')
   })
   it('docks another dashboard’s group chat, a room it hosts or its copy, at the main window’s own page only', () => {
     const main = 'file:///app/index.html'

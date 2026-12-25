@@ -162,9 +162,9 @@ export const PLUGIN_CAPABILITIES_PATH = '/api/plugins/conduit_push/capabilities'
 
 /** Hermes' Bot Screen stream (RFB), admitted by a `display.observe` ticket. */
 export const DISPLAY_SOCKET_PATH = '/api/display/ws'
-/** A film's small copy for the phone, which Conduit Studio sends to the plugin (studio/mirror.ts). */
+/** A film's small copy for the phone, which CollaborativeIA Studio sends to the plugin (studio/mirror.ts). */
 export const STUDIO_PREVIEW_PATH = /^\/api\/plugins\/conduit_push\/studio\/films\/[A-Za-z0-9_-]{8,64}\/preview\?/
-/** A file the person sent from the phone for a film, which Conduit Studio downloads (studio/mirror.ts). */
+/** A file the person sent from the phone for a film, which CollaborativeIA Studio downloads (studio/mirror.ts). */
 export const STUDIO_PHONE_FILE_PATH = /^\/api\/plugins\/conduit_push\/studio\/films\/[A-Za-z0-9_-]{8,64}\/upload\/[A-Za-z0-9_-]{8,64}\?/
 /** A film that lives on the Hermes host: its files at full quality, which Studio's window plays (studio/hostFilms.ts). */
 export const STUDIO_HOST_FILE_PATH = /^\/api\/plugins\/conduit_push\/studio\/films\/[A-Za-z0-9_-]{8,64}\/(?:file|preview)\?/
@@ -1113,7 +1113,7 @@ export class Connection {
   }
 
   /**
-   * A Conduit Studio file for a bot's fetch, sent to the plugin's
+   * A CollaborativeIA Studio file for a bot's fetch, sent to the plugin's
    * /studio/blob route as the request's body, or a film's small copy for the
    * phone (PUT /studio/films/<film>/preview). Throws Hermes' refusal as
    * `http` does.
@@ -1134,7 +1134,7 @@ export class Connection {
   }
 
   /**
-   * A file a bot publishes to Conduit Studio, from the plugin's /studio/blob route, or one the person sent from the
+   * A file a bot publishes to CollaborativeIA Studio, from the plugin's /studio/blob route, or one the person sent from the
    * phone for a film (/studio/films/<film>/upload/<entry>), as a response to stream to disk.
    * Bounded like the bot's own wait for the call (ten minutes), so a plugin that never answers can't hold it.
    * `range` asks a host film's file for a stretch of it, so the Studio window's player streams it.

@@ -27,7 +27,7 @@ describe('Troubleshoot Connection', () => {
     expect(note).toMatch(/Privacy & Security > Local Network/)
     // macOS 27.2 lets people add the app themselves; a reinstall registers it when the entry doesn't stay.
     expect(note).toMatch(/add it there \(macOS 27\.2 or later\)/)
-    expect(note).toMatch(/reinstall Conduit and add it again/)
+    expect(note).toMatch(/reinstall CollaborativeIA and add it again/)
     expect(note).toMatch(/older macOS only a reset/)
     expect(reachMethods('win32')[0].note).toBeUndefined()
   })

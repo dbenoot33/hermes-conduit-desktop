@@ -1,5 +1,5 @@
 /**
- * Codex in Conduit Studio: Studio starts Codex itself, through its app server
+ * Codex in CollaborativeIA Studio: Studio starts Codex itself, through its app server
  * (`codex app-server`, documented JSON-RPC over stdio), in the production's
  * folder, with Studio's MCP server in its config. So a change the person sends
  * reaches Codex at once: a steer of the turn it is in, else a turn of its own.
@@ -210,7 +210,7 @@ export class CodexSession {
     proc.stderr.on('data', () => {})
     proc.on('exit', () => this.gone('Codex stopped'))
     proc.on('error', e => this.gone(`Codex didn’t start: ${e.message}`))
-    await this.request('initialize', { clientInfo: { name: 'conduit_studio', title: 'Conduit Studio', version: '1' } }, 30_000)
+    await this.request('initialize', { clientInfo: { name: 'conduit_studio', title: 'CollaborativeIA Studio', version: '1' } }, 30_000)
     this.notify('initialized', {})
     const params = { cwd, approvalPolicy: 'never', sandbox: 'workspace-write' }
     let thread: { id?: string } | undefined
@@ -302,7 +302,7 @@ export class CodexSession {
   private answerServer(id: number | string, method: string): void {
     if (method === 'mcpServer/elicitation/request') this.send({ id, result: { action: 'decline' } })
     else if (method.endsWith('/requestApproval')) this.send({ id, result: { decision: 'decline' } })
-    else this.send({ id, error: { code: -32601, message: `Conduit Studio doesn’t answer ${method}` } })
+    else this.send({ id, error: { code: -32601, message: `CollaborativeIA Studio doesn’t answer ${method}` } })
   }
 
   private event(method: string, params: Record<string, unknown>): void {
@@ -398,7 +398,7 @@ export interface CodexProduction {
 /** The first words a Codex Studio starts gets. */
 export function firstPrompt(p: { title: string }, ask: string): string {
   return [
-    `You are working with the person in Conduit Studio on the production “${p.title}”, in this folder. They watch your work on Studio’s Stage and in the assembled Cut, and send you changes pinned to exact frames.`,
+    `You are working with the person in CollaborativeIA Studio on the production “${p.title}”, in this folder. They watch your work on Studio’s Stage and in the assembled Cut, and send you changes pinned to exact frames.`,
     'Call studio_join first: it gives you the brief and the rules. When told changes are waiting, call studio_notes, do them, and close each with studio_ack. The person reads this conversation in Studio’s Room and answers you here: talk to them in plain words, and answer a note’s thread with studio_reply.',
     ask.trim() ? `The person asks: ${ask.trim()}` : 'Then say in one short line that you are ready, and wait for changes.'
   ].join('\n\n')

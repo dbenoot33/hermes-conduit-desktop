@@ -1,9 +1,9 @@
 /**
- * Conduit Studio's shapes, shared by the engine (src/main/studio) and the
+ * CollaborativeIA Studio's shapes, shared by the engine (src/main/studio) and the
  * Studio window (src/renderer/src/studio). Studio is where a person and
  * their agents make a video together: the person watches the work live on
  * the Stage, reviews it in the Cut, and says what they want as changes; the
- * agents do the editing (hermes-conduit's feature map entry "Conduit Studio").
+ * agents do the editing (hermes-conduit's feature map entry "CollaborativeIA Studio").
  *
  * The person's words are decisions, never editing operations (Eric,
  * 2026-12-10): a selection on the Cut, the music or the Stage composes a
@@ -789,7 +789,7 @@ export const EXPORT_STOPPED = 'Stopped'
 /** Studio's video encoder: NVIDIA NVENC when this computer can encode with it, x264 otherwise. */
 export type VideoEncoder = 'libx264' | 'h264_nvenc'
 
-/** What the person picked in Settings › Conduit Studio for Studio's video encoding. */
+/** What the person picked in Settings › CollaborativeIA Studio for Studio's video encoding. */
 export type EncoderPreference = 'auto' | 'gpu' | 'cpu'
 
 /** The encoder Studio encodes with now, and why it isn't the one asked for when it fell back. */

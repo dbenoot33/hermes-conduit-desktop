@@ -6,7 +6,7 @@
  * race if made in the same instant, and the later one wins.
  */
 /**
- * The side panel's tabs: the bot's Work, In This Chat, the chat's Files, the bot's browser and its Conduit Studio
+ * The side panel's tabs: the bot's Work, In This Chat, the chat's Files, the bot's browser and its CollaborativeIA Studio
  * production, then a Hermes Desktop plugin's panes (`pane:<its key>`, plugins/panes.ts).
  */
 type OwnTab = 'work' | 'chat' | 'files' | 'browser' | 'studio'

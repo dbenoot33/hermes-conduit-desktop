@@ -3,7 +3,7 @@ import { t } from '@shared/i18n'
 
 /**
  * Settings › Browser & this computer › Workbench: the coding Workbench, on
- * unless turned off here, like Conduit Studio (Eric 2026-12-15). Off, a chat
+ * unless turned off here, like CollaborativeIA Studio (Eric 2026-12-15). Off, a chat
  * with a folder has no Workbench button or ⌘B, and Code leaves the rail.
  * Terminals already running on the host keep running; Settings › Approvals &
  * safety › Terminals is the host's own switch.

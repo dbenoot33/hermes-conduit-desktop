@@ -412,8 +412,8 @@ export function GuestSheet({ guest, bots, owner, model, onClose }: {
   const anyReplacementReady = replacements.some((b) => readiness.status(b.id) === 'ready')
   const soleNote = !soleProblem ? null : !replacements.length && !sameKeyReplacement
     ? (soleStatus === 'stale'
-      ? t('This is {name}’s only agent, and it is no longer on this host. Add a agent to this host, or revoke this guest’s access.', { name: guest.name })
-      : t('This is {name}’s only agent, and it isn’t in this agent list. Add a agent to this host, or revoke this guest’s access.', { name: guest.name }))
+      ? t('This is {name}’s only agent, and it is no longer on this host. Add an agent to this host, or revoke this guest’s access.', { name: guest.name })
+      : t('This is {name}’s only agent, and it isn’t in this agent list. Add an agent to this host, or revoke this guest’s access.', { name: guest.name }))
     : anyReplacementReady
       ? (soleStatus === 'stale'
         ? t('This is {name}’s only agent, and it is no longer on this host. Add a ready replacement agent and switch it on here, then remove this one, or revoke this guest’s access.', { name: guest.name })

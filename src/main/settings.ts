@@ -128,10 +128,10 @@ export function chooseAskHost(on: boolean): boolean {
   }
 }
 
-/** Conduit Studio (Eric 2026-12-10): a mode, on unless turned off; off, none of its services start. */
+/** CollaborativeIA Studio (Eric 2026-12-10): a mode, on unless turned off; off, none of its services start. */
 export const studioOn = (): boolean => read().studio !== false
 
-/** Studio's video encoder choice (Settings › Conduit Studio): Auto (GPU when it can encode), GPU (NVENC) or CPU. */
+/** Studio's video encoder choice (Settings › CollaborativeIA Studio): Auto (GPU when it can encode), GPU (NVENC) or CPU. */
 export function studioEncoderChoice(): EncoderPreference {
   const stored = read().studioEncoder
   return stored === 'gpu' || stored === 'cpu' ? stored : 'auto'

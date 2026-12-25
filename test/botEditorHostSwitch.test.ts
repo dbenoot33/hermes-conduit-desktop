@@ -320,7 +320,7 @@ describe('Edit Bot and New Bot across a shown-dashboard switch', () => {
       const sheet = await page.draw(HOST_A)
       await typeInto(sheet.querySelector('input[aria-label="Name"]')!, 'scout')
       await click(Array.from(sheet.querySelectorAll('button[role="radio"]')).find(b => b.textContent?.includes('Lab'))!)
-      expect(sheet.textContent).toContain('Create makes the bot on Lab')
+      expect(sheet.textContent).toContain('Create makes the agent on Lab')
       await click(sheet.querySelector('button.primary')!)
       // Nothing went to the dashboard on screen, and the shown dashboard never changed.
       expect(calls.filter(c => c.label.startsWith('profiles.'))).toHaveLength(0)

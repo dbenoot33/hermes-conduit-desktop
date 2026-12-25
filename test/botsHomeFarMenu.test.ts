@@ -119,8 +119,8 @@ async function click(el: Element | null) {
   await settle()
 }
 
-const FULL = ['Edit Bot', 'Share with a guest', 'Move Earlier', 'Move Later', 'Pin', 'Duplicate', 'Hide', 'Delete Bot', 'New Category…']
-const NO_SHARE = ['Edit Bot', 'Move Earlier', 'Move Later', 'Pin', 'Duplicate', 'Hide', 'Delete Bot', 'New Category…']
+const FULL = ['Edit Agent', 'Share with a guest', 'Move Earlier', 'Move Later', 'Pin', 'Duplicate', 'Hide', 'Delete Agent', 'New Category…']
+const NO_SHARE = ['Edit Agent', 'Move Earlier', 'Move Later', 'Pin', 'Duplicate', 'Hide', 'Delete Agent', 'New Category…']
 
 describe("a bot's right-click menu does not depend on which dashboard is shown (desktop)", () => {
   it("offers another combined dashboard's bot the full menu this dashboard's bot has, and routes each action to its own host", async () => {
@@ -210,7 +210,7 @@ describe("a bot's right-click menu does not depend on which dashboard is shown (
   it("offers Delete Bot only where the bot can be deleted, far or near", async () => {
     await draw({ otherBots: [{ host: FAR, bot: farBot }, { host: FAR, bot: farDefault }] })
     await openMenu(farDefaultKey)
-    expect(labels()).not.toContain('Delete Bot')
+    expect(labels()).not.toContain('Delete Agent')
     expect(labels()).toContain('Duplicate')
     expect(labels()).toContain('Hide')
   })

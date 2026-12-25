@@ -42,7 +42,7 @@ describe('Settings › Menu Bar on the Mac (desktop issue 2135)', () => {
     expect(element.textContent).toContain('Its Dock icon opens it again.')
     await act(async () => switches()[1].click())
     expect(conduit.setHideDock).toHaveBeenCalledWith(true)
-    expect(element.textContent).toContain('Conduit shows no icon at all')
+    expect(element.textContent).toContain('CollaborativeIA shows no icon at all')
   })
 
   it('shows nothing off the Mac', async () => {
