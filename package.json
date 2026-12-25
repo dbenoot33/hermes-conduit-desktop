@@ -6,7 +6,7 @@
   "private": true,
   "description": "CollaborativeIA for Mac, Windows and Linux: a desktop client for Hermes Agent",
   "license": "MIT",
-  "author": "Hermes Conduit",
+  "author": "Hermes CollaborativeIA",
   "homepage": "https://github.com/kaishi00/hermes-conduit-desktop",
   "main": "out/main/index.js",
   "engines": {

@@ -46,7 +46,7 @@ export const CALLBACK_SPEC = {
 
 /** GPT-Live has no tools: it asks for a call in a delegation, as on the phone (callMeRule). */
 export const CALL_ME_RULE =
-  '\n\nWhen the user asks to be called, phoned or rung when something is done ("call me when it\'s done"), delegate it starting with "Call me:": with the new work when they ask for it in the same breath, like "Call me: check the server", or a bare "Call me:" for the newest request already running. For one particular job, delegate "Call me about job-2:". Only when they ask to be called about all of their jobs, delegate "Call me about all:": each job then calls. Hermes calls them once this call has ended; work that finishes while you\'re still talking is told here as usual. Conduit answers how it went: tell them in a few words. These markers are for Conduit only: never say them aloud.'
+  '\n\nWhen the user asks to be called, phoned or rung when something is done ("call me when it\'s done"), delegate it starting with "Call me:": with the new work when they ask for it in the same breath, like "Call me: check the server", or a bare "Call me:" for the newest request already running. For one particular job, delegate "Call me about job-2:". Only when they ask to be called about all of their jobs, delegate "Call me about all:": each job then calls. Hermes calls them once this call has ended; work that finishes while you\'re still talking is told here as usual. CollaborativeIA answers how it went: tell them in a few words. These markers are for CollaborativeIA only: never say them aloud.'
 
 /** `next`: the request the call sends from `since` (ms) on: GPT-Live's "Call me:" with its work. */
 export type CallbackScope = { kind: 'newest' } | { kind: 'next'; since: number } | { kind: 'all' } | { kind: 'job'; id: string }
@@ -90,15 +90,15 @@ export async function callbackAvailability(profile: string | undefined, http: Ht
 export function refusal(availability: Availability | 'too_many'): string {
   switch (availability) {
     case 'when_asked_off':
-      return "Hermes can't call the user: Call when I ask is off in Conduit's Settings, under Calls from Hermes."
+      return "Hermes can't call the user: Call when I ask is off in CollaborativeIA's Settings, under Calls from Hermes."
     case 'not_paired':
-      return "Hermes can't call the user: nothing can ring for this Hermes profile yet. Calls ring Conduit on a computer once it's open, or an iPhone once Conduit's notifications are on there."
+      return "Hermes can't call the user: nothing can ring for this Hermes profile yet. Calls ring CollaborativeIA on a computer once it's open, or an iPhone once CollaborativeIA's notifications are on there."
     case 'unsupported':
-      return "Hermes can't call the user yet: the Conduit plugin on their Hermes host needs an update."
+      return "Hermes can't call the user yet: the CollaborativeIA plugin on their Hermes host needs an update."
     case 'too_many':
       return "Hermes can't call the user: too many of their jobs are already waiting to call them."
     default:
-      return "Hermes can't call the user: calls are off for this Hermes profile. They can turn on Hermes can call me in Conduit's Settings on their iPhone, under Calls from Hermes."
+      return "Hermes can't call the user: calls are off for this Hermes profile. They can turn on Hermes can call me in CollaborativeIA's Settings on their iPhone, under Calls from Hermes."
   }
 }
 

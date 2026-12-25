@@ -26,7 +26,7 @@ export function trayIconPath(file: string): string {
 
 /** The tooltip, and the menu's first line: how many things wait on the user. */
 export function trayLabel(waiting: number): string {
-  if (waiting <= 0) return 'Conduit'
+  if (waiting <= 0) return 'CollaborativeIA'
   return waiting === 1 ? t('CollaborativeIA · 1 thing needs you') : t('CollaborativeIA · {count} things need you', { count: waiting })
 }
 

@@ -541,7 +541,7 @@ export function NewBot({
           <p className="meta">{t("Saved as the agent's SOUL.md.")}</p>
         </section>
 
-        {/* Another dashboard's bot starts from its main profile with its own defaults (the caption above): this one's models and profiles don't apply there. */}
+        {/* Another dashboard's agent starts from its main profile with its own defaults (the caption above): this one's models and profiles don't apply there. */}
         {elsewhere ? null : (
           <section className="pset-section">
             <h2 className="model-section-title">

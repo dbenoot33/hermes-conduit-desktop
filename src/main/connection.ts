@@ -1497,7 +1497,7 @@ export class Connection {
         once()
         void device.then(
           answer => (answer.ok ? request.respond(answer.result as Record<string, unknown>) : request.fail(answer.code, answer.message)),
-          () => request.fail(-32603, 'Conduit desktop couldn’t answer this request')
+          () => request.fail(-32603, 'CollaborativeIA desktop couldn’t answer this request')
         )
         return true
       }
@@ -1508,11 +1508,11 @@ export class Connection {
           once()
           void windowAnswer.then(
             result => request.respond(result),
-            () => request.fail(-32603, 'Conduit desktop couldn’t answer this request')
+            () => request.fail(-32603, 'CollaborativeIA desktop couldn’t answer this request')
           )
           return true
         }
-        request.decline?.('Conduit desktop doesn’t answer this kind of request')
+        request.decline?.('CollaborativeIA desktop doesn’t answer this kind of request')
         return true
       }
       const { session_id: sessionId, ...params } = request.params

@@ -239,13 +239,13 @@ export function runAppAction(id: string): RunActionResult {
     composerHost.focus(null)
     return { ok: true }
   }
-  if (!known.action || !runMenuAction) return { ok: false, reason: 'unavailable', error: 'Not available in Conduit' }
+  if (!known.action || !runMenuAction) return { ok: false, reason: 'unavailable', error: 'Not available in CollaborativeIA' }
   runMenuAction(known.action)
   return { ok: true }
 }
 
 export function listAppActions(): { id: string; label: string; category: string }[] {
-  return Object.entries(APP_ACTIONS).flatMap(([id, { action, label }]) => (action || id === 'composer.focus' ? [{ id, label: label(), category: 'Conduit' }] : []))
+  return Object.entries(APP_ACTIONS).flatMap(([id, { action, label }]) => (action || id === 'composer.focus' ? [{ id, label: label(), category: 'CollaborativeIA' }] : []))
 }
 
 // --- look ----------------------------------------------------------------------------
@@ -257,7 +257,7 @@ if (typeof window !== 'undefined') window.matchMedia?.('(prefers-color-scheme: l
 
 /** Conduit's own look under Hermes' name for an unchosen skin, so a plugin's picker has a way back. */
 const OWN_LOOK = 'default'
-const ownLook = (): PluginTheme => ({ name: OWN_LOOK, label: 'Conduit', description: '', colors: { background: '#f5f5f7', foreground: '#111318', primary: '#b9831f' }, darkColors: { background: '#0b0d12', foreground: '#ffffff', primary: '#e0ab47' } })
+const ownLook = (): PluginTheme => ({ name: OWN_LOOK, label: 'CollaborativeIA', description: '', colors: { background: '#f5f5f7', foreground: '#111318', primary: '#b9831f' }, darkColors: { background: '#0b0d12', foreground: '#ffffff', primary: '#e0ab47' } })
 
 const offered = (): PluginTheme[] => [ownLook(), ...listedThemes($contributions.get(), $pluginTheme.get()).map(each => each.theme)]
 const named = (name: string): PluginTheme | undefined => offered().find(each => each.name === name)

@@ -127,7 +127,7 @@ export class StdioLink implements HermesLink {
   }
 
   private ask(a: Ask, timeoutMs: number, signal?: AbortSignal): Promise<Reply> {
-    if (!this.open) return Promise.reject(new Error('Conduit’s plugin stopped Studio’s engine'))
+    if (!this.open) return Promise.reject(new Error('CollaborativeIA’s plugin stopped Studio’s engine'))
     if (signal?.aborted) return Promise.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
     const id = this.next++
     return new Promise<Reply>((ok, no) => {
@@ -186,7 +186,7 @@ export class StdioLink implements HermesLink {
   private closed(): void {
     if (!this.open) return
     this.open = false
-    for (const w of [...this.waiting.values()]) w.fail(new Error('Conduit’s plugin stopped Studio’s engine'))
+    for (const w of [...this.waiting.values()]) w.fail(new Error('CollaborativeIA’s plugin stopped Studio’s engine'))
     this.waiting.clear()
     this.o.onClose?.()
   }

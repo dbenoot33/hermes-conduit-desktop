@@ -99,7 +99,7 @@ export async function joinAsGuest(invite: GuestInvite, deviceName: string, store
     keys: newGuestKeys(), deviceId: 'd' + randomId(21), laneToken: randomId(43),
     pendingJoin: {
       req, envelopeId: `j.${req}`, invite: invite.invite, secret: invite.secret, inviteToken: invite.token,
-      deviceName: name || 'Conduit', exp: invite.exp,
+      deviceName: name || 'CollaborativeIA', exp: invite.exp,
     },
     sendToken: null, guestId: null, guestName: null, bots: invite.bots, cursor: 0, openTurns: [],
   }

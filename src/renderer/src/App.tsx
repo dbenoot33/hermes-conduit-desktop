@@ -5081,7 +5081,7 @@ function Shell({
         {/* Chats stays mounted once shown, hidden while another section is open, so coming back doesn't rebuild every row and the open transcript. */}
         {chatsShown || codeRoot ? (
           <KeptPane away={section !== 'chats' && !codeRoot} onShown={() => botSideScroll.opened()}>
-            {/* The side pane's Bots list opens at the spot it shares with a group chat page's, which may have moved it meanwhile (desktop#256). */}
+            {/* The side pane's Agents list opens at the spot it shares with a group chat page's, which may have moved it meanwhile (desktop#256). */}
             {/* Hidden, the list stays mounted, so its search and an open project are there when it comes back. */}
             <div className="list-keeper" ref={chatsListMotion.holder} hidden={!chatsListMotion.present} inert={chatsListMotion.leaving || undefined}>
               {projectsOpen ? (

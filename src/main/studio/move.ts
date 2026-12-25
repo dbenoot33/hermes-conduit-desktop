@@ -148,7 +148,7 @@ export function moveRecords(data: string, from: string, to: string, hermes?: str
       fitted = movedState(readFileSync(state, 'utf8'), from, to, hermes)
     } catch (e) {
       // the words alone, so the computer that sent the film shows them in its own language
-      console.warn('Conduit Studio: a moved film’s record couldn’t be read:', (e as Error).message)
+      console.warn('CollaborativeIA Studio: a moved film’s record couldn’t be read:', (e as Error).message)
       throw new Error(t('Studio couldn’t read the film’s record. Try again in a moment.'))
     }
     writeWhole(state, fitted)
@@ -161,7 +161,7 @@ export function moveRecords(data: string, from: string, to: string, hermes?: str
     text = readFileSync(cut, 'utf8')
   } catch (e) {
     // the words alone, so the computer that sent the film shows them in its own language
-    console.warn('Conduit Studio: a moved film’s plan couldn’t be read:', (e as Error).message)
+    console.warn('CollaborativeIA Studio: a moved film’s plan couldn’t be read:', (e as Error).message)
     throw new Error(t('Studio couldn’t read the film’s plan. Try again in a moment.'))
   }
   let moved: string | null = null
@@ -272,14 +272,14 @@ export function settleMove(moves: string, move: string, r: { film: string } | { 
     writeWhole(join(moves, move, 'film' in r ? 'adopted.json' : 'failed.json'), JSON.stringify(r))
   } catch (e) {
     // the move's folder went meanwhile, or the disk refused: the engine's next pass tries again
-    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('Conduit Studio engine: a move’s answer couldn’t be written:', (e as Error).message)
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('CollaborativeIA Studio engine: a move’s answer couldn’t be written:', (e as Error).message)
     return
   }
   try {
     // the copy is a film now; the move's own files go (the plugin's sweep takes the folder after a day)
     rmSync(join(moves, move, 'staging'), { recursive: true, force: true })
   } catch (e) {
-    console.warn('Conduit Studio engine: a move’s copy couldn’t be removed:', (e as Error).message)
+    console.warn('CollaborativeIA Studio engine: a move’s copy couldn’t be removed:', (e as Error).message)
   }
 }
 

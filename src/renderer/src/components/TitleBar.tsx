@@ -247,7 +247,7 @@ export function Brand({ subtitle, hosts = [], currentUrl, onSwitch, onOpenWindow
   }
 
   if (inRail) {
-    const label = subtitle ? `Conduit · ${subtitle}` : 'Conduit'
+    const label = subtitle ? `Conduit · ${subtitle}` : 'CollaborativeIA'
     // No name under the mark (Eric, 2026-11-26): it's in the tooltip and the list; only Sign In is written there.
     const host =
       alert?.tone === 'signIn' ? (

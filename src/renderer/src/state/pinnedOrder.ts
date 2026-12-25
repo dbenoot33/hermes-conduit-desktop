@@ -238,7 +238,7 @@ export function installationId(): string {
 type Http = (method: 'GET' | 'PUT', path: string, body?: unknown) => Promise<unknown>
 type OtherHttp = (host: string, method: 'GET' | 'PUT', path: string, body?: unknown) => Promise<unknown>
 
-export const DEVICE_NAME = 'Conduit for desktop'
+export const DEVICE_NAME = 'CollaborativeIA for desktop'
 
 /** Sent on the window when a host's saved orders changed outside the list, with the host: the list reads them again. */
 export const ORDERS_CHANGED = 'conduit:pinned-order'

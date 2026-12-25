@@ -57,8 +57,8 @@ mac:
   # dashboard on the LAN (EHOSTUNREACH) with no entry in Privacy & Security to
   # turn on. The phone's words (hermes-conduit's Conduit/Info.plist).
   extendInfo:
-    NSMicrophoneUsageDescription: Conduit uses the microphone for dictation and voice messages.
-    NSLocalNetworkUsageDescription: Conduit connects to your own Hermes server when it is on your home or local network. Nothing goes to Conduit's developer.
+    NSMicrophoneUsageDescription: CollaborativeIA uses the microphone for dictation and voice messages.
+    NSLocalNetworkUsageDescription: CollaborativeIA connects to your own Hermes server when it is on your home or local network. Nothing goes to CollaborativeIA's developer.
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
   # Signing (CSC_LINK) and notarizing (APPLE_API_KEY) come from the release
@@ -83,7 +83,7 @@ appx:
   identityName: Milim.HermesConduit
   publisher: CN=92D09677-83F4-4D47-B55F-22F31F2EF929
   publisherDisplayName: Milim
-  displayName: Hermes Conduit
+  displayName: Hermes CollaborativeIA
   # Open at sign-in (issue 442): a startup task, off until its owner turns it on in
   # Windows' Startup apps (src/main/loginItem.ts). The file is XML put inside the
   # package's <Extensions>; its Executable is app\<productName>.exe.
@@ -92,7 +92,7 @@ appx:
 toolsets:
   appimage: '1.0.3'
 deb:
-  maintainer: Hermes Conduit <kaishi00@users.noreply.github.com>
+  maintainer: Hermes CollaborativeIA <kaishi00@users.noreply.github.com>
   # Native installations update via their package manager, never the AppImage feed.
   publish:
     provider: github

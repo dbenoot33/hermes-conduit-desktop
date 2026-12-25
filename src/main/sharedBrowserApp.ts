@@ -117,7 +117,7 @@ const LOST_LASTS_MS = 5 * 60_000
 const JOIN_RETRY_MS = [400, 1200]
 /** The most steps whose answers are kept, for one Hermes sends again after a reconnect. */
 const MOST_STEPS = 50
-const COULD_NOT_ASK = 'Conduit could not ask the user to allow this, so nothing was pressed. Tell the user what you were about to press and let them decide.'
+const COULD_NOT_ASK = 'CollaborativeIA could not ask the user to allow this, so nothing was pressed. Tell the user what you were about to press and let them decide.'
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 /** How long each step of a look waits on the page (hide, picture, put back) before it gives up. */
@@ -1083,7 +1083,7 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
     if (!Array.isArray(paths)) return paths
     const download = deps.download
     const profile = parseBrowserKey(found.key)?.profile
-    if (!download) return { error: 'Conduit for desktop can’t copy files from your host here.' }
+    if (!download) return { error: 'CollaborativeIA for desktop can’t copy files from your host here.' }
     try {
       const files = await copyDown(paths, (path, stop) => download(found.host, hostFilePath('download', path, profile, found.sessionId || undefined), stop), uploadsRoot(), signal)
       return { ...action, files }
@@ -1107,7 +1107,7 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
         if (answeredIn.size > MOST_ANSWERED) answeredIn.delete(answeredIn.values().next().value as string)
         return answer(result as unknown as Record<string, unknown>)
       },
-      () => failure('Conduit’s shared browser couldn’t do that.')
+      () => failure('CollaborativeIA’s shared browser couldn’t do that.')
     )
     queue.set(found.key, mine)
     void mine.finally(() => {

@@ -270,7 +270,7 @@ export interface ProductionDeps {
 }
 
 /** What a scene page or a render command says on a Hermes host, where Studio runs no browser and no commands. */
-export const ON_A_COMPUTER = 'renders only on a computer with Conduit Studio open'
+export const ON_A_COMPUTER = 'renders only on a computer with CollaborativeIA Studio open'
 
 export interface CommandTrust {
   get(folder: string, key: string): CommandAnswer | undefined

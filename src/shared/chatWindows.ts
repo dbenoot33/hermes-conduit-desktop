@@ -14,14 +14,14 @@ export const LIVE_CALL_WINDOW_ID = 'live-call'
 export function chatWindowTitle(chat: string, bot?: string): string {
   const name = chat.trim()
   const by = bot?.trim()
-  if (!name) return by || 'Conduit'
+  if (!name) return by || 'CollaborativeIA'
   return by && by !== name ? `${name} — ${by}` : name
 }
 
 /** The main window's title: the chat it shows, so time trackers and window lists can tell chats apart. */
 export function mainWindowTitle(chat: string): string {
   const name = chat.trim()
-  return name && name !== 'Conduit' ? `${name} · Conduit` : 'Conduit'
+  return name && name !== 'CollaborativeIA' ? `${name} · Conduit` : 'CollaborativeIA'
 }
 
 /**

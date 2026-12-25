@@ -1212,7 +1212,7 @@ export function BotsHome({
       </span>
       <span className="bot-side-text">
         <span className="row-title">{name}</span>
-        {line ? <span className={`meta${extra?.waiting ? " bot-side-pill needs" : ""}`}>{line}</span> : null}
+        {line ? <span className={`meta${extra?.waiting ? " agent-side-pill needs" : ""}`}>{line}</span> : null}
       </span>
     </SortableButton>
   );
@@ -1334,7 +1334,7 @@ export function BotsHome({
     const doingNow =
       (tile.own && liveDoing?.bot.toLowerCase() === bot.name.toLowerCase() ? liveDoing.text : null) || (tile.own ? otherChatsDoing?.get(bot.name) : null) || botWork?.doing || null;
     const row = {
-      className: `row bot-side-bot${pinned ? " bot-side-pin" : ""}${open ? " open" : ""}${picked ? " picked" : ""}${dropTarget === tile.key ? " drop-target" : ""}`,
+      className: `row bot-side-bot${pinned ? " agent-side-pin" : ""}${open ? " open" : ""}${picked ? " picked" : ""}${dropTarget === tile.key ? " drop-target" : ""}`,
       "aria-current": open ? ("true" as const) : undefined,
       "aria-pressed": picked || undefined,
       title: status ? `${bot.title} · ${status}` : undefined,

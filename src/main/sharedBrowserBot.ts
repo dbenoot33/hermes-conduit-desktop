@@ -28,12 +28,12 @@ export const STILL_LOADING_NOTE = 'The page was still loading when this was read
 export const READ_WAIT_MS = 4000
 export const PAUSED = 'The user paused you in the shared browser. Wait for them: tell them what you were about to do, and do nothing in the browser until they say to go on.'
 export const NOT_ON_SCREEN =
-  'The shared browser isn’t on screen in Conduit right now (its panel is closed, or something is open over it), so nothing was done. You act in it only where the user can watch: ask them to open the Browser panel beside this chat, then try again.'
+  'The shared browser isn’t on screen in CollaborativeIA right now (its panel is closed, or something is open over it), so nothing was done. You act in it only where the user can watch: ask them to open the Browser panel beside this chat, then try again.'
 export const USER_BUSY = 'The user is using the page themselves right now, so nothing was done. Their input comes first: wait for them, then look at the page again (elements) before acting.'
 
 /** Said to a bot whose chat is off screen while another bot uses its own browser: one at a time (desktop issue 2007). */
 export const OTHER_BOT_BROWSING =
-  'Another bot is using its browser right now, so nothing was done. Your tab is as you left it. Try again in a moment; if it is still busy then, carry on with what doesn’t need the browser and come back to it.'
+  'Another agent is using its browser right now, so nothing was done. Your tab is as you left it. Try again in a moment; if it is still busy then, carry on with what doesn’t need the browser and come back to it.'
 
 /** Said to a bot whose page, out of view, asked something of the user: nothing opens over the chat they are in (desktop issue 2007). */
 export function turnedDownNote(what: ReadonlySet<'box' | 'download' | 'picker'>): string {
@@ -396,9 +396,9 @@ export function pictureOf(image: PagePicture): string | null {
  */
 export const LOOK_ACTION = 'look'
 export const LOOK_NOT_ON_SCREEN =
-  'The shared browser isn’t on screen in Conduit right now (its panel is closed, or something is open over it), so there’s nothing to look at: ask the user to open the Browser panel beside this chat, then try again.'
+  'The shared browser isn’t on screen in CollaborativeIA right now (its panel is closed, or something is open over it), so there’s nothing to look at: ask the user to open the Browser panel beside this chat, then try again.'
 export const LOOK_CANCELLED = 'The look was called off before it was taken, so nothing was shown.'
-export const NO_PICTURE = 'Conduit couldn’t take a picture of the page just now. Its words are still there: desktop_preview action=read.'
+export const NO_PICTURE = 'CollaborativeIA couldn’t take a picture of the page just now. Its words are still there: desktop_preview action=read.'
 
 const int = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : undefined)
 

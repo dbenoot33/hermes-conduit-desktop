@@ -19,8 +19,8 @@ const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : und
 const rows = (v: unknown): Row[] => (Array.isArray(v) ? v.map(object).filter((r): r is Row => !!r) : [])
 
 export const SHARED_PROFILE = 'default'
-export const SHARED_LABEL = 'Conduit (all profiles)'
-export const PROFILE_LABEL = 'Conduit (this profile)'
+export const SHARED_LABEL = 'CollaborativeIA (all profiles)'
+export const PROFILE_LABEL = 'CollaborativeIA (this profile)'
 
 export interface PoolRow {
   id: string

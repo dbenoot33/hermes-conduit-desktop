@@ -181,10 +181,10 @@ export function serverFlags(status: LocalStatus): string | null {
 export function agentSetupText(status: LocalStatus): string | null {
   const flags = serverFlags(status)
   if (!flags || !status.modelAddress || !status.apiKey) return null
-  const lines = ['Please point my Hugging Face speech-to-speech server at Conduit, so Hermes writes every reply it speaks.', '']
+  const lines = ['Please point my Hugging Face speech-to-speech server at CollaborativeIA, so Hermes writes every reply it speaks.', '']
   if (status.speechServerUrl) lines.push(`Speech server: ${status.speechServerUrl} (the address my Hermes host connects to).`, '')
   lines.push(
-    "Set its language model to Conduit's model address (OpenAI-compatible chat completions, streamed):",
+    "Set its language model to CollaborativeIA's model address (OpenAI-compatible chat completions, streamed):",
     `- base URL: ${status.modelAddress}`,
     `- API key: ${status.apiKey}`,
     `- model name: ${status.modelName}`,
@@ -193,11 +193,11 @@ export function agentSetupText(status: LocalStatus): string | null {
     flags,
     '',
     'Notes:',
-    '- --num_pipelines 2 lets Conduit listen and speak over two connections at once.',
+    '- --num_pipelines 2 lets CollaborativeIA listen and speak over two connections at once.',
     '- --stream_batch_sentences 1 speaks each sentence as soon as Hermes writes it.',
     `- The server's machine must reach the base URL. Check from there: curl -sS -H ${shellQuoted(`Authorization: Bearer ${status.apiKey}`)} ${shellQuoted(`${status.modelAddress}/models`)} should list the model "${status.modelName}".`,
     '- Restart the server after changing its flags (for example its systemd service), and check its log for the language model warming up without errors.',
-    '- Keep the key private. Conduit can make a new one in Settings > Voice.'
+    '- Keep the key private. CollaborativeIA can make a new one in Settings > Voice.'
   )
   return lines.join('\n')
 }

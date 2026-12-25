@@ -40,7 +40,7 @@ function emptyFolder(): void {
   try {
     rmSync(folder(), { recursive: true, force: true })
   } catch (error) {
-    console.warn('Conduit: viewed files left in place', error)
+    console.warn('CollaborativeIA: viewed files left in place', error)
   }
 }
 

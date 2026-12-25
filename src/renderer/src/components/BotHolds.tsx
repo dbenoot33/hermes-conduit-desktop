@@ -153,7 +153,7 @@ export function BotHolds({ bot, botName, host }: { bot: string; botName: string;
                           : t('{agent} said it moved', { agent: botName })}
                 </span>
                 {hold.fileCheck ? (
-                  <span className={`meta${hold.fileCheck.present ? '' : ' bot-hold-standing warn'}`}>
+                  <span className={`meta${hold.fileCheck.present ? '' : ' agent-hold-standing warn'}`}>
                     {hold.fileCheck.present ? t('File there {when}', { when: when(hold.fileCheck.at) }) : t('File missing {when}', { when: when(hold.fileCheck.at) })}
                   </span>
                 ) : null}

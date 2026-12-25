@@ -303,7 +303,7 @@ function send(host: string, http: Http, overHost = false): void {
       }
       await http('PUT', PREFS_PATH, {
         installation_id: installationId(),
-        device: 'Conduit for desktop',
+        device: 'CollaborativeIA for desktop',
         changes: { [CHAT_CATEGORIES_SYNC_KEY]: isEmptyChatCategories(categories) ? null : categories }
       })
       saveBase(host, categories)

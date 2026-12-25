@@ -142,7 +142,7 @@ const SCRIPTS: Script[] = [
 const FALLBACK = (): TurnStep[] => [
   {
     kind: 'say',
-    text: "This is the Conduit demo, so I'm reading from a script rather than a real model. With your own Hermes, I'd answer anything here and use your tools, files and accounts.\n\nTry one of these to see what a reply can hold: a plan, a comparison table, code fixed on your machine, or a recipe with timers."
+    text: "This is the CollaborativeIA demo, so I'm reading from a script rather than a real model. With your own Hermes, I'd answer anything here and use your tools, files and accounts.\n\nTry one of these to see what a reply can hold: a plan, a comparison table, code fixed on your machine, or a recipe with timers."
   },
   show(
     [

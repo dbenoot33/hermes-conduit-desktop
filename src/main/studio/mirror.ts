@@ -164,7 +164,7 @@ export function pruneProxies(dir: string, current: Set<string>): void {
     } catch (e) {
       // still open elsewhere (Windows): the next sweep takes it; anything else is said
       const code = (e as NodeJS.ErrnoException).code
-      if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') console.warn('Conduit Studio: a small copy could not be tidied:', (e as Error).message)
+      if (code !== 'EBUSY' && code !== 'EPERM' && code !== 'EACCES') console.warn('CollaborativeIA Studio: a small copy could not be tidied:', (e as Error).message)
     }
   }
 }
@@ -318,7 +318,7 @@ export class FilmMirror {
       writeFileSync(tmp, JSON.stringify(list.slice(-200)))
       renameSync(tmp, file)
     } catch (e) {
-      console.warn('Conduit Studio: the films forgotten here were not kept:', (e as Error).message)
+      console.warn('CollaborativeIA Studio: the films forgotten here were not kept:', (e as Error).message)
     }
   }
 
@@ -363,7 +363,7 @@ export class FilmMirror {
           // a copy that isn't there (never went up, or another computer keeps it) is as good as gone
           const code = (e as { code?: number }).code
           if (code === 403 || code === 404) done = true
-          else console.warn('Conduit Studio: a forgotten film’s copy on Hermes did not go:', (e as Error).message)
+          else console.warn('CollaborativeIA Studio: a forgotten film’s copy on Hermes did not go:', (e as Error).message)
         }
         if (done && f.host) break
       }
@@ -430,7 +430,7 @@ export class FilmMirror {
       // changes or after a try that ended any other way
       const code = (e as { code?: number }).code ?? 0
       refusedNow = REFUSES_FILM.has(code)
-      if (!refusedNow || this.filmRefused.get(id)?.code !== code) console.warn('Conduit Studio: a film’s copy on Hermes did not update:', (e as Error).message)
+      if (!refusedNow || this.filmRefused.get(id)?.code !== code) console.warn('CollaborativeIA Studio: a film’s copy on Hermes did not update:', (e as Error).message)
       if (refusedNow) this.filmRefused.set(id, { until: this.now() + REFUSED_MS, code })
     } finally {
       t.running = false
@@ -481,7 +481,7 @@ export class FilmMirror {
     // from the host that just took it (a DELETE sent after the PUT's answer lands after it)
     if (this.gone.has(id)) {
       await link.http('DELETE', `${BASE}/studio/films/${encodeURIComponent(film.id)}?computer=${computer}`, undefined, 30_000).catch(e => {
-        console.warn('Conduit Studio: a forgotten film’s copy on Hermes did not go:', (e as Error).message)
+        console.warn('CollaborativeIA Studio: a forgotten film’s copy on Hermes did not go:', (e as Error).message)
         this.writeForgotten([...this.readForgotten().filter(f => f.id !== id), { id, host }])
         void this.tryForgotten()
       })
@@ -492,7 +492,7 @@ export class FilmMirror {
     // read again: an inbox entry done during the PUT wrote its done id
     if (state.host !== host) writeMirror(film.data, { ...readMirror(film.data), host })
     const tools = this.deps.tools()
-    if (tools) this.previewQueue = this.previewQueue.then(() => this.previews(film, v, link, tools)).catch(e => console.warn('Conduit Studio: a preview for the phone did not go up:', (e as Error).message))
+    if (tools) this.previewQueue = this.previewQueue.then(() => this.previews(film, v, link, tools)).catch(e => console.warn('CollaborativeIA Studio: a preview for the phone did not go up:', (e as Error).message))
     return true
   }
 
@@ -556,7 +556,7 @@ export class FilmMirror {
       try {
         await this.apply(host, id)
       } catch (e) {
-        console.warn('Conduit Studio: what the phone sent did not arrive:', (e as Error).message)
+        console.warn('CollaborativeIA Studio: what the phone sent did not arrive:', (e as Error).message)
       } finally {
         this.applying.delete(id)
       }

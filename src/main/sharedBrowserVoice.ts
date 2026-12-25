@@ -32,7 +32,7 @@ export const VOICE_NO_BROWSER = 'This chat has no browser beside it, so there is
 export const VOICE_NO_PAGE = 'No page is open in the browser. Open one with action open.'
 export const VOICE_READS_OFF =
   'Reading pages is switched off for calls, so the page’s text can’t be read here. Tell the user they can turn it on in Settings, under Browser, or hand the question to Hermes with ask_thread.'
-const VOICE_PAUSED = 'The user paused the bot in the browser, so nothing was done. Tell them, and do nothing there until they say to go on.'
+const VOICE_PAUSED = 'The user paused the agent in the browser, so nothing was done. Tell them, and do nothing there until they say to go on.'
 const VOICE_USER_BUSY = 'The user is using the page themselves right now, so nothing was done. Tell them, and try again when they ask.'
 const VOICE_MARKING = 'The user is marking things on the page right now, so nothing was done. Tell them, and try again when they are done.'
 const VOICE_NOT_ON_SCREEN = 'The browser isn’t on screen in this window, so nothing was done. Tell the user to open the Browser tab beside the chat.'

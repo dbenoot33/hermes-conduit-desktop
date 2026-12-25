@@ -25,7 +25,7 @@ async function toolsFrom(env: NodeJS.ProcessEnv): Promise<Tools | null> {
 async function main(): Promise<void> {
   const root = process.env.STUDIO_ROOT
   if (!root) {
-    console.error('Conduit Studio engine: STUDIO_ROOT names no folder')
+    console.error('CollaborativeIA Studio engine: STUDIO_ROOT names no folder')
     process.exit(2)
   }
   // the wire is stdout's alone
@@ -52,6 +52,6 @@ async function main(): Promise<void> {
 }
 
 void main().catch(e => {
-  console.error('Conduit Studio engine failed to start:', (e as Error).stack ?? e)
+  console.error('CollaborativeIA Studio engine failed to start:', (e as Error).stack ?? e)
   process.exit(1)
 })

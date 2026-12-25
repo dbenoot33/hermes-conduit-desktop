@@ -297,7 +297,7 @@ export function usePcControl(
             const stops = typeof request.gen === 'number' ? (await window.conduit.pcControl.state().catch(() => null))?.stops : undefined
             const still = stamped ? batchStill(request, stops) : 'unknown'
             if (still === 'stopped') result = { ok: false, code: 'stopped' }
-            else if (still === 'unknown') result = { ok: false, code: 'failed', message: 'Conduit couldn’t read whether Stop was pressed.' }
+            else if (still === 'unknown') result = { ok: false, code: 'failed', message: 'CollaborativeIA couldn’t read whether Stop was pressed.' }
             else {
               asking.add(request.session)
               const answer = request.needs_ok ? await askEverywhere(request, askSide(profile, state.id, http)).finally(() => asking.delete(request.session)) : 'allowed'

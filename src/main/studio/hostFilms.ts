@@ -230,7 +230,7 @@ export class HostFilms {
             found.set(f.id, { id: f.id, title: f.title || 'Film', host, updated: Number(f.updated) || 0, waiting: Number(f.waiting) || 0 })
           }
         } catch (e) {
-          console.warn('Conduit Studio: the films on a Hermes host could not be read:', (e as Error).message)
+          console.warn('CollaborativeIA Studio: the films on a Hermes host could not be read:', (e as Error).message)
         }
       })
     )

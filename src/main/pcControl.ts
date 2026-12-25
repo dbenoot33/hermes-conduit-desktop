@@ -462,7 +462,7 @@ export async function runPcRequest(request: PcRequest): Promise<Record<string, u
       showBar(request.bot, request.hostName, request.chat)
     } catch {
       // The bar couldn't be drawn (the app is quitting): not a driver failure, so the driver stays.
-      return { ok: false, ...(grant ? { grant } : {}), code: 'failed', message: 'Conduit couldn’t show its control bar.' }
+      return { ok: false, ...(grant ? { grant } : {}), code: 'failed', message: 'CollaborativeIA couldn’t show its control bar.' }
     }
     executor ??= new Executor(await driver())
     // Stop pressed while the driver started: the action doesn't run after it.

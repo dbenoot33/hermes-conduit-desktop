@@ -1333,7 +1333,7 @@ function registerIpc(): void {
   })
   ipcMain.handle(IPC.setStudioOn, async (_event, on: unknown) => {
     if (typeof on !== 'boolean' || !chooseStudio(on)) return studioOn()
-    if (on) await startStudio().catch(e => console.error('Conduit Studio did not start:', e))
+    if (on) await startStudio().catch(e => console.error('CollaborativeIA Studio did not start:', e))
     else await stopStudio()
     return on
   })
@@ -1552,7 +1552,7 @@ function registerIpc(): void {
   // Only the main window runs the poll loop and Settings. A docked chat shows another
   // dashboard's pages, so it must never hand over an action or change the setting.
   const fromMain = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) => !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents
-  const refused = { ok: false, code: 'refused', message: 'Only Conduit’s main window can do that.' }
+  const refused = { ok: false, code: 'refused', message: 'Only CollaborativeIA’s main window can do that.' }
   ipcMain.handle(IPC.pcControlState, event => (fromMain(event) ? pcControlState() : null))
   ipcMain.handle(IPC.pcControlSet, (event, change: unknown) => (fromMain(event) ? setPcControl(change && typeof change === 'object' ? change : {}) : null))
   ipcMain.handle(IPC.pcControlInstall, event => (fromMain(event) ? installPcDriver() : null))
@@ -2226,7 +2226,7 @@ function registerIpc(): void {
       const url = await viewStagedFile(name, mime, base64)
       return url ? { url } : { error: t("Couldn't open this file") }
     } catch (error) {
-      console.warn('Conduit: staged file preview failed', error)
+      console.warn('CollaborativeIA: staged file preview failed', error)
       return { error: t("Couldn't open this file") }
     }
   })
@@ -2659,7 +2659,7 @@ if (!app.requestSingleInstanceLock()) {
     })
     registerIpc()
     // Conduit Studio is opt-in (Eric 2026-12-10): off, none of its services start
-    if (studioOn()) void startStudio().catch(e => console.error('Conduit Studio did not start:', e))
+    if (studioOn()) void startStudio().catch(e => console.error('CollaborativeIA Studio did not start:', e))
     watchDeviceReports(() => send(IPC.deviceReportsChanged, null))
     createWindow()
     applyAppIcon(appIconChoice())
@@ -2697,7 +2697,7 @@ function openStudio(productionId?: string): void {
   if (studioOn()) {
     void startStudio()
       .then(() => openStudioWindow(productionId))
-      .catch(e => console.error('Conduit Studio did not start:', e))
+      .catch(e => console.error('CollaborativeIA Studio did not start:', e))
     return
   }
   showWindow()

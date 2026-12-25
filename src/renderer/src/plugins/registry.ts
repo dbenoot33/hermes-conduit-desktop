@@ -100,7 +100,7 @@ export function createPluginContext({ id, name, host }: PluginContextOptions): {
   const unavailable = async () => false
   // Doors Conduit hasn't built yet answer as Hermes' do when a capability is missing, so a plugin that
   // asks carries on without them: a refusal, never a throw.
-  const NOT_YET = 'Not available in Conduit yet'
+  const NOT_YET = 'Not available in CollaborativeIA yet'
   const refusing = <T extends object>(known: T): T =>
     new Proxy(known, {
       get: (target, name) => (name in target ? (target as Record<string | symbol, unknown>)[name] : async () => ({ ok: false, error: NOT_YET }))

@@ -28,7 +28,7 @@ const reason = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const ICONS: Record<PinnedItem['kind'], IconName> = { note: 'file', file: 'paperclip', link: 'link' }
 
 /** Who the board says pinned an item from here. */
-const PINNED_BY = 'Conduit for desktop'
+const PINNED_BY = 'CollaborativeIA for desktop'
 
 type Editing = { kind: 'note' | 'link'; item?: PinnedItem }
 

@@ -64,7 +64,7 @@ const videosDir = () => {
   }
 }
 /** Where bot-started productions go. */
-export const studioHome = () => join(videosDir(), 'Conduit Studio')
+export const studioHome = () => join(videosDir(), 'CollaborativeIA Studio')
 const registryFile = () => join(dataDir(), 'registry.json')
 const trustFile = () => join(dataDir(), 'commands.json')
 
@@ -380,7 +380,7 @@ export function openStudioWindow(productionId?: string): void {
     minWidth: 960,
     minHeight: 600,
     show: false,
-    title: 'Conduit Studio',
+    title: 'CollaborativeIA Studio',
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0b0d12' : '#f5f5f7',
     autoHideMenuBar: true,
     // the Room docks a bot's film chat as Conduit's own chat page; main's index lets in only that (watchChats)
@@ -456,17 +456,17 @@ async function act(id: string, a: Act): Promise<unknown> {
   // what only the window does: a dialog, the folder, Codex and Claude Code, the Room's docked chat
   switch (a.op) {
     case 'codex-check':
-      return codex ? codex.availability() : { ok: false, why: 'Conduit Studio is off' }
+      return codex ? codex.availability() : { ok: false, why: 'CollaborativeIA Studio is off' }
     case 'codex-start': {
-      if (!codex) return { ok: false, why: 'Conduit Studio is off' }
+      if (!codex) return { ok: false, why: 'CollaborativeIA Studio is off' }
       const r = await codex.start(asCodexProduction(p), String(a.text ?? '').slice(0, 4000))
       p.changed()
       return r
     }
     case 'claude-check':
-      return claude ? claude.availability() : { ok: false, why: 'Conduit Studio is off' }
+      return claude ? claude.availability() : { ok: false, why: 'CollaborativeIA Studio is off' }
     case 'claude-start': {
-      if (!claude) return { ok: false, why: 'Conduit Studio is off' }
+      if (!claude) return { ok: false, why: 'CollaborativeIA Studio is off' }
       const r = await claude.start(asCodexProduction(p), String(a.text ?? '').slice(0, 4000))
       p.changed()
       return r
@@ -475,13 +475,13 @@ async function act(id: string, a: Act): Promise<unknown> {
       // the Room opens on a bot: its chat for this film (made the first time; on a gateway that owns its sessions the handoff goes in as a hidden first turn), as Conduit's own chat page
       const agent = p.agentById(String(a.agent))
       if (!agent) throw new Error('That agent left this production.')
-      if (!filmChats) throw new Error('Conduit Studio is off')
+      if (!filmChats) throw new Error('CollaborativeIA Studio is off')
       // a dashboard Conduit has left can't show the chat: say so (with Try again) instead of a blank page
       if (agent.kind === 'hermes' && agent.host && !hermesHosts.hosts().includes(agent.host))
         throw new Error(`${agent.name}’s Hermes isn’t connected in Conduit right now. Open its dashboard, then try again.`)
       const { chat } = await filmChats.ensure(p, agent)
       const url = chatPage({ id: chat, host: agent.host!, profile: agent.profile || 'default', title: agent.chatName ?? filmChatTitle(p.title), author: agent.name, studio: true })
-      if (!url) throw new Error('Conduit’s chats aren’t open on this computer right now.')
+      if (!url) throw new Error('CollaborativeIA’s chats aren’t open on this computer right now.')
       return { url }
     }
     case 'page-folder': {
@@ -563,7 +563,7 @@ async function hostAct(hosted: HostFilms, id: string, a: Act): Promise<unknown> 
       if (!agent) throw new Error('That agent left this production.')
       if (agent.kind !== 'hermes' || !agent.chat) throw new Error(t('Its chat for this film starts with the first note it gets.'))
       const url = chatPage({ id: agent.chat, host: home.host, profile: agent.profile || 'default', title: agent.chatName ?? filmChatTitle(v.title), author: agent.name, studio: true })
-      if (!url) throw new Error('Conduit’s chats aren’t open on this computer right now.')
+      if (!url) throw new Error('CollaborativeIA’s chats aren’t open on this computer right now.')
       return { url }
     }
     case 'agent-looks': {
@@ -740,7 +740,7 @@ export function startStudio(): Promise<void> {
       },
       // a call that was already running when Studio went off is refused, not run against a reopened production
       call: (name, args, info) => {
-        if (server !== s) return Promise.reject(new Error('Conduit Studio is off on this computer'))
+        if (server !== s) return Promise.reject(new Error('CollaborativeIA Studio is off on this computer'))
         return s.callFor(name, args, info)
       },
       incoming: () => join(dataDir(), 'incoming'),

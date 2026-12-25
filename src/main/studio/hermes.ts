@@ -309,7 +309,7 @@ export class HermesRelay {
       try {
         this.deps.listed?.(host, now, before)
       } catch (e) {
-        console.warn('Conduit Studio: a host’s capabilities listener failed:', (e as Error).message)
+        console.warn('CollaborativeIA Studio: a host’s capabilities listener failed:', (e as Error).message)
       }
       return true
     }
@@ -369,7 +369,7 @@ export class HermesRelay {
     try {
       await link.http('POST', `${BASE}/studio/result`, { computer: me.id, id: call.id, result: answer }, 60_000)
     } catch (e) {
-      console.warn('Conduit Studio: an answer to a bot did not arrive:', (e as Error).message)
+      console.warn('CollaborativeIA Studio: an answer to a agent did not arrive:', (e as Error).message)
     }
   }
 
@@ -426,7 +426,7 @@ export class HermesRelay {
   /** Whether a poke reaches a bot now: its dashboard is connected and it called from a chat. */
   capabilities(a: Agent): { live: boolean; why: string; gone?: boolean; busy?: boolean } {
     if (!a.host || !a.sessionId) return { live: false, why: 'it gets changes when it next checks' }
-    if (!this.deps.link(a.host)?.isOpen()) return { live: false, why: 'Conduit isn’t connected to its Hermes now; it gets changes when it next checks' }
+    if (!this.deps.link(a.host)?.isOpen()) return { live: false, why: 'CollaborativeIA isn’t connected to its Hermes now; it gets changes when it next checks' }
     const host = a.host
     const busy = [a.chat, a.sessionId].some(id => !!id && !!this.deps.running?.(host, id))
     return { live: true, why: '', ...(busy ? { busy } : {}) }

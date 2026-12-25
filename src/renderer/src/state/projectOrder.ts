@@ -228,7 +228,7 @@ export function useProjectOrder(host: string, connected: boolean, http: Http) {
       saveProjectOrder(host, value)
       void http('PUT', PREFS_PATH, {
         installation_id: installationId(),
-        device: 'Conduit for desktop',
+        device: 'CollaborativeIA for desktop',
         changes: { [PROJECT_ORDER_SYNC_KEY]: projectOrderValue(value) }
       }).catch(() => undefined)
     },

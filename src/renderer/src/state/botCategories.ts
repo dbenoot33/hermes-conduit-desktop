@@ -194,7 +194,7 @@ export function useCategoryOrder(host: string, connected: boolean, http: Http) {
       save(host, next)
       void http('PUT', PREFS_PATH, {
         installation_id: installationId(),
-        device: 'Conduit for desktop',
+        device: 'CollaborativeIA for desktop',
         changes: { [CATEGORIES_SYNC_KEY]: next }
       }).catch(() => undefined)
     },
@@ -277,7 +277,7 @@ export function useRoomCategories(host: string, connected: boolean, http: Http) 
       saveRooms(host, next)
       void http('PUT', PREFS_PATH, {
         installation_id: installationId(),
-        device: 'Conduit for desktop',
+        device: 'CollaborativeIA for desktop',
         changes: { [ROOM_CATEGORIES_SYNC_KEY]: Object.keys(next).length ? next : null }
       }).catch(() => undefined)
     },

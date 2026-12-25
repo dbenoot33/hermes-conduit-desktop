@@ -91,7 +91,7 @@ export async function chooseWallpaper(owner: BrowserWindow | null, forBot = fals
     writeFileAtomic(forBot ? copyPath(version) : wallpaperPath(), png)
     return { ok: true, name: basename(path), width: whole.width, height: whole.height, ...areas, version }
   } catch (error) {
-    console.warn('Conduit: the background picture was not kept', error)
+    console.warn('CollaborativeIA: the background picture was not kept', error)
     return { ok: false, reason: 'write' }
   }
 }

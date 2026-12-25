@@ -1624,7 +1624,7 @@ async function drive(page: HandsPage, action: HandsAction, signal: AbortSignal, 
 /** How long after the bot's press its page has to open a file picker. */
 export const PICKER_WAIT_MS = 2_000
 export const NO_FILES = 'An upload needs the files: text is each file’s path on your host, one per line.'
-export const NO_FILE_FIELDS = 'This page can’t take files from here (Conduit for desktop couldn’t reach its file fields).'
+export const NO_FILE_FIELDS = 'This page can’t take files from here (CollaborativeIA for desktop couldn’t reach its file fields).'
 export const NO_PICKER =
   'That was clicked, and no file picker opened, so no file went in. Give the ref of the file field itself, the button that opens the picker, or a CSS selector such as input[type=file] (it may be hidden: that works too).'
 export const ONE_FILE_ONLY = 'That file field takes one file: send each with its own upload, or the one it needs.'

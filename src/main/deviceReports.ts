@@ -115,7 +115,7 @@ export function watchDeviceReports(onChange: () => void) {
   try {
     const freeze = JSON.parse(readFileSync(freezeFile(), 'utf8')) as { at?: number }
     unlinkSync(freezeFile())
-    if (typeof freeze.at === 'number') record({ kind: 'hang', at: freeze.at, process: 'window', reason: 'Conduit ended first' })
+    if (typeof freeze.at === 'number') record({ kind: 'hang', at: freeze.at, process: 'window', reason: 'CollaborativeIA ended first' })
   } catch {
     // None.
   }

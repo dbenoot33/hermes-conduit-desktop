@@ -100,7 +100,7 @@ export class FilmChats {
       void this.resend(p, a)
       return { chat: a.chat, started: false }
     }
-    if (a.kind !== 'hermes' || !a.host) throw new Error('Only a Hermes bot has a film chat here.')
+    if (a.kind !== 'hermes' || !a.host) throw new Error('Only a Hermes agent has a film chat here.')
     const k = `${p.id}\n${a.id}`
     const making = this.making.get(k)
     if (making) return { chat: await making, started: false }
@@ -219,7 +219,7 @@ export class FilmChats {
       return true
     } catch (e) {
       const why = (e as Error).message || 'refused'
-      if (!this.logged.has(k)) p.log(`${a.name}'s Bot Chat didn't get Studio's note: ${why}`)
+      if (!this.logged.has(k)) p.log(`${a.name}'s Agent Chat didn't get Studio's note: ${why}`)
       this.logged.add(k)
       // no such route, or a Hermes that can't write a note: that lasts, so it waits; anything else goes again next time
       const code = (e as { code?: unknown }).code

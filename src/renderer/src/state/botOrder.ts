@@ -243,7 +243,7 @@ export function useSyncedOrder(host: string, connected: boolean, http: Http, kin
       saveOrder(host, next, kind)
       void http('PUT', PREFS_PATH, {
         installation_id: installationId(),
-        device: 'Conduit for desktop',
+        device: 'CollaborativeIA for desktop',
         changes: { [SYNC[kind]]: next }
       }).catch(() => undefined)
     },

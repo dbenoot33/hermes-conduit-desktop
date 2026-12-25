@@ -112,7 +112,7 @@ export function setNotificationsEnabled(on: boolean): void {
 }
 
 /** Hermes' title for every bot's Bot Chat, in every language. */
-export const BOT_CHAT_TITLE = 'Bot Chat'
+export const BOT_CHAT_TITLE = 'Agent Chat'
 
 /**
  * A chat's title for its notifications: the list's "Untitled chat" label, a

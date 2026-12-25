@@ -184,7 +184,7 @@ export class Films implements StudioHub {
         const kept = this.open.get(e.id) ?? (this.list().some(x => x.id === e.id) && existsSync(join(e.folder, DATA_DIR)) ? this.openFolder(e.folder, false) : undefined)
         if (kept) changed(kept.id)
       } catch (err) {
-        console.warn('Conduit Studio: a film’s copy on Hermes was not brought up to date:', (err as Error).message)
+        console.warn('CollaborativeIA Studio: a film’s copy on Hermes was not brought up to date:', (err as Error).message)
       }
       setImmediate(() => next(rest))
     }
