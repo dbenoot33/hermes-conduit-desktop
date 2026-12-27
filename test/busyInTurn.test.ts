@@ -1002,6 +1002,21 @@ describe("the profile's busy mode for a surface (the queue dock's alternate acti
     expect(reads).toEqual(['/api/config?profile=yelan', '/api/config?profile=yelan'])
   })
 
+  it('reads again when the window comes back to the front, as another device may have changed it', async () => {
+    busy = 'interrupt'
+    const hook = renderHook((p: { profile?: string; refresh: number }) => useBusyMode(p.profile, true, p.refresh), { profile: 'yelan', refresh: 0 })
+    mounted.push(hook)
+    await settle()
+    expect(hook.result()).toBe('interrupt')
+    busy = 'queue'
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    await settle()
+    expect(hook.result()).toBe('queue')
+    expect(reads).toEqual(['/api/config?profile=yelan', '/api/config?profile=yelan'])
+  })
+
   it('reads Interrupt on a profile change until the new profile’s read lands', async () => {
     busy = 'queue'
     const hook = renderHook((p: { profile?: string; refresh: number }) => useBusyMode(p.profile, true, p.refresh), { profile: 'yelan', refresh: 0 })

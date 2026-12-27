@@ -415,4 +415,16 @@ describe('what a plain send does while a turn runs (desktop#2623)', () => {
     await render({ ...working, ...props }, draft)
     expect(warning()).toBeUndefined()
   })
+
+  it('the menu says which modes can pause the goal, when Queue is the setting too', async () => {
+    await render({ ...working, busyMode: 'queue' })
+    await hold()
+    expect(items().map(each => each.textContent)).toEqual(['Steer Can pause the goal', 'Queue', 'Interrupt Can pause the goal'])
+  })
+
+  it('the menu says nothing about a goal that is not running', async () => {
+    await render({ ...working, busyMode: 'queue', goalActive: false })
+    await hold()
+    expect(items().map(each => each.textContent)).toEqual(['Steer', 'Queue', 'Interrupt'])
+  })
 })

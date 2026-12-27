@@ -903,7 +903,8 @@ export function Composer({
   // Hermes pauses the chat's goal for words the running turn takes in, steered or redirected (`pause_interrupted_goal`,
   // Hermes 1.0.8+; an older one doesn't, hence "can"). Queued words, and files, run as a turn of their own and the goal
   // goes on after it. `hermes dashboard` (no `filesInterrupt`) never pauses it.
-  const pausesGoal = !!goalActive && !!filesInterrupt && !hasFiles && (plainMode === 'steer' || plainMode === 'interrupt')
+  const canPauseGoal = (mode: BusyMode | undefined) => !!goalActive && !!filesInterrupt && !hasFiles && (mode === 'steer' || mode === 'interrupt')
+  const pausesGoal = canPauseGoal(plainMode)
   // No longer offered, or another chat's draft: a hold under way, an open menu and a held-open mark all end.
   useEffect(() => {
     if (busyOffered) return
@@ -2076,6 +2077,7 @@ export function Composer({
                       onPointerUp={() => heldOpen.current && pickBusy(mode)}
                     >
                       {busyModeName(mode)}
+                      {canPauseGoal(mode) ? <small> {t('Can pause the goal')}</small> : null}
                     </button>
                   ))}
                 </div>

@@ -1478,6 +1478,10 @@ main[tabindex='-1']:focus-visible,
   min-width: 120px;
 }
 
+.composer-busy-menu small {
+  color: var(--text-2);
+}
+
 .send {
   width: 32px;
   height: 32px;
