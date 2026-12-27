@@ -3,6 +3,7 @@ import { keptPicture, keptSentPicture, pictureHost, readGatewayPicture, readSent
 import { namedFromChatFolder, sentFileWithoutFolder } from '../state/linkOpener'
 import { t } from '@shared/i18n'
 import { copyPicture, pictureFileName, saveFromUrl } from '../state/saveMedia'
+import { HeldButton } from './HeldButton'
 import { inSelectMenu } from './Select'
 import { Icon } from './icons'
 
@@ -245,6 +246,7 @@ export function PictureViewerHost({ children }: { children: ReactNode }) {
  * The picture large over the window: its name and "2 of 6", the arrows and a
  * strip of the group's pictures to move between them, Copy, Download and All
  * (the grid), and close. A click outside the controls closes it, as before.
+ * Under the grid it's inert, so a screen reader finds one sheet, not two.
  */
 function PictureViewer({ shown, onPick, onGrid, onClose }: { shown: Shown; onPick: (index: number) => void; onGrid: () => void; onClose: () => void }) {
   const { pictures, index } = shown
@@ -257,7 +259,7 @@ function PictureViewer({ shown, onPick, onGrid, onClose }: { shown: Shown; onPic
     act()
   }
   return (
-    <div className="picture-viewer" role="dialog" aria-modal="true" aria-label={picture.name} tabIndex={-1} onClick={onClose}>
+    <div className="picture-viewer" role="dialog" aria-modal="true" aria-label={picture.name} tabIndex={-1} inert={shown.grid || undefined} onClick={onClose}>
       <div className="picture-viewer-stage">
         {src ? (
           <img src={src} alt={picture.name} />
@@ -284,18 +286,18 @@ function PictureViewer({ shown, onPick, onGrid, onClose }: { shown: Shown; onPic
           <ViewerStrip pictures={pictures} index={index} onPick={onPick} />
         </>
       ) : null}
-      <div className="picture-viewer-actions">
-        {/* Keyed by the picture: one opened from the keyboard while the viewer shows another starts at Copy. */}
-        <ViewerCopy key={src ?? picture.key} src={src ?? undefined} />
-        <button
+      {/* A press on one that's held, for a picture still loading, does nothing: closing included. */}
+      <div className="picture-viewer-actions" onClick={event => event.stopPropagation()}>
+        <ViewerCopy of={picture.key} src={src ?? undefined} />
+        <HeldButton
           className="picture-viewer-save"
-          disabled={!src}
-          onClick={keep(() => {
+          held={!src}
+          onClick={() => {
             if (src) void saveFromUrl(src, pictureFileName(picture.name, src))
-          })}
+          }}
         >
           {t('Download')}
-        </button>
+        </HeldButton>
       </div>
       <button className="picture-viewer-close" aria-label={t('Close')} onClick={keep(onClose)}>
         <Icon name="close" />
@@ -391,26 +393,28 @@ function PictureMissing({ name, loading }: { name: string; loading: boolean }) {
  * The viewer's Copy, beside Download: the picture itself goes on the
  * clipboard, and the button says Copied (or Couldn't copy) for a moment. A
  * right-click on any picture has Copy Image too (src/main/editMenu.ts).
+ * Another picture (`of`) starts at Copy, in the same button, which may have the
+ * keyboard.
  */
-function ViewerCopy({ src }: { src?: string }) {
-  const [note, setNote] = useState<{ copied: boolean } | null>(null)
+function ViewerCopy({ of, src }: { of: string; src?: string }) {
+  const [last, setNote] = useState<{ of: string; copied: boolean } | null>(null)
+  const note = last?.of === of ? last : null
   useEffect(() => {
     if (!note) return
     const timer = setTimeout(() => setNote(null), 1500)
     return () => clearTimeout(timer)
   }, [note])
   return (
-    <button
+    <HeldButton
       className="picture-viewer-save"
       aria-live="polite"
-      disabled={!src}
-      onClick={event => {
-        event.stopPropagation()
-        if (src) void copyPicture(src).then(copied => setNote({ copied }))
+      held={!src}
+      onClick={() => {
+        if (src) void copyPicture(src).then(copied => setNote({ of, copied }))
       }}
     >
       {note ? (note.copied ? t('Copied') : t("Couldn't copy")) : t('Copy')}
-    </button>
+    </HeldButton>
   )
 }
 

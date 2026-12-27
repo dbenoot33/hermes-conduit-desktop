@@ -216,14 +216,42 @@ it('the pictures: the viewer, its grid and back, with the last arrow’s press k
   expect(grid.contains(document.activeElement)).toBe(true)
   key('Tab')
   expect(grid.contains(document.activeElement)).toBe(true)
+  // One sheet at a time for a screen reader too.
+  expect([...document.querySelectorAll('[aria-modal="true"]')].filter(el => !el.closest('[inert]'))).toEqual([grid])
   const closeGrid = grid.querySelector<HTMLButtonElement>('.picture-grid-close')!
   closeGrid.focus()
   act(() => closeGrid.click())
   await settle()
   expect(document.activeElement).toBe(button('All 2'))
+  expect(document.querySelector('[inert]')).toBe(null)
+  // The viewer is the front sheet again: Tab stays in it.
+  goesRound()
   await pressed('Close')
   expect(dialog()).toBe(null)
   expect(document.activeElement).toBe(small)
+})
+
+it('the pictures: Copy and Download keep the keyboard on one that isn’t read yet, and do nothing there', async () => {
+  const { PictureViewerHost, PictureMosaic, ...rest } = await load('Picture')
+  const pictureFrom = rest.pictureFrom as unknown as (src: string, name: string) => unknown
+  const slow = { key: 'slow', name: 'slow', kept: () => undefined, read: () => new Promise<string | null>(() => {}) }
+  const pictures = [pictureFrom('data:image/png;base64,lake', 'lake'), slow]
+  await show(() => createElement(PictureViewerHost, null, createElement(PictureMosaic, { pictures } as never)))
+  act(() => document.querySelector<HTMLButtonElement>('#at button')!.click())
+  await settle()
+  for (const name of ['Download', 'Copy']) {
+    button(name).focus()
+    key('ArrowRight')
+    await settle()
+    expect(dialog()!.getAttribute('aria-label')).toBe('slow')
+    expect(document.activeElement).toBe(button(name))
+    expect(button(name).getAttribute('aria-disabled')).toBe('true')
+    await pressed(name)
+    expect(dialog()!.getAttribute('aria-label')).toBe('slow')
+    key('ArrowLeft')
+    await settle()
+    expect(button(name).getAttribute('aria-disabled')).toBe(null)
+  }
 })
 
 it('a long paste keeps the keyboard, from its words', async () => {

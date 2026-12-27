@@ -11,6 +11,9 @@
  * A sheet with a `tabindex` of its own takes the focus itself: one that opens
  * on something to read, whose first button would do something at a held Enter.
  *
+ * A sheet made inert while another is over it is out of the way until that one
+ * goes, then the front one again, with the keyboard where it was in it.
+ *
  * A page's frame, a video and a sound have their own stops inside, so Tab is
  * theirs there. The window can't see it leave a frame, and Electron then goes
  * on to the first button behind the sheet: that one sends it back.
@@ -65,6 +68,8 @@ export function installOverlayKeys(win: Window = window): () => void {
   let deep: HTMLElement | null = null
   /** Sheets with nothing to press, given a `tabindex` here to hold the focus. */
   const lent = new WeakSet<HTMLElement>()
+  /** What had the keyboard before a sheet that is inert for now opened. */
+  const aside = new WeakMap<HTMLElement, HTMLElement[]>()
   /** The letters typed just now, to find a line by. */
   let typed = ''
   let typedAt = 0
@@ -102,11 +107,22 @@ export function installOverlayKeys(win: Window = window): () => void {
   }
   const changed = (changes: MutationRecord[]) => {
     const gone = open.filter(overlay => closed(overlay.el))
+    for (const { el, menu, trail: before } of gone) if (!menu && el.isConnected) aside.set(el, before)
     // A menu that draws its next lines anew in the same box (Move to Project ›) stays the one opened.
     const fresh = changes
       .flatMap(change => [...change.addedNodes].flatMap(found))
       .filter((el, at, all) => all.indexOf(el) === at && el.isConnected && !el.closest(APART) && !open.some(o => o.el === el) && !el.parentElement?.closest(MENU))
     if (gone.length) open = open.filter(overlay => !gone.includes(overlay))
+    const back = changes
+      .filter(change => change.type === 'attributes')
+      .flatMap(change => found(change.target))
+      .filter((el, at, all) => all.indexOf(el) === at && aside.has(el) && !closed(el) && !open.some(o => o.el === el))
+    for (const el of back) {
+      open.push({ el, menu: false, box: el, trail: aside.get(el)! })
+      aside.delete(el)
+      // Unless what covered it has just gone, and gives the keyboard back below.
+      if (!gone.length) win.setTimeout(() => open[open.length - 1]?.el === el && enter(open[open.length - 1]!), 0)
+    }
     for (const el of fresh) {
       const menu = el.matches(MENU)
       const same = menu ? gone.find(o => o.menu && o.box === boxOf(el)) : undefined

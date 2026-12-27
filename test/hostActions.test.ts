@@ -158,6 +158,55 @@ describe("a finished update's outcome in the store", () => {
   })
 })
 
+describe('an update that restarts the gateway answers a plugin change (hermes-conduit#5518)', () => {
+  const A = 'https://a.example'
+  afterEach(() => vi.useRealTimers())
+
+  /** Runs an update whose gateway's status goes through `seen`, one a read, the last staying; null is no answer. */
+  async function update(seen: (Record<string, unknown> | null)[]) {
+    vi.useFakeTimers()
+    vi.resetModules()
+    const m = await import('../src/renderer/src/state/hostActions')
+    const changed = m.restartMark()
+    let polls = 0
+    const run = m.startUpdate(
+      A,
+      async (method, path) => {
+        if (method === 'POST') return { ok: true, name: 'hermes-update', action_id: 'id1' }
+        if (path === '/api/status') {
+          const status = seen.length > 1 ? seen.shift() : seen[0]
+          if (!status) throw new Error('no answer')
+          return status
+        }
+        if (path.startsWith('/api/actions/')) return ++polls < 3 ? { running: true, lines: [] } : { running: false, exit_code: 0, lines: [] }
+        return { current_version: '1.2.0', update_available: false }
+      },
+      'fallback',
+      () => {},
+      () => A
+    )
+    await vi.advanceTimersByTimeAsync(120_000)
+    await run
+    expect(m.hostActionsNow().update).toEqual({ kind: 'updated', version: '1.2.0' })
+    return m.hostActionsNow().restartedFrom > changed
+  }
+  const up = (pid?: number) => ({ gateway_running: true, gateway_state: 'running', ...(pid ? { gateway_pid: pid } : {}) })
+  const down = { gateway_running: false }
+
+  it('once a new gateway was seen: another process, or one that went down and is back', async () => {
+    expect(await update([up(1), up(1), null, up(2)])).toBe(true)
+    expect(await update([up(), down, up()])).toBe(true)
+    // Still on its way up when the update is done.
+    expect(await update([up(1), up(1), up(1), down, down, down, up(2)])).toBe(true)
+  })
+
+  it('and leaves the reminder when it wasn’t, or never came back', async () => {
+    expect(await update([up(1)])).toBe(false)
+    expect(await update([null])).toBe(false)
+    expect(await update([up(1), down])).toBe(false)
+  })
+})
+
 describe('a dashboard switch while an action runs (#391)', () => {
   const A = 'https://a.example'
   const B = 'https://b.example'

@@ -4147,7 +4147,7 @@ html[data-window='quick'] body {
   height: 16px;
 }
 
-.picture-viewer-save:disabled {
+.picture-viewer-save[aria-disabled='true'] {
   opacity: 0.5;
   cursor: default;
 }
@@ -4293,7 +4293,7 @@ html[data-window='quick'] body {
   cursor: pointer;
 }
 
-.picture-viewer-save:hover,
+.picture-viewer-save:hover:not([aria-disabled='true']),
 .picture-viewer-close:hover {
   background: rgba(255, 255, 255, 0.26);
 }

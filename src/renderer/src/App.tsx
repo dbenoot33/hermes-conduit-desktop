@@ -2467,20 +2467,27 @@ function Shell({
     },
     [chatWindowIds, openBot]
   )
+  /** The chat a row opens. */
+  const rowTarget = useCallback(
+    (row: ChatRow) => {
+      // A Bot Chat picked by an older id (Hermes compacted it) is still the bot's own, as Hermes' title for it says (desktop#2586).
+      // It is shown by its bot's name, as one opened from the Bots list is (desktop#2586 review).
+      const botChat = row.botChat === true
+      const bot = botChat ? roster.bots?.find(b => sameBotProfile(b.name, row.profile)) : undefined
+      return { id: row.id, profile: row.profile, title: bot?.title ?? row.title, ...(botChat ? { botChat: true } : {}) }
+    },
+    [roster.bots, sameBotProfile]
+  )
   /** A row whose chat has a window of its own brings that window to the front; any other opens here. */
   const selectRow = useCallback(
     (row: ChatRow) => {
       // An ask waiting for this chat (Wrap Up) needs it here: a window can't take it, as it can't take a draft (#621).
       const waits = pendingAsks.current.some(a => sameAsk(a, row.id, row.profile))
-      // A Bot Chat picked by an older id (Hermes compacted it) is still the bot's own, as Hermes' title for it says (desktop#2586).
-      // It is shown by its bot's name, as one opened from the Bots list is (desktop#2586 review).
-      const botChat = row.botChat === true
-      const bot = botChat ? roster.bots?.find(b => sameBotProfile(b.name, row.profile)) : undefined
-      const target = { id: row.id, profile: row.profile, title: bot?.title ?? row.title, ...(botChat ? { botChat: true } : {}) }
+      const target = rowTarget(row)
       if (chatWindowIds.includes(row.id) && !waits) void window.conduit.openChatWindow(target)
       else setSelected(target)
     },
-    [chatWindowIds, roster.bots, sameBotProfile]
+    [chatWindowIds, rowTarget]
   )
   // Opening the pane's chat in the chat's column, or a chat of another profile, closes it.
   useEffect(() => {
@@ -2489,7 +2496,7 @@ function Shell({
   /** Open Beside: the row opens, and the chat on screen stays in the pane (an ordinary chat of the same profile only). */
   const openBeside = (row: ChatRow) => {
     const keeps = !!selected.id && !selected.botChat && selected.id !== row.id
-    setSelected({ id: row.id, profile: row.profile, title: row.title, ...(row.botChat ? { botChat: true } : {}) })
+    setSelected(rowTarget(row))
     setBeside(keeps ? { id: selected.id!, profile: selected.profile, title: chat.title ?? selected.title } : null)
   }
   const swapBeside = () => {
@@ -2948,10 +2955,11 @@ function Shell({
   const mentionBots = useMemo(() => mentionCandidates(orderedRoster, '', selected.profile ?? 'default'), [orderedRoster, selected.profile])
 
   // A Bot Chat goes by its bot's name: Hermes titles every one "Bot Chat".
+  // Its bot's own name, also for one picked before the bots were read, whose row knew only Hermes' title.
   const title = workItem
     ? shownTitle(workItem)
     : selected.botChat && selected.title
-      ? selected.title
+      ? (roster.bots?.find(b => sameBotProfile(b.name, selected.profile))?.title ?? selected.title)
       : openBotChat
         ? openBotChat.title
         : cleanTitle(chat.title || selected.title || '') || (selected.id ? '' : t('New chat'))
@@ -4255,7 +4263,7 @@ function Shell({
       const same = (name: string | undefined) => (name ?? 'default').toLowerCase() === tile.bot.name.toLowerCase()
       setChatProfile(null)
       setOtherProfile({ host: tile.host, name: tile.bot.name })
-      const newest = listedOtherChats.filter(r => r.host === tile.host && same(r.profile)).sort((a, b) => (b.activeAt ?? 0) - (a.activeAt ?? 0))[0]
+      const newest = listedOtherChats.filter(r => r.host === tile.host && !r.botChat && same(r.profile)).sort((a, b) => (b.activeAt ?? 0) - (a.activeAt ?? 0))[0]
       if (newest) openDocked(farChatWindow(newest))
       // A bot with no chats there yet starts a new chat in place, as this dashboard's faces do; not before that
       // dashboard's chats are first read, when it may have some.

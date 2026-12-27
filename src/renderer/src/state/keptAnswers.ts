@@ -178,6 +178,19 @@ export function eachKeptAnswer(of: string, look: (path: string, value: unknown) 
   }
 }
 
+/** The reads on their way whose answers will be kept, for a change that has to know what they may hold. */
+const out = new Set<{ of: string; path: string }>()
+
+/** A read on `path` is on its way for the dashboard open now, until the function it gives is called. */
+export function answerOut(path: string): () => void {
+  const one = { of: host, path }
+  out.add(one)
+  return () => void out.delete(one)
+}
+
+/** Whether an answer is on its way to the dashboard `of` on a path that `is` what's looked for. */
+export const isAnswerOut = (of: string, is: (path: string) => boolean): boolean => [...out].some(one => one.of === of && is(one.path))
+
 /** Forgets the answers of every dashboard not in `hosts` (signed out or removed). */
 export function forgetKeptAnswers(hosts: string[], storage: Storage = localStorage): void {
   try {

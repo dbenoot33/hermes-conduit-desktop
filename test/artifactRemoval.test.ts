@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { changeKeptLists, changeRemoved, checkFiles, deleteFiles, goneIn, keptPathsOf, undoRemoved } from '../src/renderer/src/state/artifactRemoval'
 import { feedItems, listPath, nextStore, parseItem, parsePage, parsePins, pinsPath, withoutRows, type ArtifactItem } from '../src/renderer/src/state/artifacts'
 import { setPictureHost } from '../src/renderer/src/state/gatewayPictures'
-import { answerKeeper, keptAnswer, setKeptAnswersHost } from '../src/renderer/src/state/keptAnswers'
+import { answerKeeper, answerOut, keptAnswer, setKeptAnswersHost } from '../src/renderer/src/state/keptAnswers'
 import { expectAccessible } from './axe'
 import { settle } from './hookHarness'
 
@@ -362,6 +362,20 @@ describe('Remove from Artifacts', () => {
     expect(document.activeElement!.classList).toContain('artifact-list')
   })
 
+  it('goes to the open file’s Back when its Undo works from there, the list not being on screen', async () => {
+    const later = () => act(async () => void (await new Promise(done => setTimeout(done, 5))))
+    await draw()
+    await press('More', rowOf('a.pdf'))
+    await press('Remove from Artifacts', host.querySelector('[role="menu"]')!)
+    act(() => rowOf('b.pdf').querySelector<HTMLButtonElement>('.artifact-open, button')!.click())
+    await settle()
+    expect(host.querySelector('.artifact-list')).toBeNull()
+    button('Undo')!.focus()
+    await press('Undo')
+    await later()
+    expect(document.activeElement!.getAttribute('aria-label')).toBe('Back')
+  })
+
   it('changes the kept lists of the dashboard it was made on, though another one shows by then', async () => {
     const chat = { sessionIds: ['s1'] }
     keepRows(chat, [file('/w/a.pdf', 9)])
@@ -402,6 +416,21 @@ describe('Delete from Host', () => {
       unmount()
       host.remove()
     }
+  })
+
+  it('changes another profile’s first list too when it was still on its way at the delete', async () => {
+    const chat = { profile: 'atlas', sessionIds: ['s2'] }
+    await draw({ otherStores: [{ profile: 'atlas', ids: [], label: 'Atlas' }] })
+    const answered = answerOut(listPath(chat))
+    const keep = answerKeeper(listPath(chat))
+    sent = []
+    await press('More', rowOf('a.pdf'))
+    await press('Delete from Host…', host.querySelector('[role="menu"]')!)
+    await press('Delete from Host', sheet())
+    expect(sentTo('/files/check').map(one => one.profile)).toEqual(['default', 'atlas'])
+    keep({ ok: true, items: [file('/w/a.pdf', 9)], next_before: null })
+    answered()
+    expect(opensOn(chat)).toEqual(['(a.pdf)'])
   })
 
   it('has Saved’s kept answer open the copy, also from a read asked before the delete', async () => {
@@ -725,7 +754,12 @@ describe('the requests', () => {
     keepRows({ profile: 'atlas', sessionIds: ['s2'] }, [file('/w/a.pdf', 9)])
     answerKeeper(pinsPath('atlas'))({ ok: true, pins: [file('/w/b.pdf', 8, { pinned_at: 1 })] })
     expect(keptPathsOf(HERE, ['/w/a.pdf', '/w/b.pdf', '/w/c.pdf'], 'atlas')).toEqual(['/w/a.pdf', '/w/b.pdf'])
-    expect(keptPathsOf(HERE, ['/w/a.pdf'], 'default')).toEqual([])
+    expect(keptPathsOf(HERE, ['/w/a.pdf'], 'work')).toEqual([])
+    // A list of its own on its way may have any of them; another profile's, or another dashboard's, says nothing.
+    const done = answerOut(listPath({ profile: 'work', sessionIds: ['s3'] }))
+    expect([keptPathsOf(HERE, ['/w/z.pdf'], 'work'), keptPathsOf(HERE, ['/w/z.pdf'], 'atlas'), keptPathsOf(FAR, ['/w/z.pdf'], 'work')]).toEqual([['/w/z.pdf'], [], []])
+    done()
+    expect(keptPathsOf(HERE, ['/w/z.pdf'], 'work')).toEqual([])
     let pages = 0
     const send = async (_: string, body: Row) => {
       if (++pages === 2) throw new Error('busy')

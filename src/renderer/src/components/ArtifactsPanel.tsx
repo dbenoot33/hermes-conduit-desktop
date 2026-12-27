@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { formatDate, t } from '@shared/i18n'
 import { GatewayError, gateway } from '../gateway'
-import { answerKeeper, keptAnswer, keptAnswersHost } from '../state/keptAnswers'
+import { answerKeeper, answerOut, keptAnswer, keptAnswersHost } from '../state/keptAnswers'
 import { focusIfNowhere } from '../state/sectionFocus'
 import {
   VIDEO_AUDIO_CAPABILITY,
@@ -584,7 +584,8 @@ export function ArtifactsPanel({ profile, sessionIds, refreshKey, folder, onShow
       pending: (ownShown ? 1 : 0) + urls.length + (ownShown && otherList.length ? 1 : 0),
       error: null
     }))
-    if (ownShown)
+    if (ownShown) {
+      const answered = keep ? answerOut(path) : undefined
       gateway
         .http('GET', path, undefined, 30_000)
         .then(r => {
@@ -596,6 +597,8 @@ export function ArtifactsPanel({ profile, sessionIds, refreshKey, folder, onShow
           // Rows it opened on stay, without paging on.
           settle(f => ({ ...f, pending: f.pending - 1, error: failure(e), stores: f.stores.map(s => (s.key === 'here' ? { ...s, cursor: null } : s)) }))
         )
+        .finally(answered)
+    }
     // Each other store, one after another beside the profile's read: the host reads two lists at once at most.
     // One that can't be read leaves the rest listed.
     // Another dashboard's list never shows what was removed there: only that dashboard puts it back.
@@ -676,6 +679,7 @@ export function ArtifactsPanel({ profile, sessionIds, refreshKey, folder, onShow
         // A malformed kept answer waits for the host's read, like the other stores' branch.
       }
     }
+    const answered = answerOut(path)
     gateway
       .http('GET', path, undefined, 20_000)
       .then(r => {
@@ -684,6 +688,7 @@ export function ArtifactsPanel({ profile, sessionIds, refreshKey, folder, onShow
         setSaved(parsePins(r))
       })
       .catch((e: unknown) => current() && setSaved({ error: failure(e) }))
+      .finally(answered)
     // Each other store's saved set, in its own profile (the phone's reloadSaved), one after another.
     void (async () => {
       for (const other of otherProfiles) {
@@ -699,6 +704,7 @@ export function ArtifactsPanel({ profile, sessionIds, refreshKey, folder, onShow
             // A kept answer it can't read waits for the host's.
           }
         }
+        const otherAnswered = answerOut(otherPath)
         try {
           const r = await gateway.http('GET', otherPath, undefined, 20_000)
           if (!current()) return
@@ -710,6 +716,8 @@ export function ArtifactsPanel({ profile, sessionIds, refreshKey, folder, onShow
           // Unread, it keeps what it read last, or lists none, so its rows' stars still answer.
           setOtherPins(prev => (other in prev ? prev : { ...prev, [other]: [] }))
           console.warn(e)
+        } finally {
+          otherAnswered()
         }
       }
     })()
@@ -819,12 +827,14 @@ export function ArtifactsPanel({ profile, sessionIds, refreshKey, folder, onShow
     setReload(n => n + 1)
   }
 
-  // What was pressed can go with its row or its note: the keyboard lands on what can be done next, or on the list.
+  // What was pressed can go with its row or its note: the keyboard lands on what can be done next, or on the list,
+  // or on the open file's Back, which is there in the list's place.
   const undoRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const backRef = useRef<HTMLButtonElement>(null)
   const wasRemoving = useRef(false)
   useEffect(() => {
-    if (wasRemoving.current && !removing) focusIfNowhere(() => undoRef.current?.querySelector('button') ?? listRef.current)
+    if (wasRemoving.current && !removing) focusIfNowhere(() => undoRef.current?.querySelector('button') ?? listRef.current ?? backRef.current)
     wasRemoving.current = removing
   }, [removing])
 
@@ -1522,6 +1532,7 @@ export function ArtifactsPanel({ profile, sessionIds, refreshKey, folder, onShow
         <button
           className="staged-remove"
           data-back
+          ref={backRef}
           aria-label={t('Back')}
           title={t('Back')}
           onClick={async () => {

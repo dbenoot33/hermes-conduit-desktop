@@ -149,6 +149,11 @@ describe("the bots list's unread dots (hermes-conduit issue 4349)", () => {
     expect(app).toContain('const botChat = row.botChat === true')
     // A Bot Chat picked from the list is shown by its bot's name, as one opened from the Bots list is (desktop#2586 review).
     expect(app).toContain('title: bot?.title ?? row.title')
+    // Also one opened with Open Beside, and one picked before the bots were read (hermes-conduit#5524).
+    expect(app.match(/rowTarget\(row\)/g)).toHaveLength(2)
+    expect(app).toContain('(roster.bots?.find(b => sameBotProfile(b.name, selected.profile))?.title ?? selected.title)')
+    // Another dashboard's face opens that bot's newest chat, never its Bot Chat.
+    expect(app).toContain('listedOtherChats.filter(r => r.host === tile.host && !r.botChat && same(r.profile))')
     expect(app).toContain('useShownBot(roster.bots, selected, seenHost)')
     const screen = readFileSync(join(__dirname, '../src/renderer/src/components/ChatScreen.tsx'), 'utf8')
     // By Hermes' title for the open chat: the request's can be the chat's first message.

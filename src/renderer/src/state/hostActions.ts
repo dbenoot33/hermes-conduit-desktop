@@ -219,6 +219,41 @@ export class RestartMonitor {
   }
 }
 
+/**
+ * Whether the gateway restarted while something else ran (Update Hermes), from `/api/status` read before it, during it
+ * and after, as the phone tells (hermes-conduit issue 5518). Only what was seen counts: an update that found nothing new
+ * restarts nothing.
+ */
+export class RestartEvidence {
+  private sawDown: boolean
+  private last: GatewayStatus | null = null
+
+  constructor(private readonly before: GatewayStatus | null) {
+    this.sawDown = before?.running === false
+  }
+
+  /** Null when the dashboard didn't answer, which says nothing about the gateway: an update restarts the dashboard too. */
+  observe(gateway: GatewayStatus | null): void {
+    if (!gateway) return
+    this.last = gateway
+    if (!gateway.running || gateway.state?.toLowerCase() === 'starting') this.sawDown = true
+  }
+
+  private get serving() {
+    return !!this.last && isServing(this.last)
+  }
+
+  /** The old gateway is gone and no new one serves yet. */
+  get comingBack(): boolean {
+    return this.sawDown && !this.serving
+  }
+
+  get restarted(): boolean {
+    const newProcess = this.before?.pid !== undefined && this.last?.pid !== undefined && this.before.pid !== this.last.pid
+    return this.serving && (this.sawDown || newProcess)
+  }
+}
+
 const unsupportedCode = (e: unknown) => e instanceof GatewayError && (e.code === 404 || e.code === 405 || e.code === 501)
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -243,9 +278,23 @@ export async function checkUpdate(run: Runner, force: boolean): Promise<UpdateSt
 /** Hermes Desktop's limits: an update may take minutes, and the restart after it a few more. */
 export const UPDATE_LIMIT = 360_000
 export const COME_BACK_LIMIT = 240_000
+/** How long a gateway still on its way up is waited for once the update is done. */
+export const GATEWAY_BACK_LIMIT = 30_000
 
-export async function runUpdate(run: Runner, progress: (s: UpdateState) => void, fallback: string): Promise<UpdateState> {
+async function gatewayStatus(run: Runner): Promise<GatewayStatus | null> {
+  try {
+    return parseGatewayStatus(await run.request('GET', STATUS_PATH))
+  } catch {
+    return null
+  }
+}
+
+/** `restarted` is told when an update that finished also brought up a new gateway; its status is read only for that. */
+export async function runUpdate(run: Runner, progress: (s: UpdateState) => void, fallback: string, restarted?: () => void): Promise<UpdateState> {
   progress({ kind: 'updating', step: 'starting' })
+  const evidence = restarted ? new RestartEvidence(await gatewayStatus(run)) : null
+  if (!run.live()) return { kind: 'idle' }
+  const look = async () => evidence?.observe(await gatewayStatus(run))
   let started: Row
   try {
     started = ((await run.request('POST', UPDATE_PATH)) ?? {}) as Row
@@ -278,6 +327,7 @@ export async function runUpdate(run: Runner, progress: (s: UpdateState) => void,
       // The dashboard restarting on the new version answers nothing for a while.
       const end = quiet()
       if (end) return end
+      await look()
       continue
     }
     const status = parseActionStatus(answer) ?? { running: false, lines: [] }
@@ -287,9 +337,17 @@ export async function runUpdate(run: Runner, progress: (s: UpdateState) => void,
         restarting = false
         if (run.now() >= deadline) return { kind: 'notBackYet' }
         progress({ kind: 'updating', step: 'updating', detail: line })
+        await look()
         break
       case 'succeeded': {
         const after = await checkUpdate(run, true)
+        const end = run.now() + GATEWAY_BACK_LIMIT
+        await look()
+        while (evidence?.comingBack && run.live() && run.now() < end) {
+          await run.sleep(run.pollMs ?? 1500)
+          await look()
+        }
+        if (evidence?.restarted) restarted?.()
         return { kind: 'updated', version: after.kind === 'checked' && after.check.currentVersion ? after.check.currentVersion : undefined }
       }
       case 'failed':
@@ -298,6 +356,7 @@ export async function runUpdate(run: Runner, progress: (s: UpdateState) => void,
         // Not running and no exit code: a dashboard that restarted forgot the action.
         const end = quiet()
         if (end) return end
+        await look()
       }
     }
   }
@@ -305,14 +364,7 @@ export async function runUpdate(run: Runner, progress: (s: UpdateState) => void,
 
 export async function runRestart(run: Runner, progress: (s: RestartState) => void): Promise<RestartState> {
   progress({ kind: 'requesting' })
-  const gatewayStatus = async () => {
-    try {
-      return parseGatewayStatus(await run.request('GET', STATUS_PATH))
-    } catch {
-      return null
-    }
-  }
-  const before = await gatewayStatus()
+  const before = await gatewayStatus(run)
   try {
     await run.request('POST', RESTART_PATH)
   } catch (e) {
@@ -335,7 +387,7 @@ export async function runRestart(run: Runner, progress: (s: RestartState) => voi
         if (e instanceof GatewayError && e.code === 404) logAvailable = false
       }
     }
-    const gateway = await gatewayStatus()
+    const gateway = await gatewayStatus(run)
     if (!run.live()) return { kind: 'idle' }
     line = latestLine(action) ?? line
     const verdict = monitor.observe(action, gateway, (run.now() - started) / 1000)
@@ -370,7 +422,7 @@ interface HostActions {
   host: string
   update: UpdateState
   restart: RestartState
-  /** When (`restartMark`) the last restart that is back was asked for; 0 for none. What changed on the host before then is loaded. */
+  /** When (`restartMark`) the last restart that is back, or update that restarted the gateway, was asked for; 0 for none. What changed on the host before then is loaded. */
   restartedFrom: number
   /** The host's version from its last check or update, kept when a dismissed row clears the check. */
   version?: string
@@ -478,10 +530,13 @@ export async function startUpdate(
   if (!onScreenFor(host, onScreen) || hostBusy(host)) return
   claim(host)
   const run = runner(host, request, onScreen)
-  const outcome = await runUpdate(run, state => run.live() && set({ update: state }), fallback)
+  // A plugin change made before now is in the gateway it brings up, so nothing asks for another restart.
+  const asked = restartMark()
+  let restarted = false
+  const outcome = await runUpdate(run, state => run.live() && set({ update: state }), fallback, () => (restarted = true))
   if (run.left()) set({ update: { kind: 'idle' } })
   if (!run.live()) return
-  set({ update: outcome })
+  set({ update: outcome, ...(restarted ? { restartedFrom: asked } : {}) })
   if (outcome.kind === 'updated') onUpdated()
 }
 

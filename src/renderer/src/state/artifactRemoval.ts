@@ -8,7 +8,7 @@
  */
 import { t } from '../../../shared/i18n'
 import { ARTIFACTS_PATH, parsePins, pinsPath, withProfile, type ArtifactItem } from './artifacts'
-import { changeKeptAnswers, eachKeptAnswer } from './keptAnswers'
+import { changeKeptAnswers, eachKeptAnswer, isAnswerOut } from './keptAnswers'
 
 export const REMOVE_CAPABILITY = 'artifact-remove'
 export const DELETE_CAPABILITY = 'artifact-delete'
@@ -107,15 +107,21 @@ export function changeKeptLists(host: string, { profile, ids, was }: Taken, how:
 
 /**
  * Which of `paths` the lists kept for `profile` have. On this host that's the file just deleted; on a machine of the
- * profile's own it isn't, and only Hermes can say which (`goneIn`), asked about these alone.
+ * profile's own it isn't, and only Hermes can say which (`goneIn`), asked about these alone. All of them while a list of
+ * the profile's is still on its way: it may have any, and lands as it was before the delete.
  */
 export function keptPathsOf(host: string, paths: readonly string[], profile: string): string[] {
   const kept = new Set<string>()
-  eachKeptAnswer(host, (path, value) => {
+  const keyOf = (path: string) => {
     const url = new URL(path, 'https://hermes')
-    const key = url.pathname === ARTIFACTS_PATH ? 'items' : url.pathname === pinsPath() ? 'pins' : null
+    if ((url.searchParams.get('profile') ?? 'default') !== profile) return null
+    return url.pathname === ARTIFACTS_PATH ? 'items' : url.pathname === pinsPath() ? 'pins' : null
+  }
+  if (isAnswerOut(host, path => keyOf(path) !== null)) return [...paths]
+  eachKeptAnswer(host, (path, value) => {
+    const key = keyOf(path)
     const rows = key && (value as Record<string, unknown> | null)?.[key]
-    if (!Array.isArray(rows) || (url.searchParams.get('profile') ?? 'default') !== profile) return
+    if (!Array.isArray(rows)) return
     for (const row of rows as KeptRow[]) if (row?.path) kept.add(row.path)
   })
   return paths.filter(path => kept.has(path))

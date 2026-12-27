@@ -145,6 +145,8 @@ const press = async (label: string, within?: ParentNode) => {
   await settle()
   await settle()
 }
+/** Off, but still where the keyboard is. */
+const held = (b: HTMLButtonElement) => b.disabled || b.getAttribute('aria-disabled') === 'true'
 const calls = (call: string) => sent.filter(s => s.call.startsWith(call))
 const line = (name: string) => [...part('plugins').querySelectorAll('.updates-row')].find(r => r.querySelector('strong')?.textContent === name)!.textContent
 
@@ -312,7 +314,7 @@ describe('Check for Updates on Skills & tools', () => {
     act(() => document.querySelector<HTMLInputElement>('input[role="switch"][aria-label="notes"]')!.click())
     await settle()
     await settle()
-    expect(button('Restart Hermes').disabled).toBe(false)
+    expect(held(button('Restart Hermes'))).toBe(false)
     update = () => new Promise(resolve => release.push(() => resolve(ok({ ok: true, unchanged: true }))))
     for (const name of ['notes', 'timer']) {
       act(() => [...document.querySelectorAll<HTMLButtonElement>('.cap-row-text')].find(b => b.querySelector('strong')?.textContent === name)!.click())
@@ -320,15 +322,15 @@ describe('Check for Updates on Skills & tools', () => {
       await press('Update')
     }
     expect(release).toHaveLength(2)
-    expect(button('Restart Hermes').disabled).toBe(true)
+    expect(held(button('Restart Hermes'))).toBe(true)
     release[0]!()
     await settle()
     await settle()
-    expect(button('Restart Hermes').disabled).toBe(true)
+    expect(held(button('Restart Hermes'))).toBe(true)
     release[1]!()
     await settle()
     await settle()
-    expect(button('Restart Hermes').disabled).toBe(false)
+    expect(held(button('Restart Hermes'))).toBe(false)
   })
 
   const restartButtons = () => [...document.querySelectorAll<HTMLButtonElement>('button')].filter(b => b.textContent === 'Restart Hermes')
@@ -350,24 +352,31 @@ describe('Check for Updates on Skills & tools', () => {
     await bothAsk()
     await press('Restart Hermes', sheet())
     // On its way: still said, and not asked for twice.
-    expect(restartButtons().map(b => b.disabled)).toEqual([true, true])
+    expect(restartButtons().map(held)).toEqual([true, true])
+    const said = () => [...sheet().querySelectorAll('.host-status')]
+    const line = said()[0]
     await restartEnds()
     expect(restartButtons()).toHaveLength(0)
     expect(calls('POST /api/gateway/restart')).toHaveLength(1)
+    // It says so for a moment, in the line that said how it went, so a screen reader hears it; then it goes.
+    expect(said()).toEqual([line])
+    expect(line!.textContent).toContain('Gateway restarted')
+    await act(() => new Promise<void>(resolve => setTimeout(resolve, 2050)))
+    expect(said()).toEqual([])
     // A later change asks again.
     await press('Done')
     act(() => document.querySelector<HTMLInputElement>('input[role="switch"][aria-label="notes"]')!.click())
     await settle()
     act(() => document.querySelector<HTMLInputElement>('input[role="switch"][aria-label="notes"]')!.click())
     await settle()
-    expect(restartButtons().map(b => b.disabled)).toEqual([false])
+    expect(restartButtons().map(held)).toEqual([false])
   })
 
   it('keeps asking, and says why, when the restart failed, and for a change that landed during one', async () => {
     await bothAsk()
     restart = () => ({ ok: false, error: 'No gateway to restart' })
     await press('Restart Hermes', sheet())
-    expect(restartButtons().map(b => b.disabled)).toEqual([false, false])
+    expect(restartButtons().map(held)).toEqual([false, false])
     expect(sheet().textContent).toContain('No gateway to restart')
     restart = () => ok({ ok: true })
     await press('Restart Hermes', sheet())
@@ -376,7 +385,7 @@ describe('Check for Updates on Skills & tools', () => {
     await settle()
     act(() => document.querySelector<HTMLInputElement>('input[role="switch"][aria-label="notes"]')!.click())
     await restartEnds()
-    expect(restartButtons().map(b => b.disabled)).toEqual([false])
+    expect(restartButtons().map(held)).toEqual([false])
   })
 
   it("holds the Plugins tab's restart until no update is on its way", async () => {
@@ -388,20 +397,20 @@ describe('Check for Updates on Skills & tools', () => {
     act(() => document.querySelector<HTMLInputElement>('input[role="switch"][aria-label="notes"]')!.click())
     await settle()
     await settle()
-    expect(button('Restart Hermes').disabled).toBe(false)
+    expect(held(button('Restart Hermes'))).toBe(false)
     update = () => new Promise(resolve => release.push(() => resolve(ok({ ok: true, restart_required: false }))))
     await press('Check for Updates')
     await press('Update Selected (2)')
     await press('Done')
-    expect(button('Restart Hermes').disabled).toBe(true)
+    expect(held(button('Restart Hermes'))).toBe(true)
     release[0]!()
     await settle()
     await settle()
-    expect(button('Restart Hermes').disabled).toBe(true)
+    expect(held(button('Restart Hermes'))).toBe(true)
     release[1]!()
     await settle()
     await settle()
-    expect(button('Restart Hermes').disabled).toBe(false)
+    expect(held(button('Restart Hermes'))).toBe(false)
   })
 
   it('updates the hub skills in one run and lists what Hermes left', async () => {
