@@ -205,6 +205,17 @@ describe('an update that restarts the gateway answers a plugin change (hermes-co
     expect(await update([null])).toBe(false)
     expect(await update([up(1), down])).toBe(false)
   })
+
+  it('and doesn’t wait for one that was stopped before the update', async () => {
+    const { RestartEvidence, parseGatewayStatus } = await import('../src/renderer/src/state/hostActions')
+    const evidence = new RestartEvidence(parseGatewayStatus(down))
+    evidence.observe(parseGatewayStatus(down))
+    expect(evidence.comingBack).toBe(false)
+    evidence.observe(parseGatewayStatus({ gateway_running: true, gateway_state: 'starting' }))
+    expect(evidence.comingBack).toBe(true)
+    evidence.observe(parseGatewayStatus(up(2)))
+    expect([evidence.comingBack, evidence.restarted]).toEqual([false, true])
+  })
 })
 
 describe('a dashboard switch while an action runs (#391)', () => {

@@ -226,6 +226,8 @@ export class RestartMonitor {
  */
 export class RestartEvidence {
   private sawDown: boolean
+  /** Seen going down or starting since: one that was stopped all along isn't on its way up. */
+  private moving = false
   private last: GatewayStatus | null = null
 
   constructor(private readonly before: GatewayStatus | null) {
@@ -236,7 +238,9 @@ export class RestartEvidence {
   observe(gateway: GatewayStatus | null): void {
     if (!gateway) return
     this.last = gateway
-    if (!gateway.running || gateway.state?.toLowerCase() === 'starting') this.sawDown = true
+    const starting = gateway.state?.toLowerCase() === 'starting'
+    if (starting || (!gateway.running && !this.sawDown)) this.moving = true
+    if (!gateway.running || starting) this.sawDown = true
   }
 
   private get serving() {
@@ -245,7 +249,7 @@ export class RestartEvidence {
 
   /** The old gateway is gone and no new one serves yet. */
   get comingBack(): boolean {
-    return this.sawDown && !this.serving
+    return this.moving && !this.serving
   }
 
   get restarted(): boolean {
@@ -344,6 +348,7 @@ export async function runUpdate(run: Runner, progress: (s: UpdateState) => void,
         const end = run.now() + GATEWAY_BACK_LIMIT
         await look()
         while (evidence?.comingBack && run.live() && run.now() < end) {
+          progress({ kind: 'updating', step: 'restarting', detail: line })
           await run.sleep(run.pollMs ?? 1500)
           await look()
         }

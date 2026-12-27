@@ -404,17 +404,23 @@ function ViewerCopy({ of, src }: { of: string; src?: string }) {
     const timer = setTimeout(() => setNote(null), 1500)
     return () => clearTimeout(timer)
   }, [note])
+  const said = note ? (note.copied ? t('Copied') : t("Couldn't copy")) : null
   return (
-    <HeldButton
-      className="picture-viewer-save"
-      aria-live="polite"
-      held={!src}
-      onClick={() => {
-        if (src) void copyPicture(src).then(copied => setNote({ of, copied }))
-      }}
-    >
-      {note ? (note.copied ? t('Copied') : t("Couldn't copy")) : t('Copy')}
-    </HeldButton>
+    <>
+      <HeldButton
+        className="picture-viewer-save"
+        held={!src}
+        onClick={() => {
+          if (src) void copyPicture(src).then(copied => setNote({ of, copied }))
+        }}
+      >
+        {said ?? t('Copy')}
+      </HeldButton>
+      {/* How it went is read out, not the button going back to Copy. */}
+      <span className="sr-only" role="status">
+        {said}
+      </span>
+    </>
   )
 }
 

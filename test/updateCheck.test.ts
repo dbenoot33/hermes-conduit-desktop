@@ -360,6 +360,8 @@ describe('Check for Updates on Skills & tools', () => {
     expect(calls('POST /api/gateway/restart')).toHaveLength(1)
     // It says so for a moment, in the line that said how it went, so a screen reader hears it; then it goes.
     expect(said()).toEqual([line])
+    // Once: not on the tab behind the sheet too.
+    expect(document.querySelectorAll('.host-status')).toHaveLength(1)
     expect(line!.textContent).toContain('Gateway restarted')
     await act(() => new Promise<void>(resolve => setTimeout(resolve, 2050)))
     expect(said()).toEqual([])

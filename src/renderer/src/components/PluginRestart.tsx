@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { t } from '@shared/i18n'
 import { hostBusy, startRestart, useHostActions } from '../state/hostActions'
 import { focusIfNowhere, sectionStart } from '../state/sectionFocus'
@@ -28,19 +28,20 @@ export function PluginRestart({
   const { restart, restartedFrom } = useHostActions(host ?? '')
   const asks = changed !== null && changed >= restartedFrom
   const [asked, setAsked] = useState(asks)
-  // A restart just answered it, and for now it says only that. Update Hermes, which can too, has a row of its own.
+  // Its own restart just answered it, and for now it says only that. The tab's and the sheet's can both be there, and
+  // what's asked for elsewhere, Update Hermes included, says so where it was asked.
+  const [pressed, setPressed] = useState(false)
   const [answered, setAnswered] = useState(false)
   // As it's drawn, not after: the line that said how the restart goes is the one that says it's back, so it's read out.
   if (asked !== asks) {
     setAsked(asks)
-    setAnswered(!asks && restart.kind === 'restarted')
+    setAnswered(!asks && pressed && restart.kind === 'restarted')
+    setPressed(false)
   }
-  const pressed = useRef(false)
   useEffect(() => {
     if (!answered) return
     // Its button had the keyboard, and has gone.
-    if (pressed.current) focusIfNowhere(sectionStart)
-    pressed.current = false
+    focusIfNowhere(sectionStart)
     const timer = setTimeout(() => setAnswered(false), OUTCOME_STAYS)
     return () => clearTimeout(timer)
   }, [answered])
@@ -56,7 +57,7 @@ export function PluginRestart({
               className="secondary"
               held={held || hostBusy(host)}
               onClick={() => {
-                pressed.current = true
+                setPressed(true)
                 void startRestart(host, request)
               }}
             >
