@@ -109,8 +109,15 @@ export function everyText(seconds: number): string {
   return t('every {interval}', { interval })
 }
 
+/**
+ * Hermes paused the goal because the user stepped in: a message steered or redirected into its turn, or Stop
+ * (`pause_interrupted_goal`, Hermes 1.0.8+). Its reason is English and has no code, so it's known by how it starts.
+ */
+export const pausedByUser = (goal: Goal): boolean => goal.status === 'paused' && !!goal.pausedReason?.startsWith('Interrupted by user')
+
 export function goalCaption(goal: Goal): string {
   if (goal.status === 'done') return t('Goal met')
+  if (pausedByUser(goal)) return t('Goal · paused when you stepped in')
   if (goal.status === 'paused') return t('Goal · paused')
   if (goal.maxTurns > 0) return t('Goal · turn {used} of {max}', { used: String(goal.turnsUsed), max: String(goal.maxTurns) })
   return t('Goal')

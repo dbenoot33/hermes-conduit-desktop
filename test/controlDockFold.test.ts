@@ -7,7 +7,7 @@ import { settle } from './hookHarness'
 vi.mock('../src/renderer/src/gateway', () => ({ gateway: { http: vi.fn(), rpc: vi.fn() } }))
 const { gateway } = await import('../src/renderer/src/gateway')
 
-type DockProps = { liveId: string | null; profile?: string; connected: boolean; pulse: number }
+type DockProps = { liveId: string | null; profile?: string; connected: boolean; pulse: number; onGoalActive?: (active: boolean) => void }
 let ControlDock: ComponentType<DockProps>
 
 const rpc = gateway.rpc as unknown as ReturnType<typeof vi.fn>
@@ -120,6 +120,29 @@ describe('the control dock folds its rows', () => {
     await settle()
     expect(toggles(host)[0]!.getAttribute('aria-expanded')).toBe('false')
     expect(host.textContent).not.toContain('Tests pass')
+
+    act(() => root.unmount())
+  })
+
+  it('says when the goal paused because the user stepped in, and tells the composer whether it runs', async () => {
+    const told: boolean[] = []
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const draw = (pulse: number) =>
+      act(() => root.render(createElement(ControlDock, { liveId: 'live-1', connected: true, pulse, onGoalActive })))
+    const onGoalActive = (active: boolean) => void told.push(active)
+    draw(0)
+    await settle()
+    expect(told.at(-1)).toBe(true)
+
+    rpc.mockImplementation(async (_method: string, params: Record<string, unknown>) =>
+      snapshot(String(params.session_id), { status: 'paused', paused_reason: 'Interrupted by user. Use /goal resume to continue.' })
+    )
+    draw(1)
+    await settle()
+    expect(host.textContent).toContain('Goal · paused when you stepped in')
+    expect(host.textContent).toContain('Resume Goal')
+    expect(told.at(-1)).toBe(false)
 
     act(() => root.unmount())
   })

@@ -85190,5 +85190,50 @@
     "tr": "Bu hatırlatma geri çekildi.",
     "zh-Hans": "此提醒已撤回。",
     "zh-Hant": "此提醒已撤回。"
+  },
+  "Goal · paused when you stepped in": {
+    "de": "Ziel · pausiert, als du eingegriffen hast",
+    "es": "Objetivo · en pausa porque interviniste",
+    "fr": "Objectif · en pause depuis votre intervention",
+    "id": "Tujuan · dijeda saat Anda turun tangan",
+    "it": "Obiettivo · in pausa dopo il tuo intervento",
+    "ja": "目標 · あなたの介入で一時停止中",
+    "ko": "목표 · 직접 개입하여 일시정지됨",
+    "pl": "Cel · wstrzymany po Twojej interwencji",
+    "pt-BR": "Objetivo · pausado quando você interveio",
+    "ru": "Цель · приостановлена после вашего вмешательства",
+    "tr": "Hedef · araya girdiğinizde duraklatıldı",
+    "zh-Hans": "目标 · 因你介入而暂停",
+    "zh-Hant": "目標 · 因你介入而暫停"
+  },
+  "Sent now, this message can pause the goal. Queue it to keep the goal going.": {
+    "de": "Wenn du diese Nachricht jetzt sendest, kann das Ziel pausieren. Reihe sie ein, damit es weiterläuft.",
+    "es": "Si envías este mensaje ahora, el objetivo puede quedar en pausa. Ponlo en cola para que siga.",
+    "fr": "Envoyé maintenant, ce message peut mettre l’objectif en pause. Mettez-le en file d’attente pour que l’objectif continue.",
+    "id": "Jika dikirim sekarang, pesan ini dapat menjeda tujuan. Masukkan ke antrean agar tujuan tetap berjalan.",
+    "it": "Se lo invii ora, questo messaggio può mettere in pausa l’obiettivo. Mettilo in coda per farlo proseguire.",
+    "ja": "今送信すると、目標が一時停止することがあります。キューに入れると目標は続行されます。",
+    "ko": "지금 보내면 목표가 일시정지될 수 있습니다. 대기열에 넣으면 목표가 계속됩니다.",
+    "pl": "Wysłana teraz, ta wiadomość może wstrzymać cel. Dodaj ją do kolejki, aby cel był kontynuowany.",
+    "pt-BR": "Se enviada agora, esta mensagem pode pausar o objetivo. Coloque-a na fila para que ele continue.",
+    "ru": "Если отправить это сообщение сейчас, цель может приостановиться. Поставьте его в очередь, чтобы работа над целью продолжалась.",
+    "tr": "Bu mesaj şimdi gönderilirse hedef duraklatılabilir. Hedefin sürmesi için mesajı sıraya alın.",
+    "zh-Hans": "现在发送这条消息可能会暂停目标。将其排队可让目标继续。",
+    "zh-Hant": "現在傳送這則訊息可能會暫停目標。將其排隊可讓目標繼續。"
+  },
+  "Sends as {mode}": {
+    "de": "Senden: {mode}",
+    "es": "Envío: {mode}",
+    "fr": "Envoi : {mode}",
+    "id": "Kirim: {mode}",
+    "it": "Invio: {mode}",
+    "ja": "送信方法: {mode}",
+    "ko": "보내기: {mode}",
+    "pl": "Wysyłanie: {mode}",
+    "pt-BR": "Envio: {mode}",
+    "ru": "Отправка: {mode}",
+    "tr": "Gönderim: {mode}",
+    "zh-Hans": "发送方式：{mode}",
+    "zh-Hant": "傳送方式：{mode}"
   }
 }

@@ -376,3 +376,43 @@ describe('Send button, a mode for one message', () => {
     expect(sendButton().title).toBe('Send')
   })
 })
+
+describe('what a plain send does while a turn runs (desktop#2623)', () => {
+  const working = { running: true, chooseBusyMode: true, filesInterrupt: true, goalActive: true }
+  const hint = () => host.querySelector('.composer-row .hint')?.textContent
+  const warning = () => [...host.querySelectorAll('.composer-notice')].find(each => each.textContent?.includes('can pause the goal'))
+
+  it.each([
+    ['steer', 'Steer'],
+    ['interrupt', 'Interrupt'],
+    ['queue', 'Queue']
+  ])('%s is named beside Send once there are words', async (busyMode, name) => {
+    await render({ ...working, busyMode }, '')
+    expect(hint()).toBe('Esc stops')
+    setDraft('hello')
+    await settle()
+    expect(hint()).toBe(`Sends as ${name} · Esc stops`)
+  })
+
+  it.each(['steer', 'interrupt'])('%s into a goal says it can pause it, and Queue sends that message queued', async busyMode => {
+    await render({ ...working, busyMode })
+    expect(warning()).toBeTruthy()
+    fire(warning()!.querySelector('button')!, 'click')
+    await settle()
+    expect(sent).toEqual([{ text: 'hello', extras: { busyMode: 'queue' } }])
+    expect(warning()).toBeUndefined()
+    expect(document.activeElement?.id).toBe('composer-input')
+  })
+
+  it.each([
+    ['Queue is the setting', { busyMode: 'queue' }, 'hello'],
+    ['no goal runs', { busyMode: 'interrupt', goalActive: false }, 'hello'],
+    ['no turn runs', { busyMode: 'interrupt', running: false }, 'hello'],
+    ['hermes dashboard runs the turn', { busyMode: 'interrupt', filesInterrupt: false }, 'hello'],
+    ['the draft is a slash command', { busyMode: 'interrupt' }, '/goal pause'],
+    ['nothing is typed', { busyMode: 'interrupt' }, '']
+  ])('says nothing about the goal when %s', async (_why, props, draft) => {
+    await render({ ...working, ...props }, draft)
+    expect(warning()).toBeUndefined()
+  })
+})

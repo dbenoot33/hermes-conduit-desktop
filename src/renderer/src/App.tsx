@@ -1287,6 +1287,7 @@ function Shell({
   // Thinking and Tool cards as the profile's settings say; read again after a visit to Settings.
   const chatDisplay = useChatDisplay(selectedProfile, connected, section === 'chats')
   const busyMode = useBusyMode(selectedProfile, connected, section === 'chats')
+  const [goalActive, setGoalActive] = useState(false)
   const chatBot = roster.bots?.find(b => b.name === (selectedProfile ?? 'default'))
   const botTitle = chatBot?.title ?? 'Hermes'
   const chatFace = useReplyFace(chatBot)
@@ -5546,7 +5547,7 @@ function Shell({
               </div>
               <DockMotion chatKey={selected.id ?? 'new'}>
                 <BrowserElsewhere tasks={awayBrowsers} here={browserShown ? chatBrowser.key : null} />
-                <ControlDock liveId={chat.liveId} profile={selected.profile} connected={connected} pulse={controlPulse} />
+                <ControlDock liveId={chat.liveId} profile={selected.profile} connected={connected} pulse={controlPulse} onGoalActive={setGoalActive} />
                 <BackgroundWorkDock
                   agents={delegates.agents}
                   running={running}
@@ -5596,6 +5597,8 @@ function Shell({
                 stageFiles={petFiles}
                 chooseBusyMode
                 filesInterrupt={status.sessionAuthority === true}
+                busyMode={busyMode}
+                goalActive={goalActive}
                 pluginSessions={[chat.liveId ?? '', pluginStoredId ?? '']}
                 pluginPrimary
                 compressing={compressing}

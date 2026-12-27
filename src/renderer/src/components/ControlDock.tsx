@@ -1,7 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { t } from '@shared/i18n'
 import { gateway } from '../gateway'
-import { actionNote, goalCaption, heartbeatCaption, isEmpty, loopCaption, parseControl, type SessionControl } from '../state/sessionControl'
+import { actionNote, goalCaption, heartbeatCaption, isEmpty, loopCaption, parseControl, pausedByUser, type SessionControl } from '../state/sessionControl'
 import { Icon } from './icons'
 import { ask } from '../state/dialogs'
 
@@ -11,6 +11,8 @@ interface Props {
   connected: boolean
   /** Changes when Hermes may have changed the controls: a turn ended, a command answered. */
   pulse: number
+  /** Told whether the chat has a goal Hermes is working toward, so the composer can say what a message does to it. */
+  onGoalActive?: (active: boolean) => void
 }
 
 type Row = 'goal' | 'loop' | 'heartbeat'
@@ -56,7 +58,7 @@ function ControlRow({ open, onToggle, caption, text, detail, actions, children }
  * one. Pause and resume run at once; an end asks first. Only word this visit
  * got shows: another chat clears it until Hermes' read or event comes.
  */
-export function ControlDock({ liveId, profile, connected, pulse }: Props) {
+export function ControlDock({ liveId, profile, connected, pulse, onGoalActive }: Props) {
   const [control, setControl] = useState<SessionControl | null>(null)
   const [open, setOpen] = useState<Record<Row, boolean>>(FOLDED)
   const [working, setWorking] = useState<string | null>(null)
@@ -102,6 +104,12 @@ export function ControlDock({ liveId, profile, connected, pulse }: Props) {
     []
   )
 
+  const goalActive = control?.goal?.status === 'active'
+  useEffect(() => {
+    onGoalActive?.(goalActive)
+    return () => onGoalActive?.(false)
+  }, [goalActive, onGoalActive])
+
   const act = async (action: string, args?: Record<string, unknown>, confirm?: { title: string; body: string }) => {
     const sid = current.current
     if (!sid) return
@@ -139,7 +147,7 @@ export function ControlDock({ liveId, profile, connected, pulse }: Props) {
           onToggle={() => toggle('goal')}
           caption={goalCaption(goal)}
           text={goal.title}
-          detail={goal.pausedReason && goal.status === 'paused' ? goal.pausedReason : null}
+          detail={goal.pausedReason && goal.status === 'paused' && !pausedByUser(goal) ? goal.pausedReason : null}
           actions={
             <>
               {goal.status !== 'done' ? (

@@ -239,6 +239,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
   }, [docked, host, profile])
   const display = useChatDisplay(profile, connected, true)
   const busyMode = useBusyMode(profile, connected, true)
+  const [goalActive, setGoalActive] = useState(false)
   const savedOrder = useSavedBotOrder(host)
   const bot = roster.bots?.find(b => b.name === (profile ?? 'default'))
   const face = useReplyFace(bot)
@@ -1364,7 +1365,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
         {calls ? chatCall.view({ requests: openRequests, everyRequest: requests, onSend }) : null}
         <DockMotion chatKey={request.id}>
           {embedded ? null : <BrowserElsewhere tasks={awayBrowsers} here={shownTab === 'browser' ? chatBrowser.key : null} />}
-          <ControlDock liveId={chat.liveId} profile={profile} connected={connected} pulse={turnsDone + outputs} />
+          <ControlDock liveId={chat.liveId} profile={profile} connected={connected} pulse={turnsDone + outputs} onGoalActive={setGoalActive} />
           <BackgroundWorkDock
             agents={delegates.agents}
             running={running}
@@ -1412,6 +1413,8 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
           pluginPrimary={!embedded}
           chooseBusyMode
           filesInterrupt={status.sessionAuthority === true}
+          busyMode={busyMode}
+          goalActive={goalActive}
           fieldId={embedded ? 'beside-composer-input' : undefined}
           compressing={compressing}
           browserPage={chatBrowser.viewing}
