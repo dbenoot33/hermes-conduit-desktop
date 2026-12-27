@@ -394,7 +394,8 @@ import { CallTranscriptSheet } from './components/CallTranscriptSheet'
 import { loadChatCalls, type CallTranscript, type ChatCall } from './state/voiceCalls'
 import { LANGUAGES, LANGUAGE_NAMES, t } from '@shared/i18n'
 import { ask, askText, tell, useDialogsEndWithPage } from './state/dialogs'
-import { OPEN_GUEST_APP_EVENT, useGuestOwners } from './state/guestApp'
+import { useGuestOwners } from './state/guestApp'
+import { showDashboard, useGuestOver } from './state/guestOver'
 import { guestRoute, revokedTitle } from './state/guestCopy'
 import { GuestApp } from './components/guest/GuestApp'
 import { GuestReminderCall } from './components/guest/GuestReminderCall'
@@ -456,8 +457,9 @@ export function App() {
   // (Settings > Multiplayer > Shared with you), and the guest app's "Have your own Hermes?".
   const guestOwners = useGuestOwners()
   const [guestJoin, setGuestJoin] = useState<string | null>(null)
-  const [guestOver, setGuestOver] = useState(false)
   const [wantsOwnLogin, setWantsOwnLogin] = useState(false)
+  const signedOut = !!status && (status.phase === 'signed-out' || (status.phase === 'failed' && !status.url))
+  const [guestOver, setGuestOver] = useGuestOver(!DASHBOARD_WINDOW, signedOut)
   useEffect(() => {
     if (DASHBOARD_WINDOW) return
     const guest = window.conduit?.guest
@@ -485,11 +487,6 @@ export function App() {
       window.dispatchEvent(new Event(GUEST_OPEN_HOME_EVENT))
     },
   })
-  useEffect(() => {
-    const show = () => setGuestOver(true)
-    window.addEventListener(OPEN_GUEST_APP_EVENT, show)
-    return () => window.removeEventListener(OPEN_GUEST_APP_EVENT, show)
-  }, [])
   // Edit Connection: the open host's address and sign-in, on the sign-in card.
   const [editing, setEditing] = useState<HostSummary | null>(null)
   // Repair Connection: a host that can't connect, changed in its place. It
@@ -555,7 +552,6 @@ export function App() {
       }),
     []
   )
-  const signedOut = !!status && (status.phase === 'signed-out' || (status.phase === 'failed' && !status.url))
   // The open window: everything but the lock, sign-in and dashboard pick, which keep the brand in the title bar.
   const inShell =
     !!status &&
@@ -3958,6 +3954,7 @@ function Shell({
         // By way of the main process: this screen has gone once the window shows another dashboard, and it finds the one that's there.
         if (chat) return window.conduit.openChat(chat)
         window.conduit.window.show()
+        showDashboard()
         setSection('needs')
       }
     },
@@ -4634,7 +4631,10 @@ function Shell({
         // By way of the main process, as a reply's click: this screen may have gone with its dashboard.
         const chat = missedChat.current(call)
         if (chat) window.conduit.openChat(chat)
-        else window.conduit.window.show()
+        else {
+          window.conduit.window.show()
+          showDashboard()
+        }
       }
     }
   }
@@ -4685,6 +4685,7 @@ function Shell({
       trackNotification(n, { tag: spec.tag, kind: 'other', host: statusUrlRef.current ?? '', shownAt: Date.now() })
       n.onclick = () => {
         window.conduit.window.show()
+        showDashboard()
         setOpenInvite(id)
       }
     }
@@ -4707,7 +4708,10 @@ function Shell({
         profile: item.profile,
         shownAt: Date.now()
       })
-      n.onclick = () => window.conduit.window.show()
+      n.onclick = () => {
+        window.conduit.window.show()
+        showDashboard()
+      }
     }
   }, [presented.waiting])
 

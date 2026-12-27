@@ -100,6 +100,7 @@ import { glyphs, shortcutFor } from '../state/shortcuts'
 import { useQuoteDesk } from '../state/quoteDesk'
 import { useSeesBotChat } from '../state/botsUnread'
 import { isBotChatTitle } from '../state/botChatTitle'
+import { showDashboard } from '../state/guestOver'
 
 const pageWatched = () => window.conduit.pageWatched()
 const muteHttp = (method: 'GET' | 'PUT', path: string, body?: unknown) => gateway.http(method, path, body)
@@ -873,6 +874,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
       n.onclick = () => {
         // In the main window's side panel: the chat comes forward in the main window, as its pane's button does.
         if (embedded) {
+          showDashboard()
           place?.onShow?.()
           return
         }
