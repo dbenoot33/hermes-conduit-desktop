@@ -29,7 +29,8 @@ export interface PulseCard {
   subject?: string
   /**
    * Why Do it goes past the card's chat (notifier 0.228.0, issue 3827): "gateway" for a messaging
-   * platform's chat, "idle" for one quiet for three days. Do it opens a new chat in its place.
+   * platform's chat, "idle" for one quiet for three days, "cron" for a scheduled job's run, which
+   * takes no messages (issue 5522). Do it opens a new chat in its place.
    */
   doItElsewhere?: string
   /**
@@ -326,12 +327,15 @@ export function foldBrief(key: string, folded: boolean, storage: FoldStore = loc
 /** Opens its own chat: one it came from that isn't a Kanban worker's. */
 export const hasChat = (card: PulseCard) => !!card.chatId && card.kanbanTask === undefined
 
+/** Do it can open the card's own chat, by itself or picked: never a scheduled job's run, where Hermes refuses messages (issue 5522). */
+export const canDoItInOwnChat = (card: PulseCard) => hasChat(card) && card.doItElsewhere !== 'cron'
+
 /**
  * Do it opens the card's own chat: not one Pulse says is a poor place to act, a messaging
  * platform's or one gone quiet, which gets a new chat instead (issue 3827).
  */
 export const doItOpensOwnChat = (card: PulseCard, picked?: DoItTarget) =>
-  hasChat(card) && (picked ? picked.kind === 'own' : !card.doItElsewhere)
+  canDoItInOwnChat(card) && (picked ? picked.kind === 'own' : !card.doItElsewhere)
 
 /**
  * Where Do it goes for one card, picked from its menu (right-click on Do it), as the phone's long
@@ -365,7 +369,7 @@ export function learnedDoItTarget<B extends { name: string; title: string; botCh
   const like = card.doItLike
   if (!like) return undefined
   if (like.route === 'new') return { kind: 'new' }
-  if (like.route === 'own') return hasChat(card) ? { kind: 'own' } : undefined
+  if (like.route === 'own') return canDoItInOwnChat(card) ? { kind: 'own' } : undefined
   const bot = doItBots(bots).find(b => (like.profile ? b.name === like.profile : !!b.isDefault))
   return bot ? { kind: 'bot', name: bot.name, chatId: bot.botChatId ?? '', title: bot.title } : undefined
 }

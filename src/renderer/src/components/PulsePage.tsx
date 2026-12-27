@@ -18,6 +18,7 @@ import {
   doItOpensOwnChat,
   learnedDoItTarget,
   likeLastTimeText,
+  canDoItInOwnChat,
   hasChat,
   heading,
   freshAfterRead,
@@ -207,11 +208,11 @@ export function PulsePage({ pulse, onOpenChat, onOpenBoard, chips = [], onPickHo
     }
   }
 
-  // Do it's menu: the card's own chat (one from a chat), a new chat and the bots' Bot Chats (issue 3827).
+  // Do it's menu: the card's own chat (one from a chat that takes messages), a new chat and the bots' Bot Chats (issue 3827).
   const menuBots = useMemo(() => doItBots(bots), [bots])
   // Settings > Pulse's bot, read once a render for every card's like-last-time line.
   const savedBot = savedDoItBot()
-  const hasDoItMenu = (card: PulseCard) => hasChat(card) || menuBots.length > 0
+  const hasDoItMenu = (card: PulseCard) => canDoItInOwnChat(card) || menuBots.length > 0
 
   const doIt = (card: PulseCard, ask?: LookAction, pick?: DoItTarget) => {
     setNote(null)
@@ -784,7 +785,7 @@ export function PulsePage({ pulse, onOpenChat, onOpenBoard, chips = [], onPickHo
             </div>
             {menu.kind === 'doit' ? (
               <>
-                {hasChat(menu.card) ? (
+                {canDoItInOwnChat(menu.card) ? (
                   <button
                     role="menuitem"
                     onClick={() => {
