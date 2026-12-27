@@ -41,6 +41,7 @@ import type { KeptHost } from '@shared/ipc'
 import { onChannelTold, pickChannelHere, shownChannel, type ChannelChoice } from '../state/pluginChannel'
 import { Select } from './Select'
 import { SettingsBack } from './SettingsBack'
+import { PageScope } from './SettingsScope'
 
 function featureTitle(id: string): string {
   switch (id) {
@@ -199,6 +200,7 @@ export function ConduitPluginPage({ onBack }: { onBack: () => void }) {
         <SettingsBack onBack={onBack} />
         <h1>{t('Conduit plugin')}</h1>
       </div>
+      <PageScope page="plugin" />
       <p className="meta">
         {t("The plugin on your Hermes host serves Conduit's notifications, live voice, calls from Hermes and more. Each dashboard's host has its own copy.")}
       </p>

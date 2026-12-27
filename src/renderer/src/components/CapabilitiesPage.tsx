@@ -40,6 +40,7 @@ import { AddMcpServer } from './AddMcpServer'
 import { UpdatesSheet } from './UpdatesSheet'
 import { useUpdateCheck } from '../state/useUpdateCheck'
 import { SettingsBack } from './SettingsBack'
+import { PageScope } from './SettingsScope'
 
 interface Props {
   bots: { name: string; title: string }[]
@@ -623,6 +624,7 @@ export function CapabilitiesPage({ bots, profile: initialProfile, host, apps, on
           </Select>
         ) : null}
       </div>
+      <PageScope page="capabilities" name={bots.find(b => b.name === profile)?.title ?? profile} />
       <div className="cap-bar">
         <div className="segmented" role="tablist" aria-label={t('Skills & tools')}>
           {(['skills', 'tools', 'connectors', 'plugins'] as CapabilityTab[]).map(id => (

@@ -1896,6 +1896,10 @@ main[tabindex='-1']:focus-visible,
   min-width: 0;
 }
 
+.settings-link-detail .setting-scope {
+  display: block;
+}
+
 .settings-link-detail svg {
   flex: none;
   width: 14px;
@@ -8967,6 +8971,23 @@ a.code-link code {
 .pset .meta {
   white-space: normal;
   overflow: visible;
+}
+
+/* Who a setting is for (SettingsScope.tsx). */
+.settings .setting-scope {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.page-scope {
+  display: grid;
+  gap: 2px;
+}
+
+.page-scope > p {
+  margin: 0;
 }
 
 .pset-row > .meta {

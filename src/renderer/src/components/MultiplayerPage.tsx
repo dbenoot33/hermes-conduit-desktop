@@ -35,6 +35,7 @@ import { GuestsSection } from './OwnerGuests'
 import { GUESTS_CAPABILITY } from '../state/guests'
 import { OPEN_GUEST_APP_EVENT, useGuestOwners } from '../state/guestApp'
 import { ownerLabel } from '../state/guestCopy'
+import { PageScope, ScopeNote } from './SettingsScope'
 
 const client = roomLinksClient((method, path, body, timeoutMs) => gateway.http(method, path, body, timeoutMs))
 
@@ -203,6 +204,7 @@ export function MultiplayerPage({
           </Select>
         ) : null}
       </div>
+      <PageScope page="multiplayer" name={profileName} />
 
       {/* The people this Hermes shares bots with (notifier#1751), and the owners sharing with this computer. */}
       {capabilities.includes(GUESTS_CAPABILITY) ? (
@@ -211,6 +213,7 @@ export function MultiplayerPage({
       {guestOwners?.length ? (
         <section className="pset-section" data-setting="multiplayer.sharedWithYou">
           <h2>{t('Shared with you')}</h2>
+          <ScopeNote setting="multiplayer.sharedWithYou" />
           <p className="meta">{guestOwners.map(o => ownerLabel(o.ownerName)).join(', ')}</p>
           <div className="link-actions">
             <button className="secondary" onClick={() => window.dispatchEvent(new Event(OPEN_GUEST_APP_EVENT))}>{t('Open shared bots')}</button>

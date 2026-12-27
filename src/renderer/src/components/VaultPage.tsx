@@ -27,6 +27,7 @@ import { ask } from '../state/dialogs'
 import { Select } from './Select'
 import { isMissingMethod } from '../state/missingMethod'
 import { SettingsBack } from './SettingsBack'
+import { PageScope } from './SettingsScope'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 const unsupported = isMissingMethod
@@ -64,6 +65,7 @@ export function VaultPage({ bots, profile: initialProfile, onBack }: Props) {
           </Select>
         ) : null}
       </div>
+      <PageScope page="vault" name={profileName} />
       <p className="meta">
         {t(
           'For the {name} profile. Ask Hermes to sign in to a site and it asks you for the login once, on the spot, then signs in by itself. Passwords stay encrypted on the Hermes computer and go straight into the page: the model never sees them, and Conduit never shows them.',

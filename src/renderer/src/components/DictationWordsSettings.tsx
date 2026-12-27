@@ -12,6 +12,7 @@ import {
   type Vocabulary
 } from '../state/dictationVocabulary'
 import { Icon } from './icons'
+import { ScopeNote } from './SettingsScope'
 
 /**
  * Settings > Voice > Dictation, after the phone's Custom words and
@@ -57,6 +58,7 @@ export function DictationWordsSettings({ host }: { host?: string }) {
 
   return (
     <div className="voice-mode-settings dictation-words">
+      {shared ? <ScopeNote setting="voice.dictationWords" /> : null}
       <span className="meta">{t('Custom words')}</span>
       <p className="meta settings-caption">
         {shared

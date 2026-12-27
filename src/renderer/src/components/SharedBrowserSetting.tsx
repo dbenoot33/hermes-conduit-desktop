@@ -7,6 +7,7 @@ import { useBrowserOpens, writeBrowserOpens } from '../state/browserButton'
 import { ask } from '../state/dialogs'
 import { finishCopying, noSigninSourceNote, noteCopied, signinsCopiedNote, startCopying, type CopiedNotes } from '../state/browserSignins'
 import { Select } from './Select'
+import { ScopeNote } from './SettingsScope'
 
 /** What a kind of held press is called in the list of what's always allowed. */
 export function guardKindName(kind: GuardKind): string {
@@ -155,6 +156,7 @@ export function SharedBrowserSetting({ bots, host }: { bots: readonly { name: st
         )}
         <dt data-setting="browser.guard">{t('Ask before the bot presses')}</dt>
         <dd>
+          <ScopeNote setting="browser.guard" name={bot.title || bot.name} />
           <Select value={guard?.level ?? 'ask'} onChange={setLevel} disabled={!guard} aria-label={t('Ask before the bot presses')}>
             <option value="ask">{t('What buys, sends or deletes')}</option>
             <option value="every">{t('Everything')}</option>
@@ -168,6 +170,7 @@ export function SharedBrowserSetting({ bots, host }: { bots: readonly { name: st
         </dd>
         <dt data-setting="browser.allowed">{t('Always allowed')}</dt>
         <dd>
+          <ScopeNote setting="browser.allowed" name={bot.title || bot.name} />
           {guard?.always.length ? (
             <ul className="browser-allowed">
               {guard.always.map(allowed => (
@@ -187,6 +190,7 @@ export function SharedBrowserSetting({ bots, host }: { bots: readonly { name: st
         </dd>
         <dt data-setting="browser.signins">{t('Sign-ins from your browser')}</dt>
         <dd>
+          <ScopeNote setting="browser.signins" name={bot.title || bot.name} />
           {offered?.length ? (
             <div className="browser-signins">
               {offered.length > 1 && (
@@ -212,6 +216,7 @@ export function SharedBrowserSetting({ bots, host }: { bots: readonly { name: st
         </dd>
         <dt data-setting="browser.data">{t('Browsing data')}</dt>
         <dd>
+          <ScopeNote setting="browser.data" name={bot.title || bot.name} />
           <button className="secondary danger" onClick={() => void clear()}>{t('Clear Browsing Data…')}</button>
           <p className="meta">{cleared === key ? t('Cleared.') : t('Closes {bot}’s tabs and signs its browser out of every site.', { bot: name })}</p>
         </dd>

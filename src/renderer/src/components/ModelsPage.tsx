@@ -30,6 +30,7 @@ import { Select } from './Select'
 import { ToolsetPage } from './ToolsetPage'
 import { PageLoading } from './PageLoading'
 import { SettingsBack } from './SettingsBack'
+import { PageScope } from './SettingsScope'
 
 interface Props {
   bots: { name: string; title: string }[]
@@ -206,6 +207,7 @@ export function ModelsPage({ bots, profile: initialProfile, host, onBack }: Prop
           </Select>
         ) : null}
       </div>
+      <PageScope page="models" name={bots.find(b => b.name === profile)?.title ?? profile} />
       {saveError ? <p className="error-text">{saveError}</p> : null}
       {!settings ? (
         error ? (

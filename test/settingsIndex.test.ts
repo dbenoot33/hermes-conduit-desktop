@@ -352,7 +352,8 @@ describe('Settings search field and results', () => {
               list,
               onOpen,
               onClear: () => setQuery(''),
-              unavailable: (entry: IndexedSetting) => (entry.needs === 'connected' ? 'Not connected to Hermes.' : null)
+              unavailable: (entry: IndexedSetting) => (entry.needs === 'connected' ? 'Not connected to Hermes.' : null),
+              scopeOf: (entry: IndexedSetting) => (entry.id === 'voice.talkOver' ? 'This computer only' : null)
             })
           : null
       )
@@ -376,7 +377,7 @@ describe('Settings search field and results', () => {
     type('t')
     expect(host.querySelector('[role="status"]')?.textContent).toBe('Matching settings: 3')
     const rows = [...host.querySelectorAll<HTMLButtonElement>('#settings-search-results button')]
-    expect(rows.map(b => b.textContent)).toEqual(['TimezoneNot connected to Hermes.', 'Talk over it on the speakerVoice', 'Push to talkVoice › Classic'])
+    expect(rows.map(b => b.textContent)).toEqual(['TimezoneNot connected to Hermes.', 'Talk over it on the speakerVoiceThis computer only', 'Push to talkVoice › Classic'])
     expect(rows[0]!.disabled).toBe(true)
     type('zzz')
     expect(host.querySelector('[role="status"]')?.textContent).toBe('No matching settings for “zzz”')

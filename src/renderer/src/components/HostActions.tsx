@@ -25,6 +25,7 @@ import {
 import { ask } from '../state/dialogs'
 import { GatewayWait } from './GatewayWait'
 import { Spinner } from './Spinner'
+import { ScopeNote } from './SettingsScope'
 
 // Hermes' update check probes its checkout's git remotes and can take most of a minute (40 s on a real host).
 const request = (method: 'GET' | 'POST', path: string) =>
@@ -254,6 +255,7 @@ export function HostActions({ host, connected, part }: { host: string; connected
         <>
           <dt data-setting="updates.hermes">Hermes</dt>
           <dd className="host-actions">
+            <ScopeNote setting="updates.hermes" />
             <dl className="updates-versions">
               <dt>{t('Installed')}</dt>
               <dd>{check?.currentVersion ?? version ?? '—'}</dd>
@@ -298,6 +300,7 @@ export function HostActions({ host, connected, part }: { host: string; connected
         <>
           <dt data-setting="connection.gateway">{t('Gateway')}</dt>
           <dd className="host-actions">
+            <ScopeNote setting="connection.gateway" />
             {restartShown ? <Status row={restartShown} onDismiss={() => dismissRestart(host)} /> : null}
             {restart.kind === 'restarting' && restart.stage === 'draining' ? <GatewayWait /> : null}
             <div className="pset-actions">

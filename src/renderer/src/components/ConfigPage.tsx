@@ -17,11 +17,13 @@ import {
   type Http,
   type Section
 } from '../state/profileConfig'
-import { configSettingId } from '../state/settingsIndex'
+import { configSettingId, type SettingsPage } from '../state/settingsIndex'
+import { PAGE_SCOPES } from '../state/settingsScope'
 import { useMouseBack } from '../state/mouseBack'
 import { Select } from './Select'
 import { PageLoading } from './PageLoading'
 import { SettingsBack } from './SettingsBack'
+import { PageScope, ScopeLabel } from './SettingsScope'
 
 const http: Http = (method, path, body) => gateway.http(method, path, body)
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -31,6 +33,7 @@ const withProfile = (path: string, profile: string) => (profile && profile !== '
 const keptConfigKey = (profile: string) => withProfile('/api/config', profile)
 
 interface Props {
+  page: Exclude<SettingsPage, 'main'>
   title: string
   subtitle: string
   sections: (config: Record<string, unknown>) => Section[]
@@ -48,7 +51,7 @@ interface Props {
  * (Approvals & safety, Advanced): each row saves as it changes, in turn with
  * every other config save, and a row Hermes' schema doesn't list isn't shown.
  */
-export function ConfigPage({ title, subtitle, sections, after, bots, profile: initialProfile, onBack, children }: Props) {
+export function ConfigPage({ page, title, subtitle, sections, after, bots, profile: initialProfile, onBack, children }: Props) {
   useMouseBack(onBack)
   const [profile, setProfile] = useState(initialProfile)
   const [config, setConfig] = useState<Record<string, unknown> | null>(null)
@@ -57,6 +60,7 @@ export function ConfigPage({ title, subtitle, sections, after, bots, profile: in
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const generation = useRef(0)
+  const profileName = bots.find(b => b.name === profile)?.title ?? profile
 
   const load = useCallback(async () => {
     const mine = ++generation.current
@@ -120,6 +124,7 @@ export function ConfigPage({ title, subtitle, sections, after, bots, profile: in
         ) : null}
       </div>
       <p className="meta">{subtitle}</p>
+      <PageScope page={page} name={profileName} />
       {saveError ? <p className="error-text">{saveError}</p> : null}
       {!config ? (
         error ? (
@@ -139,6 +144,7 @@ export function ConfigPage({ title, subtitle, sections, after, bots, profile: in
           return (
             <section key={section.title} className="pset-section">
               <h2>{section.title}</h2>
+              {PAGE_SCOPES[page] === 'profile' ? null : <ScopeLabel scope="profile" name={profileName} />}
               {fields.map(field => (
                 <FieldRow key={`${profile}:${field.key}`} field={field} value={fieldValue(config, field)} busy={saving} onSave={v => void save(field.key, v)} />
               ))}

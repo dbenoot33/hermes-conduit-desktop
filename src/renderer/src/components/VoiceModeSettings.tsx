@@ -85,6 +85,8 @@ import { Select } from './Select'
 import { LiveCallStyleSettings } from './LiveCallStyleSettings'
 import { Icon } from './icons'
 import { continuousConversation, pushToTalk, setContinuousConversation, setPushToTalk, setTurnPause, turnPause, type TurnPause } from '../state/classicVoice'
+import { ScopeNote } from './SettingsScope'
+import { speaksWithScope } from '../state/settingsScope'
 
 /** A row that opens a page under Voice (Listens with, Speaks with), naming what it's set to. */
 export function VoiceLink({ label, detail, setting, onOpen }: { label: string; detail: string; setting: string; onOpen: () => void }) {
@@ -631,7 +633,9 @@ export function VoiceModeSettings({
       {mode === 'classic' ? (
         <>
           <VoiceLink label={t('Listens with')} detail={t('Hermes’ speech providers')} setting="voice.listensWith" onOpen={() => onOpen('listens')} />
+          <ScopeNote setting="voice.listensWith" />
           <VoiceLink label={t('Speaks with')} detail={speaksWith} setting="voice.speaksWith" onOpen={() => onOpen('speaks')} />
+          <ScopeNote setting="voice.speaksWith" scope={speaksWithScope(profile)} />
           <label className="toggle" data-setting="voice.pushToTalk">
             <input
               type="checkbox" role="switch"

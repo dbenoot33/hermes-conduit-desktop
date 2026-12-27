@@ -30,6 +30,9 @@ import { forgetBotBackground, showBackgroundOf } from './state/background'
 import { SettingsBack, SettingsBackShown } from './components/SettingsBack'
 import { SettingsNav } from './components/SettingsNav'
 import { SettingsSearchField, SettingsSearchResults } from './components/SettingsSearch'
+import { PageScope, ScopeNote, SettingsProfileName } from './components/SettingsScope'
+import { scopeLabel, settingScope, speaksWithScope } from './state/settingsScope'
+import { isShared } from './state/dictationVocabulary'
 import { SETTINGS_PAGES, searchSettings, settingsIndex, type IndexedSetting, type SettingsPage } from './state/settingsIndex'
 import { revealSetting } from './state/revealSetting'
 import { Composer } from './components/Composer'
@@ -6277,7 +6280,7 @@ function Shell({
 const SETTINGS_SEARCH_EVENT = 'conduit:settings-search'
 
 /** A Settings page of rows moved off Settings home: its title and Back, as the other pages have. */
-function SettingsSubpage({ title, onBack, children }: { title: string; onBack: () => void; children: ReactNode }) {
+function SettingsSubpage({ title, scope, onBack, children }: { title: string; scope?: ReactNode; onBack: () => void; children: ReactNode }) {
   useMouseBack(onBack)
   return (
     <div className="pset">
@@ -6285,6 +6288,7 @@ function SettingsSubpage({ title, onBack, children }: { title: string; onBack: (
         <SettingsBack onBack={onBack} />
         <h1>{title}</h1>
       </div>
+      {scope}
       {children}
     </div>
   )
@@ -6617,6 +6621,17 @@ function Settings({
   const speaksWithTitle = useSpeaksWithTitle(profile, view === 'voice' ? voicePage : 'closed')
   const matches = hasQuery ? results.reduce((counts, entry) => (entry.page === 'main' ? counts : counts.set(entry.page, (counts.get(entry.page) ?? 0) + 1)), new Map<Exclude<SettingsPage, 'main'>, number>()) : null
   const connection = status.phase === 'open' ? 'open' : status.phase === 'connecting' ? 'connecting' : 'closed'
+  const profileName = bots.find(bot => bot.name === profile)?.title ?? profile
+  // What a result says its setting is for. The dictation words are this computer's until the plugin keeps them.
+  const resultScope = (entry: IndexedSetting) => {
+    const scope =
+      entry.id === 'voice.dictationWords' && !isShared(status.url)
+        ? 'computer'
+        : entry.id === 'voice.speaksWith' || entry.id === 'voice.readAloudVoice'
+          ? speaksWithScope(profile)
+          : settingScope(entry)
+    return scope ? scopeLabel(scope, profileName) : null
+  }
   // Every page is drawn in the same frame, so the sidebar and the scrolling pane stay the same elements from page to page.
   const frame = (children: ReactNode) => (
     <div className="settings-split" ref={root}>
@@ -6663,7 +6678,9 @@ function Settings({
       </aside>
       {/* A page's own Back only while a search's results wait behind it: the sidebar shows where you are. */}
       <SettingsBackShown.Provider value={hasQuery}>
-        <SettingsPane pane={pane}>{children}</SettingsPane>
+        <SettingsProfileName.Provider value={profileName}>
+          <SettingsPane pane={pane}>{children}</SettingsPane>
+        </SettingsProfileName.Provider>
       </SettingsBackShown.Provider>
     </div>
   )
@@ -6693,7 +6710,7 @@ function Settings({
   if (view === 'voice')
     return (
       frame(<>
-        <SettingsSubpage title={t('Voice')} onBack={() => setPage('main')}>
+        <SettingsSubpage title={t('Voice')} scope={<PageScope page="voice" />} onBack={() => setPage('main')}>
           <dl className="settings-card">
             <dt data-setting="voice.mode">{t('Voice mode')}</dt>
             <dd>
@@ -6735,6 +6752,7 @@ function Settings({
                   {t('How fast a reply is read aloud, without changing the voice’s pitch. Applies from the next reply read, on this computer. Your speech server and voice calls always play at normal speed.')}
                 </p>
                 <VoiceLink label={t('Speaking voice')} detail={speaksWithTitle} setting="voice.readAloudVoice" onOpen={() => setVoicePage('speaks')} />
+                <ScopeNote setting="voice.readAloudVoice" scope={speaksWithScope(profile)} />
                 <p className="meta settings-caption">{t('Classic voice speaks with this voice too.')}</p>
               </div>
             </dd>
@@ -6750,6 +6768,7 @@ function Settings({
               <>
                 <dt data-setting="voice.wake">{t('Wake phrase')}</dt>
                 <dd>
+                  <ScopeNote setting="voice.wake" />
                   <WakePhraseSettings host={status.url} profile={profile} />
                 </dd>
               </>
@@ -6761,7 +6780,7 @@ function Settings({
   if (view === 'calls')
     return (
       frame(<>
-        <SettingsSubpage title={t('Calls from Hermes')} onBack={() => setPage('main')}>
+        <SettingsSubpage title={t('Calls from Hermes')} scope={<PageScope page="calls" />} onBack={() => setPage('main')}>
           <div className="settings-card settings-card-single">
             <HermesCallSettings profile={profile} onNewChat={onNewChatWith} />
           </div>
@@ -6877,6 +6896,7 @@ function Settings({
     return (
       frame(<>
         <ConfigPage
+          page="chat"
           title={t('Chat')}
           subtitle={SETTINGS_PAGES.chat.detail()}
           sections={chatSections}
@@ -6918,6 +6938,7 @@ function Settings({
       frame(<>
         <ConfigPage
           key={view}
+          page={view}
           title={view === 'workspace' ? t('Approvals & safety') : t('Advanced')}
           subtitle={
             view === 'workspace'
@@ -6959,7 +6980,7 @@ function Settings({
   if (view === 'connection')
     return (
       frame(<>
-        <SettingsSubpage title={t('Connection')} onBack={() => setPage('main')}>
+        <SettingsSubpage title={t('Connection')} scope={<PageScope page="connection" />} onBack={() => setPage('main')}>
           <dl className="settings-card">
             <dt data-setting="connection.status">{t('Connection')}</dt>
             <dd>
@@ -7087,7 +7108,7 @@ function Settings({
   if (view === 'keys')
     return (
       frame(<>
-        <SettingsSubpage title={t('Keys & Quick Ask')} onBack={() => setPage('main')}>
+        <SettingsSubpage title={t('Keys & Quick Ask')} scope={<PageScope page="keys" />} onBack={() => setPage('main')}>
           <dl className="settings-card">
             <HotkeySetting which="quickAsk" />
             <HotkeySetting which="liveCall" />
@@ -7102,7 +7123,7 @@ function Settings({
   if (view === 'browser')
     return (
       frame(<>
-        <SettingsSubpage title={t('Browser & this computer')} onBack={() => setPage('main')}>
+        <SettingsSubpage title={t('Browser & this computer')} scope={<PageScope page="browser" />} onBack={() => setPage('main')}>
           <PcControlSetting state={pcControlState} bots={bots} host={status.url ?? ''} />
           <ThisComputerSetting bots={bots} host={status.url ?? ''} />
           <StudioSetting on={studioOn} onChange={onStudioOn} />
@@ -7114,7 +7135,7 @@ function Settings({
   if (view === 'notifications')
     return (
       frame(<>
-        <SettingsSubpage title={t('Notifications')} onBack={() => setPage('main')}>
+        <SettingsSubpage title={t('Notifications')} scope={<PageScope page="notifications" />} onBack={() => setPage('main')}>
           <dl className="settings-card">
             <dt data-setting="notifications.replies">{t('Notifications')}</dt>
             <dd>
@@ -7142,7 +7163,7 @@ function Settings({
   if (view === 'windows')
     return (
       frame(<>
-        <SettingsSubpage title={t('Windows & startup')} onBack={() => setPage('main')}>
+        <SettingsSubpage title={t('Windows & startup')} scope={<PageScope page="windows" />} onBack={() => setPage('main')}>
           <dl className="settings-card">
             <LoginItemSetting />
             <ReopenChatWindowsSetting />
@@ -7157,7 +7178,7 @@ function Settings({
   if (view === 'updates')
     return (
       frame(<>
-        <SettingsSubpage title={t('Updates')} onBack={() => setPage('main')}>
+        <SettingsSubpage title={t('Updates')} scope={<PageScope page="updates" />} onBack={() => setPage('main')}>
           <dl className="settings-card">
             <UpdatesSetting />
             {status.url ? <HostActions host={status.url} connected={status.phase === 'open'} part="update" /> : null}
@@ -7198,7 +7219,7 @@ function Settings({
     searching ? (
       <>
         <h1>{t('Results')}</h1>
-        <SettingsSearchResults results={results} query={query} unavailable={unavailable} onOpen={openFound} onClear={() => setQuery('')} field={searchField} list={resultList} />
+        <SettingsSearchResults results={results} query={query} unavailable={unavailable} scopeOf={resultScope} onOpen={openFound} onClear={() => setQuery('')} field={searchField} list={resultList} />
       </>
     ) : null
   )

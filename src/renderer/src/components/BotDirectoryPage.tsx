@@ -5,6 +5,7 @@ import { useMouseBack } from '../state/mouseBack'
 import { botNames, categoryTitle, LEVELS, levelCaption, levelTitle, readPolicy, savePolicy, type CategoryRule, type Level, type Policy } from '../state/botDirectory'
 import { Select } from './Select'
 import { SettingsBack } from './SettingsBack'
+import { PageScope } from './SettingsScope'
 
 const http = (method: string, path: string, body?: unknown) => gateway.http(method as 'GET' | 'POST', path, body)
 
@@ -64,6 +65,7 @@ export function BotDirectoryPage({ profile, onBack }: { profile?: string; onBack
         <SettingsBack onBack={onBack} />
         <h1>{t('Bot directory')}</h1>
       </div>
+      <PageScope page="directory" />
       <p className="meta">
         {t(
           'Your bots register what they have, keep or can get, so the others know whom to ask. The directory holds titles, short descriptions and where things are, never their contents, and finding an entry gives a bot nothing: it still has to ask the bot that has it. A bot can make one of its entries more private; only you can open one up, here or in a bot’s Holds.'

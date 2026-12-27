@@ -26,6 +26,7 @@ import { useMouseBack } from '../state/mouseBack'
 import { Select } from './Select'
 import { PageLoading } from './PageLoading'
 import { SettingsBack } from './SettingsBack'
+import { PageScope, ScopeNote } from './SettingsScope'
 
 const http: Http = (method, path, body) => gateway.http(method, path, body)
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -113,6 +114,7 @@ export function MemoryPage({ bots, profile: initialProfile, onBack }: Props) {
           </Select>
         ) : null}
       </div>
+      <PageScope page="memory" name={bots.find(b => b.name === profile)?.title ?? profile} />
       {saveError ? <p className="error-text">{saveError}</p> : null}
       {!config ? (
         error ? (
@@ -249,6 +251,7 @@ function PauseDelegation() {
   return (
     <section className="pset-section">
       <h2 data-setting="memory.pauseDelegation">{t('Pause delegation')}</h2>
+      <ScopeNote setting="memory.pauseDelegation" />
       {paused !== null ? (
         <div className="mem-row">
           <div className="mem-text">

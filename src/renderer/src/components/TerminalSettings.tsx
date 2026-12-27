@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { t } from '@shared/i18n'
 import { gateway } from '../gateway'
 import { settingsPath } from '../state/terminals'
+import { ScopeNote } from './SettingsScope'
 
 /**
  * Settings > Approvals & safety > Terminals (Eric, 2026-11-26, the coding
@@ -43,6 +44,7 @@ export function TerminalSettings() {
   return (
     <section className="pset-section">
       <h2>{t('Terminals')}</h2>
+      <ScopeNote setting="workspace.terminals" />
       <p className="meta">{t('The workbench beside a chat with a folder can open shells on this Hermes host, in that folder. This is for the whole host, every profile.')}</p>
       <div className="pset-row" data-setting="workspace.terminals">
         <span>{t('Allow terminals')}</span>
