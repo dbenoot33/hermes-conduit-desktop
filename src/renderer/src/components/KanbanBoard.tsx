@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { t } from '@shared/i18n'
 import type { Bot } from '../state/bots'
-import { CREATABLE, DONE_WINDOW_DAYS, MOVABLE, PRIORITIES, ageText, blockGroupOf, blockGroupTitle, blockGroups, blockedWait, blockersFinished, foldLanes, recentDone, columnTitle, eventPayloadText, kanbanWord, matchesTask, priorityTitle, sizeText, type KanbanAttachment, type KanbanRun, type KanbanTask, type KanbanTaskDetail } from '../state/kanban'
+import { CREATABLE, DONE_WINDOW_DAYS, MOVABLE, PRIORITIES, ageText, blockGroupOf, blockGroupTitle, blockGroups, blockedWait, blockersFinished, foldLanes, recentDone, columnTitle, eventPayloadText, kanbanWord, matchesTask, priorityTitle, sizeText, type KanbanAttachment, type KanbanBoardRow, type KanbanRun, type KanbanTask, type KanbanTaskDetail } from '../state/kanban'
 import { useKanban } from '../state/useKanban'
 import { timeLabel } from '../state/chats'
 import { Markdown } from './Markdown'
@@ -31,6 +31,9 @@ interface Props {
   /** The focus was opened: the ask is spent, so a later visit to Board doesn't open it again. */
   onFocused?: () => void
 }
+
+/** A board in the picker: its tasks, and how many of them wait in Blocked. */
+const boardTitle = (row: KanbanBoardRow) => `${row.name} (${row.total})${row.blocked ? ` · ${t('{count} blocked', { count: row.blocked })}` : ''}`
 
 /** A task to open on Board; `n` counts the asks, so asking for the same task again opens it again. Spent once opened (`onFocused`). */
 export interface TaskFocus {
@@ -65,6 +68,8 @@ export function KanbanBoard({ connected, bots: ownBots, tiles = [], hostBadge, s
   const shownList = kanban.lists.find(list => list.host === kanban.host)
   const shownBoard = shownList?.boards.find(row => (kanban.slug ? row.slug === kanban.slug : row.current))
   const shownBadge = kanban.lists.length > 1 ? (hostBadge?.(kanban.host) ?? null) : null
+  // Tasks in Blocked on this dashboard's boards other than the one shown.
+  const blockedElsewhere = (kanban.lists[0]?.boards ?? []).reduce((sum, row) => sum + (kanban.host || row !== shownBoard ? (row.blocked ?? 0) : 0), 0)
   // A far board's people are its own dashboard's profiles.
   const bots = useMemo(
     () => (kanban.host ? tiles.filter(tile => !tile.own && tile.host === kanban.host).map(tile => tile.bot) : ownBots),
@@ -400,13 +405,15 @@ export function KanbanBoard({ connected, bots: ownBots, tiles = [], hostBadge, s
         {kanban.lists.reduce((n, list) => n + list.boards.length, 0) > 1 ? (
           <Select
             className="board-picker"
-            aria-label={t('Board')}
+            aria-label={blockedElsewhere ? `${t('Board')}, ${t('{count} blocked', { count: blockedElsewhere })}` : t('Board')}
             value={boardValue(kanban.host, kanban.slug ?? shownBoard?.slug ?? '')}
             // With more than one dashboard's boards, the field names the board's dashboard by its badge.
-            shownLabel={shownBadge ? (
+            // A blocked task on another board puts a dot on it, so the rail's dot leads there.
+            shownLabel={shownBadge || blockedElsewhere ? (
               <span className="board-picker-name">
-                <HostBadgeMark badge={shownBadge} />
+                {shownBadge ? <HostBadgeMark badge={shownBadge} /> : null}
                 {shownBoard ? `${shownBoard.name} (${shownBoard.total})` : null}
+                {blockedElsewhere ? <span className="wait-dot" aria-hidden="true" /> : null}
               </span>
             ) : undefined}
             onChange={picked => {
@@ -430,7 +437,7 @@ export function KanbanBoard({ connected, bots: ownBots, tiles = [], hostBadge, s
                     >
                       {list.boards.map(row => (
                         <option key={row.slug} value={boardValue(list.host, row.slug)}>
-                          {row.name} ({row.total})
+                          {boardTitle(row)}
                         </option>
                       ))}
                     </SelectGroup>
@@ -438,7 +445,7 @@ export function KanbanBoard({ connected, bots: ownBots, tiles = [], hostBadge, s
                 })
               : kanban.lists[0].boards.map(row => (
                   <option key={row.slug} value={boardValue(null, row.slug)}>
-                    {row.name} ({row.total})
+                    {boardTitle(row)}
                   </option>
                 ))}
           </Select>

@@ -108,6 +108,20 @@ afterEach(() => vi.useRealTimers())
 const currentSlug = (hook: { result: () => ReturnType<typeof useKanban> }) =>
   hook.result().lists[0]?.boards.find(row => row.current)?.slug ?? null
 
+describe('a task blocked on another board (hermes-conduit issue 5543)', () => {
+  it('shows in the picker as soon as the rail’s read finds it, with Tasks open', async () => {
+    const { noteBlockedTasks } = await import('../src/renderer/src/state/blockedTasks')
+    setKanbanHost('blocked-1')
+    const hook = renderHook(() => useKanban(true, true), undefined)
+    await settle()
+    const blocked = () => hook.result().lists[0]?.boards.map(row => row.blocked)
+    expect(blocked()).toEqual([undefined, undefined, undefined])
+    act(() => noteBlockedTasks('blocked-1', [{ slug: 'other', name: 'Other', total: 1, current: false, blocked: 1 }]))
+    expect(blocked()).toEqual([undefined, 1, undefined])
+    hook.unmount()
+  })
+})
+
 describe('the board another client makes current (desktop#1135)', () => {
   it('re-reads the boards when an unpinned board read changed, so the list names the new one', async () => {
     vi.useFakeTimers()

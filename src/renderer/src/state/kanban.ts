@@ -45,6 +45,8 @@ export interface KanbanBoardRow {
   name: string
   total: number
   current: boolean
+  /** How many of its tasks sit in Blocked; absent from a Hermes that doesn't count its lanes. */
+  blocked?: number
 }
 
 export interface KanbanComment {
@@ -166,7 +168,8 @@ export function parseBoards(raw: unknown): KanbanBoardRow[] {
     const row = (value ?? {}) as Record<string, unknown>
     const slug = str(row.slug)
     if (!slug) return []
-    return [{ slug, name: str(row.name) ?? slug, total: num(row.total) ?? 0, current: row.is_current === true || slug === current }]
+    const blocked = num((row.counts as Record<string, unknown> | null | undefined)?.blocked)
+    return [{ slug, name: str(row.name) ?? slug, total: num(row.total) ?? 0, current: row.is_current === true || slug === current, ...(blocked ? { blocked } : {}) }]
   })
 }
 

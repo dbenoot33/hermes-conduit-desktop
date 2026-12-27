@@ -58,7 +58,7 @@ describe('the demo’s world, read by the app', () => {
     const { hermes } = demo()
     const board = parseBoard(await hermes.http('GET', '/api/plugins/kanban/board'))
     expect(board.columns.flatMap(c => c.tasks).length).toBe(TASKS.length)
-    expect(parseBoards(await hermes.http('GET', '/api/plugins/kanban/boards'))).toEqual([{ slug: 'default', name: 'Tasks', total: TASKS.length, current: true }])
+    expect(parseBoards(await hermes.http('GET', '/api/plugins/kanban/boards'))).toEqual([{ slug: 'default', name: 'Tasks', total: TASKS.length, current: true, blocked: 2 }])
     expect(parseTaskDetail(await hermes.http('GET', '/api/plugins/kanban/tasks/t-101'))?.task.title).toBe(TASKS[0]!.title)
   })
 

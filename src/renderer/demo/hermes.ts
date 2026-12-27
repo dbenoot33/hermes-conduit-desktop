@@ -131,7 +131,7 @@ export class DemoHermes {
       return { transcript: CALL_LINES[this.callLine++] ?? '' }
     }
     // The task board (Hermes' Kanban plugin).
-    if (route === '/api/plugins/kanban/boards') return { boards: [{ slug: 'default', name: 'Tasks', total: this.tasks.length, is_current: true }], current: 'default' }
+    if (route === '/api/plugins/kanban/boards') return { boards: [{ slug: 'default', name: 'Tasks', total: this.tasks.length, counts: { blocked: this.tasks.filter(task => task.status === 'blocked').length }, is_current: true }], current: 'default' }
     if (route === '/api/plugins/kanban/board') return this.board()
     if (route === '/api/plugins/kanban/orchestration') return { default_assignee: 'default' }
     if (route === '/api/plugins/kanban/tasks' && method === 'POST') {

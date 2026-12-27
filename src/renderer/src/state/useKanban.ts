@@ -1,5 +1,6 @@
 import { dashboardHttp, keptGateway } from '../gateway'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { noteBlockedTasks, readBlockedTasks, useBlockedByBoard } from './blockedTasks'
 import { answerKeeper, keptAnswer } from './keptAnswers'
 import { LIVE_BOARD_POLL_MS, startKanbanStream, windowSockets } from './kanbanEvents'
 import { boardPath, boardPollDelay, defaultAssignee, failedInTransit, FIRST_READ_RETRY_MS, parseBoard, parseBoards, parseTask, parseTaskDetail, type KanbanBoard, type KanbanBoardRow, type KanbanTask, type KanbanTaskDetail } from './kanban'
@@ -80,6 +81,8 @@ function keptBoard(slug: string | null, host: string | null = null): KanbanBoard
   return kept.get(key) ?? null
 }
 
+const blockedIn = (board: KanbanBoard) => board.columns.find(column => column.name === 'blocked')?.tasks.length ?? 0
+
 /** Hermes says so when there's no board plugin: a 404 on its routes. */
 const missing = (error: unknown) => (error as { code?: unknown } | null)?.code === 404 || /\b404\b|not found/i.test(error instanceof Error ? error.message : String(error))
 
@@ -155,6 +158,8 @@ export function useKanban(connected: boolean, shown: boolean, farHosts: readonly
         setBoard(current => (same && current === before ? current : read))
         setError(null)
         setUnavailable(false)
+        // A task went into Blocked or out of it: the Tasks dot follows at once.
+        if (!host && before && blockedIn(before) !== blockedIn(read)) void readBlockedTasks(keptHost)
         return !same
       } catch (e) {
         if (mine !== generation.current) return false
@@ -186,9 +191,11 @@ export function useKanban(connected: boolean, shown: boolean, farHosts: readonly
     const mine = ++boardsRead.current
     try {
       boardsAt.current = Date.now()
+      const from = keptHost
       const list = parseBoards(await dashboardHttp(null)('GET', boardPath('/boards', null)))
       if (mine !== boardsRead.current) return boardsApplied.current === boardsRead.current
       boardsApplied.current = mine
+      if (from === keptHost) noteBlockedTasks(from, list)
       keptBoards = list
       setBoards(list)
       // A saved board that's gone falls back to the server's current one.
@@ -278,10 +285,12 @@ export function useKanban(connected: boolean, shown: boolean, farHosts: readonly
       clearInterval(timer)
     }
   }, [connected, shown, farKey])
+  // This dashboard's counts are the rail's, read again each minute, so the picker and the rail's dot agree.
+  const blockedByBoard = useBlockedByBoard(keptHost)
   const lists = useMemo<BoardList[]>(
-    () => [{ host: null, boards: boards ?? [] }, ...farHosts.flatMap(url => (farBoards.get(url)?.length ? [{ host: url, boards: farBoards.get(url)! }] : []))],
+    () => [{ host: null, boards: (boards ?? []).map(row => ({ ...row, blocked: blockedByBoard.get(row.slug) })) }, ...farHosts.flatMap(url => (farBoards.get(url)?.length ? [{ host: url, boards: farBoards.get(url)! }] : []))],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [boards, farBoards, farKey]
+    [boards, blockedByBoard, farBoards, farKey]
   )
 
   useEffect(() => {

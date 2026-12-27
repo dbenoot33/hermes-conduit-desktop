@@ -56,6 +56,7 @@ import { useTurnSurfaceHost } from './state/useTurnSurfaceHost'
 import { useDashboardProfiles } from './state/useDashboardProfiles'
 import { usePluginChannelSync } from './state/pluginChannel'
 import { setDesktopCardsHost } from './state/desktopCards'
+import { useBlockedTasks } from './state/blockedTasks'
 import { setKanbanHost } from './state/useKanban'
 import { setPictureHost } from './state/gatewayPictures'
 import { LIST_COLUMN, PANEL_COLUMN, RAIL_WIDTH, besideChatFits, clampWidth, readListHidden, readWidth, shownListWidth, shownPanelWidth, writeListHidden, writeWidth } from './state/columnWidths'
@@ -2676,10 +2677,10 @@ function Shell({
   const filterProfile = chatProfile ?? (roster.bots?.length === 1 ? roster.bots[0].name : null)
   const [filterTree, setFilterTree] = useState<{ key: string; list: Project[] } | null>(null)
   const filterTreeKey = filterProfile && connected && status.url ? `${status.url}\t${filterProfile}` : null
-  // The app icon's Unread leaves out what Filter › Projects hides, so the tree is read off Chats too when it hides any.
+  // The app icon's Unread and Chats' dot leave out what Filter › Projects hides, so the tree is read off Chats too when it hides any.
   const treeWanted = useMemo(
-    () => wantsProjectTree(section === 'chats', badgeMode === 'chats', filterProfile, p => readHiddenProjects(status.url ?? '', p)),
-    [section, badgeMode, filterProfile, status.url, listHiding]
+    () => wantsProjectTree(section === 'chats', filterProfile, p => readHiddenProjects(status.url ?? '', p)),
+    [section, filterProfile, status.url, listHiding]
   )
   useEffect(() => {
     if (!filterTreeKey || !treeWanted) return
@@ -3875,15 +3876,13 @@ function Shell({
     [waiting.rows]
   )
 
+  const blockedTasks = useBlockedTasks(connected, status.url ?? '')
   // The tray's count (Needs you); the app icon's number is the badge below.
   useEffect(() => {
     window.conduit.setWaiting(needsCount)
   }, [needsCount])
-  const badge = useMemo(() => {
-    // A live request's stored id: the chat on screen's, a chat this window opened (chats), else a waiting row's.
-    const storedOf = (id: string) => (id === chat.liveId ? chat.storedId : chats.current.get(id)?.storedId)
-    const requestIds = requests.flatMap(r => (r.sessionId ? [r.sessionId] : []))
-    const badgeWaiting = badgeWaitingIds(waitingIds, requestIds, storedOf, waiting.rows, otherWaiting)
+  // The unread chats the list shows, for the app icon's number and Chats' dot in the rail.
+  const listUnreadIds = useMemo(() => {
     // Only what the list's Unread shows (state/listedChats, issue 4295): its scope, less what Show in All, Filter ›
     // Projects and Filter › Sources leave out, so the number never counts a chat the list doesn't show.
     // Another dashboard's profile on screen is a look elsewhere: this dashboard's list still counts as it stands.
@@ -3895,11 +3894,17 @@ function Shell({
       sources: hiddenSourcesReader(),
       host: markHost
     }
-    const unreadIds = unreadListedIds(listedRows, scope, hiding, row => showsUnread(shownMarks, row, row.id === readRow?.id))
-    // And what wears the unread dot in the bots list: Bot Chats and group chats (hermes-conduit issue 4349).
-    return badgeCount(badgeMode, needsCount, badgeWaiting, [...unreadIds, ...botsUnreadIds])
+    return unreadListedIds(listedRows, scope, hiding, row => showsUnread(shownMarks, row, row.id === readRow?.id))
     // listHiding: read Show in All and the filters' choices again once the list changes one.
-  }, [badgeMode, needsCount, waitingIds, requests, chat.liveId, chat.storedId, waiting.rows, otherWaiting, listedRows, shownMarks, readRow, chatProfile, botNames, projectFilter, markHost, listHiding, botsUnreadIds])
+  }, [listedRows, shownMarks, readRow, chatProfile, botNames, projectFilter, markHost, listHiding])
+  const badge = useMemo(() => {
+    // A live request's stored id: the chat on screen's, a chat this window opened (chats), else a waiting row's.
+    const storedOf = (id: string) => (id === chat.liveId ? chat.storedId : chats.current.get(id)?.storedId)
+    const requestIds = requests.flatMap(r => (r.sessionId ? [r.sessionId] : []))
+    const badgeWaiting = badgeWaitingIds(waitingIds, requestIds, storedOf, waiting.rows, otherWaiting)
+    // And what wears the unread dot in the bots list: Bot Chats and group chats (hermes-conduit issue 4349).
+    return badgeCount(badgeMode, needsCount, badgeWaiting, [...listUnreadIds, ...botsUnreadIds])
+  }, [badgeMode, needsCount, waitingIds, requests, chat.liveId, chat.storedId, waiting.rows, otherWaiting, listUnreadIds, botsUnreadIds])
   // The dashboard windows' own Hermes' share (a window per Hermes, stage 2b), which the main window draws with its own.
   const [windowsBadge, setWindowsBadge] = useState(0)
   useEffect(() => (DASHBOARD_WINDOW ? undefined : window.conduit.onWindowsBadge?.(setWindowsBadge)), [])
@@ -5138,6 +5143,9 @@ function Shell({
             setSwitchRequest({ id: 'browser.workbench', n: Date.now() })
           }}
           needsCount={needsCount}
+          botsUnread={botsUnreadIds.length > 0}
+          chatsUnread={listUnreadIds.length > 0}
+          blockedTasks={blockedTasks}
           onSelect={selectRailSection}
           onSettings={() => setSection('settings')}
           browserLine={section !== 'chats' && awayBrowsers.length ? awayBrowsers.map(awayLine).join(' · ') : undefined}
@@ -5865,6 +5873,7 @@ function Shell({
           <BotEditor key={editingBot.name} bot={editingBot} among={glowBots} host={status.url} onClose={closeBotEditor} onSaved={() => void roster.refresh()} opensHelper={editorOpensHelper} />
         ) : section === 'bots' ? null : section === 'tasks' ? (
           <Tasks
+            blockedTasks={blockedTasks}
             bots={orderedRoster}
             connected={connected}
             profile={chatProfile}

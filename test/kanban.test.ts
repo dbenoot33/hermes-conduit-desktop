@@ -28,6 +28,11 @@ describe('the task board', () => {
     ])
   })
 
+  it('reads how many tasks each board has in Blocked, from the lanes Hermes counts', () => {
+    const boards = parseBoards({ boards: [{ slug: 'default', total: 3, counts: { blocked: 2, done: 1 } }, { slug: 'ops', counts: { todo: 1 } }, { slug: 'old', counts: null }] })
+    expect(boards.map(board => board.blocked)).toEqual([2, undefined, undefined])
+  })
+
   it('reads a task with its comments and linked tasks by title', () => {
     const detail = parseTaskDetail({
       task: { id: 't3', title: 'Child', status: 'blocked', priority: 0 },

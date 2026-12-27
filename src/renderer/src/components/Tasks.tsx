@@ -11,6 +11,8 @@ type Segment = 'board' | 'scheduled'
 const SEGMENT_KEY = 'conduit.tasksSegment'
 
 interface Props {
+  /** Tasks in Blocked, on every board of this dashboard. */
+  blockedTasks?: number
   bots: Bot[] | null
   connected: boolean
   profile: string | null
@@ -29,7 +31,7 @@ interface Props {
 }
 
 /** The phone's Tasks tab: the task board, and the scheduled jobs. */
-export function Tasks({ bots, connected, profile, onProfile, tiles, badgeFor, onMoveProfile, hostBadge, onOpenRun, focus, onFocused }: Props) {
+export function Tasks({ blockedTasks = 0, bots, connected, profile, onProfile, tiles, badgeFor, onMoveProfile, hostBadge, onOpenRun, focus, onFocused }: Props) {
   const [segment, setSegment] = useState<Segment>(() => {
     // A chat's task waiting to open: straight to Board, without drawing Scheduled first.
     if (focus) return 'board'
@@ -53,10 +55,13 @@ export function Tasks({ bots, connected, profile, onProfile, tiles, badgeFor, on
     if (focusN !== undefined) pick('board')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusN])
+  // The rail's dot leads here: while Scheduled shows, Board says it's the one with something waiting.
+  const boardWaits = segment !== 'board' && blockedTasks > 0
   const switcher = (
     <div className="segmented tasks-segment" role="tablist" aria-label={t('Tasks')}>
-      <button role="tab" aria-selected={segment === 'board'} className={segment === 'board' ? 'on' : undefined} onClick={() => pick('board')}>
+      <button role="tab" aria-selected={segment === 'board'} className={segment === 'board' ? 'on' : undefined} aria-label={boardWaits ? `${t('Board')}, ${t('{count} blocked', { count: blockedTasks })}` : undefined} onClick={() => pick('board')}>
         {t('Board')}
+        {boardWaits ? <span className="wait-dot" aria-hidden="true" /> : null}
       </button>
       <button role="tab" aria-selected={segment === 'scheduled'} className={segment === 'scheduled' ? 'on' : undefined} onClick={() => pick('scheduled')}>
         {t('Scheduled')}

@@ -327,4 +327,43 @@ describe('SectionRail context menu and customization', () => {
     expect(host.querySelector('[role="menu"]')).toBeNull()
     act(() => root.unmount())
   })
+
+  it('puts a dot on Bots, Chats and Tasks and says why, the open section included (hermes-conduit issue 5543)', async () => {
+    const SectionRail = await loadComponent()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const render = (dots: { botsUnread?: boolean; chatsUnread?: boolean; blockedTasks?: number; browserLine?: string }) =>
+      act(() => {
+        root.render(
+          createElement(SectionRail as never, {
+            layout: parseRailLayout(undefined),
+            activeSection: 'chats',
+            settingsSelected: false,
+            showSidebarButton: false,
+            onShowSidebar: () => {},
+            pulseUnseen: 0,
+            needsCount: 0,
+            onSelect: () => {},
+            onSettings: () => {},
+            onChangeLayout: () => {},
+            ...dots
+          } as never)
+        )
+      })
+    const said = () => [...host.querySelectorAll('.rail-sections .railbtn')].filter(b => b.querySelector('.rail-dot')).map(b => b.getAttribute('aria-label'))
+
+    render({})
+    expect(said()).toEqual([])
+    render({ botsUnread: true, chatsUnread: true, blockedTasks: 2 })
+    expect(said()).toEqual(['Bots, Unread', 'Chats, Unread', 'Tasks, 2 blocked'])
+    // The amber of what waits on the user, apart from an unread one.
+    expect([...host.querySelectorAll('.rail-dot.needs')].map(dot => dot.closest('button')?.getAttribute('title'))).toEqual(['Tasks'])
+    // One dot when a bot is also in its browser there.
+    render({ chatsUnread: true, browserLine: 'Atlas is browsing' })
+    expect(said()).toEqual(['Chats, Unread, Atlas is browsing'])
+    expect(host.querySelectorAll('.rail-dot')).toHaveLength(1)
+    act(() => root.unmount())
+    host.remove()
+  })
 })

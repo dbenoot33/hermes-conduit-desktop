@@ -42,10 +42,9 @@ describe('what the chat list holds, shared with the app icon badge (hermes-condu
 
   it('reads the project tree off Chats only when the badge counts Unread and Filter › Projects hides some', () => {
     const hiddenIn = (profile: string) => (profile === 'atlas' ? ['p1'] : [])
-    expect(wantsProjectTree(true, false, 'nyx', hiddenIn)).toBe(true)
-    expect(wantsProjectTree(false, true, 'atlas', hiddenIn)).toBe(true)
-    expect(wantsProjectTree(false, true, 'nyx', hiddenIn)).toBe(false)
-    expect(wantsProjectTree(false, false, 'atlas', hiddenIn)).toBe(false)
-    expect(wantsProjectTree(true, true, null, hiddenIn)).toBe(false)
+    expect(wantsProjectTree(true, 'nyx', hiddenIn)).toBe(true)
+    expect(wantsProjectTree(false, 'atlas', hiddenIn)).toBe(true)
+    expect(wantsProjectTree(false, 'nyx', hiddenIn)).toBe(false)
+    expect(wantsProjectTree(true, null, hiddenIn)).toBe(false)
   })
 })

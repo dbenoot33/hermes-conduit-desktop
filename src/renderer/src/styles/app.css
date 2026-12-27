@@ -2482,6 +2482,35 @@ body.resizing-columns {
   box-shadow: 0 0 0 2px var(--rail);
 }
 
+/* Something there waits on you: Tasks with a blocked task. */
+.rail-dot.needs {
+  background: var(--warning);
+}
+
+/* The same, on a button or picker that leads to it. */
+.wait-dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-inline-start: 6px;
+  border-radius: 50%;
+  background: var(--warning);
+  vertical-align: 1px;
+}
+
+@media (forced-colors: active) {
+  .rail-dot,
+  .wait-dot {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  .rail-dot.needs {
+    background: Highlight;
+  }
+}
+
 /* The line that points at Updates: one line in a row, with no paragraph margins under it. */
 .updates-notice {
   margin: 0;
