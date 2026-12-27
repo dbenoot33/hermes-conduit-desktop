@@ -22,6 +22,7 @@ const code = [join(renderer, 'App.tsx'), ...readdirSync(join(renderer, 'componen
 describe('Settings scope (hermes-conduit issue 5553)', () => {
   const index = settingsIndex()
   const entry = (id: string) => index.find(e => e.id === id)!
+  const now = { profile: 'furina', dictationShared: true }
 
   it('has an answer for every page, said on the page', () => {
     expect(Object.keys(PAGE_SCOPES).sort()).toEqual(Object.keys(SETTINGS_PAGES).sort())
@@ -43,14 +44,14 @@ describe('Settings scope (hermes-conduit issue 5553)', () => {
   })
 
   it("gives a result its own setting's scope, and a mixed page none", () => {
-    expect(settingScope(entry('voice.wake'))).toBe('profileComputer')
-    expect(settingScope(entry('voice.speed'))).toBe('computer')
-    expect(settingScope(entry('chat.textSize'))).toBe('computer')
-    expect(settingScope(index.find(e => e.id.startsWith('config.') && e.page === 'chat')!)).toBe('profile')
-    expect(settingScope(entry('page.chat'))).toBeNull()
-    expect(settingScope(entry('page.usage'))).toBeNull()
+    expect(settingScope(entry('voice.wake'), now)).toBe('profileComputer')
+    expect(settingScope(entry('voice.speed'), now)).toBe('computer')
+    expect(settingScope(entry('chat.textSize'), now)).toBe('computer')
+    expect(settingScope(index.find(e => e.id.startsWith('config.') && e.page === 'chat')!, now)).toBe('profile')
+    expect(settingScope(entry('page.chat'), now)).toBeNull()
+    expect(settingScope(entry('page.usage'), now)).toBeNull()
     expect(isMixed('models')).toBe(false)
-    expect(settingScope(entry('page.models'))).toBe('profile')
+    expect(settingScope(entry('page.models'), now)).toBe('profile')
   })
 
   it("follows Speaks with's pick: Hermes' speech is on Hermes, this computer's voices are kept here", () => {
@@ -58,7 +59,16 @@ describe('Settings scope (hermes-conduit issue 5553)', () => {
     expect(speaksWithScope('furina')).toBe('profile')
     setSpeechOutput('furina', 'computer')
     expect(speaksWithScope('furina')).toBe('profileComputer')
+    expect(settingScope(entry('voice.speaksWith'), now)).toBe('profileComputer')
+    expect(settingScope(entry('voice.readAloudVoice'), now)).toBe('profileComputer')
+    expect(settingScope(entry('voice.speaksWith'), { ...now, profile: 'tribbie' })).toBe('profile')
     localStorage.clear()
+  })
+
+  it("says the dictation words are this computer's until Hermes keeps them, and nothing of the bot picker", () => {
+    expect(settingScope(entry('voice.dictationWords'), now)).toBe('host')
+    expect(settingScope(entry('voice.dictationWords'), { ...now, dictationShared: false })).toBe('computer')
+    expect(settingScope(entry('browser.bot'), now)).toBeNull()
   })
 
   it('says who a page and a setting are for, by the profile in use', () => {

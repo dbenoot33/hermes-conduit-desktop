@@ -6622,14 +6622,9 @@ function Settings({
   const matches = hasQuery ? results.reduce((counts, entry) => (entry.page === 'main' ? counts : counts.set(entry.page, (counts.get(entry.page) ?? 0) + 1)), new Map<Exclude<SettingsPage, 'main'>, number>()) : null
   const connection = status.phase === 'open' ? 'open' : status.phase === 'connecting' ? 'connecting' : 'closed'
   const profileName = bots.find(bot => bot.name === profile)?.title ?? profile
-  // What a result says its setting is for. The dictation words are this computer's until the plugin keeps them.
+  // What a result says its setting is for.
   const resultScope = (entry: IndexedSetting) => {
-    const scope =
-      entry.id === 'voice.dictationWords' && !isShared(status.url)
-        ? 'computer'
-        : entry.id === 'voice.speaksWith' || entry.id === 'voice.readAloudVoice'
-          ? speaksWithScope(profile)
-          : settingScope(entry)
+    const scope = settingScope(entry, { profile, dictationShared: isShared(status.url) })
     return scope ? scopeLabel(scope, profileName) : null
   }
   // Every page is drawn in the same frame, so the sidebar and the scrolling pane stay the same elements from page to page.

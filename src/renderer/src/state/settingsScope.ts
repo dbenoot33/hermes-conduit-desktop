@@ -67,8 +67,16 @@ export const SETTING_SCOPES: Record<string, SettingScope> = {
 const mixed = new Set<string>(['chat', ...Object.keys(SETTING_SCOPES).map(id => id.split('.')[0]!)])
 export const isMixed = (page: SettingsPage): boolean => mixed.has(page)
 
-/** An entry's scope; none for a page's own entry when its settings differ, or it sets nothing. */
-export function settingScope(entry: Pick<IndexedSetting, 'id' | 'page'>): SettingScope | null {
+/**
+ * An entry's scope as things stand: `profile` is the one in use, and
+ * `dictationShared` whether its Hermes keeps the dictation words. None for a
+ * page's own entry when its settings differ, or for one that sets nothing.
+ */
+export function settingScope(entry: Pick<IndexedSetting, 'id' | 'page'>, now: { profile?: string; dictationShared: boolean }): SettingScope | null {
+  // Which bot's browser the page shows: it sets nothing.
+  if (entry.id === 'browser.bot') return null
+  if (entry.id === 'voice.dictationWords' && !now.dictationShared) return 'computer'
+  if (entry.id === 'voice.speaksWith' || entry.id === 'voice.readAloudVoice') return speaksWithScope(now.profile)
   if (entry.page === 'main') return 'profile'
   if (entry.id.startsWith('config.')) return 'profile'
   if (entry.id.startsWith('page.') && isMixed(entry.page)) return null

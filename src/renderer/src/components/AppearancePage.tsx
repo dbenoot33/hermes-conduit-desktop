@@ -155,7 +155,7 @@ export function AppearancePage({
       {host ? (
         <section className="pset-section">
           <h2 data-setting="appearance.openOn">{t('Open on')}</h2>
-          <ScopeNote setting="appearance.openOn" />
+          {openFailed ? null : <ScopeNote setting="appearance.openOn" />}
           <p className="meta">{t('The page Conduit shows when it starts. It’s kept with this dashboard, so a phone signed in to it opens on the same tab.')}</p>
           <div className="segmented" role="group" aria-label={t('Open on')}>
             {LAUNCH_CHOICES.map(page => (
