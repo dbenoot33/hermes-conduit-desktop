@@ -4,6 +4,7 @@ import { t } from '@shared/i18n'
 import { gateway } from '../gateway'
 import { timeLabel } from '../state/chats'
 import { gatherProjects, matchingProjects, parseProjectChats, parseProjects, type Project, type ProjectChat, type ProjectDetail } from '../state/projects'
+import { NO_GUEST_CHATS, guestStarterLine, isGuestPrivate, withGuestStarter, type GuestChats } from '../state/guests'
 import { HideListButton } from './HideListButton'
 import { ProjectForm } from './NewProjectForm'
 import { folderStart } from '../state/projectFolders'
@@ -42,6 +43,8 @@ interface Props {
   isUnread?: (chat: ProjectChat) => boolean
   /** Chats with a turn running. */
   runningIds?: Set<string>
+  /** Private guests' chats stay out of a project too, and a Shared one says which guest started it. */
+  guestChats?: GuestChats
   /** Hides the list: the « at its top. */
   onHide?: () => void
   /** A chat's menu lines, as its row in the chat list has them: right-click on a chat in a project. */
@@ -57,7 +60,7 @@ const prefsHttp = (method: 'GET' | 'PUT', path: string, body?: unknown) => gatew
 const rowKey = (project: Project) => (project.profile ? `${project.profile}:${project.id}` : project.id)
 
 /** The phone's Chats › Projects: Hermes' projects, then one project's chats by folder. */
-export function ProjectsPane({ host = '', profile, profiles, connected, selectedId, onSelect, onNewChat, onClose, isUnread, runningIds, onHide, menuFor, reloadKey = 0 }: Props) {
+export function ProjectsPane({ host = '', profile, profiles, connected, selectedId, onSelect, onNewChat, onClose, isUnread, runningIds, guestChats = NO_GUEST_CHATS, onHide, menuFor, reloadKey = 0 }: Props) {
   const [projects, setProjects] = useState<Project[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState<Project | null>(null)
@@ -78,7 +81,9 @@ export function ProjectsPane({ host = '', profile, profiles, connected, selected
   const searchRef = useRef<HTMLInputElement>(null)
   const searching = query.trim() !== ''
   const arranged = useMemo(() => (projects ? arrangedProjects(projects, projectOrder.order) : null), [projects, projectOrder.order])
-  const shown = useMemo(() => (arranged && searching ? matchingProjects(arranged, query) : arranged), [arranged, searching, query])
+  // A Private guest's chat gives its project no dot, no Running line and no match in the search.
+  const previewsOf = useCallback((project: Project) => project.previews.filter(chat => !isGuestPrivate([chat.id, chat.lineageRoot], guestChats.hidden)), [guestChats.hidden])
+  const shown = useMemo(() => (arranged && searching ? matchingProjects(arranged, query, previewsOf) : arranged), [arranged, searching, query, previewsOf])
   // The open project's own profile under All, the list's otherwise.
   const scope = open?.profile ?? profile
   const withProfile = useCallback((params: Record<string, unknown>) => (scope ? { ...params, profile: scope } : params), [scope])
@@ -199,6 +204,7 @@ export function ProjectsPane({ host = '', profile, profiles, connected, selected
         pinsProfile={scope}
         isUnread={isUnread}
         runningIds={runningIds}
+        guestChats={guestChats}
         menuFor={menuFor}
         reloadKey={reloadKey}
         onSelect={onSelect}
@@ -322,8 +328,8 @@ export function ProjectsPane({ host = '', profile, profiles, connected, selected
           >
             {shown.map(project => {
               // The dot while any chat the tree lists for it is unread, and the Running line beside it (issue 1496).
-              const unread = !!isUnread && project.previews.some(chat => isUnread(chat))
-              const running = !!runningIds && project.previews.some(chat => runningIds.has(chat.id))
+              const unread = !!isUnread && previewsOf(project).some(chat => isUnread(chat))
+              const running = !!runningIds && previewsOf(project).some(chat => runningIds.has(chat.id))
               return (
                 <SortableButton
                   id={rowKey(project)}
@@ -380,6 +386,7 @@ function ProjectPage({
   pinsProfile = null,
   isUnread,
   runningIds,
+  guestChats = NO_GUEST_CHATS,
   menuFor,
   reloadKey,
   onSelect,
@@ -396,6 +403,8 @@ function ProjectPage({
   pinsProfile?: string | null
   isUnread?: (chat: ProjectChat) => boolean
   runningIds?: Set<string>
+  /** Private guests' chats stay out of a project too, and a Shared one says which guest started it. */
+  guestChats?: GuestChats
   menuFor?: (chat: ProjectChat, projectId: string) => HeaderMenuItem[]
   reloadKey: number
   onSelect: (chat: ProjectChat) => void
@@ -463,7 +472,11 @@ function ProjectPage({
       if (!next.delete(id)) next.add(id)
       return next
     })
-  const lanes = detail?.lanes ?? []
+  const lanes = (detail?.lanes ?? []).map(lane => ({ ...lane, chats: lane.chats.filter(chat => !isGuestPrivate([chat.id, chat.lineageRoot], guestChats.hidden)) })).filter(lane => lane.chats.length)
+  // A chat that names no profile is the page's own.
+  const starterOf = (chat: ProjectChat) => guestStarterLine(withGuestStarter({ ...chat, profile: chat.profile ?? pinsProfile ?? undefined }, guestChats))
+  const chatLine = (chat: ProjectChat) =>
+    [starterOf(chat), chat.preview !== chat.title ? chat.preview : null].filter(Boolean).join(' · ')
   return (
     <section className="chatlist projects" aria-label={project.title}>
       <div className="chatlist-head">
@@ -534,6 +547,7 @@ function ProjectPage({
                       key={chat.id}
                       className="row"
                       aria-current={chat.id === selectedId ? 'true' : undefined}
+                      aria-description={(runningIds?.has(chat.id) && starterOf(chat)) || undefined}
                       onClick={() => onSelect(chat)}
                       onContextMenu={
                         menuFor
@@ -554,8 +568,8 @@ function ProjectPage({
                       </span>
                       {runningIds?.has(chat.id) ? (
                         <span className="running">{t('Running')}</span>
-                      ) : chat.preview && chat.preview !== chat.title ? (
-                        <span className="meta">{chat.preview}</span>
+                      ) : chatLine(chat) ? (
+                        <span className="meta">{chatLine(chat)}</span>
                       ) : null}
                     </button>
                   ))}

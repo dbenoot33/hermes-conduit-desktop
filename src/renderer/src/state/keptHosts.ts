@@ -30,7 +30,7 @@ import type { BotWork } from './useWork'
 import type { NewChatLink } from '../../../shared/linkUrls'
 import { keepsFor } from './savedHosts'
 import { keptWaitsCounted } from '../../../shared/dashboardWindows'
-import { GUESTS_CAPABILITY, isGuestPrivate, privateChatIds } from './guests'
+import { GUESTS_CAPABILITY, isGuestPrivate, readGuestChats, withGuestStarter } from './guests'
 import { keptGateway } from '../gateway'
 
 export const keptStateLabel = (state: KeptHostState): string =>
@@ -337,10 +337,10 @@ export function useKeptChats(kept: readonly KeptHost[], on: boolean): OtherChatR
           if (stopped || !outcomes.some(o => o.ok)) return
           // A profile whose read failed keeps nothing back: the rest still show.
           const chats = mergeKeptChats(url, outcomes.filter(o => o.ok).map(o => (o as { result: unknown }).result))
-          const hidden = await privateChatIds(path => keptGateway(url).http('GET', path))
-          if (!hidden || stopped || ticket < (applied.get(url) ?? 0)) return
+          const guests = await readGuestChats(path => keptGateway(url).http('GET', path))
+          if (!guests || stopped || ticket < (applied.get(url) ?? 0)) return
           applied.set(url, ticket)
-          byHost.current.set(url, keepSameRows(byHost.current.get(url) ?? null, chats.filter(row => !isGuestPrivate([row.id, row.lineageRoot], hidden))))
+          byHost.current.set(url, keepSameRows(byHost.current.get(url) ?? null, chats.filter(row => !isGuestPrivate([row.id, row.lineageRoot], guests.hidden)).map(row => withGuestStarter(row, guests))))
           keptChatsRead.add(url)
         })
       )

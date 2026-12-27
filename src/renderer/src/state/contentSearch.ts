@@ -12,7 +12,7 @@
  */
 import { useEffect, useState } from 'react'
 import { searchQuery } from './chatFinder'
-import { isGuestPrivate, privateChatIds } from './guests'
+import { isGuestPrivate, readGuestChats, withGuestStarter } from './guests'
 import { isLegacyKanbanWorker, type ChatRow } from './chats'
 import type { WorkMatch } from './workSide'
 
@@ -40,6 +40,8 @@ export interface ContentHit {
   profile: string
   /** Another combined dashboard's, read through its kept connection; none for this one's. */
   host?: string
+  /** The guest who started it, as a listed row has it (ChatRow.guestStarter); read with another dashboard's exclusions. */
+  guestStarter?: string | null
 }
 
 /** One profile In messages asks: this dashboard's (`far` false) or another combined one's. */
@@ -238,7 +240,8 @@ export function contentRows(hits: ContentHit[], listed: ChatRow[], known: ChatRo
       profile: hit.profile === 'default' ? undefined : hit.profile,
       pinned: false,
       activeAt: hit.lastActive ? hit.lastActive * 1000 : undefined,
-      ...(hit.host ? { host: hit.host } : {})
+      ...(hit.host ? { host: hit.host } : {}),
+      ...(hit.guestStarter !== undefined ? { guestStarter: hit.guestStarter } : {})
     }
     const key = work?.key ?? rowScoped(row)
     if (shown.has(key)) return []
@@ -293,9 +296,11 @@ export function useContentSearch(raw: string, targets: SearchTarget[], http: (ta
         const exact = isSessionId(query)
         const hosts = new Map(asked.filter((target, index) => results[index].length && (exact || target.far)).map(target => [target.host, target]))
         await Promise.all([...hosts.values()].map(async target => {
-          const hidden = await privateChatIds(path => http(target, path))
+          const guests = await readGuestChats(path => http(target, path))
           asked.forEach((source, index) => {
-            if (source.host === target.host) results[index] = results[index].filter(hit => hidden && !isGuestPrivate([hit.sessionId, hit.lineageRoot], hidden))
+            if (source.host === target.host) results[index] = guests ? results[index]
+              .filter(hit => !isGuestPrivate([hit.sessionId, hit.lineageRoot], guests.hidden))
+              .map(hit => ({ ...hit, guestStarter: withGuestStarter({ id: hit.sessionId, lineageRoot: hit.lineageRoot, profile: hit.profile }, guests).guestStarter })) : []
           })
         }))
       }

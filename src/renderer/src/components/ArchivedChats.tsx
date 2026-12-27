@@ -12,6 +12,7 @@ import {
   type UnreadProfile
 } from '../state/chats'
 import { ask, cancelFrontDialog } from '../state/dialogs'
+import { NO_GUEST_CHATS, guestStarterLine, isGuestPrivate, withGuestStarter, type GuestChats } from '../state/guests'
 import { isArchivedVoiceChat, parseVoiceTags, type VoiceList } from '../state/voiceList'
 import { inSelectMenu } from './Select'
 
@@ -19,6 +20,8 @@ interface Props {
   host: string
   profile: string | null
   visibleVoiceIds?: ReadonlySet<string>
+  /** Private guests' chats stay out of here too, and a Shared one says which guest started it. */
+  guestChats?: GuestChats
   onClose: () => void
   onRestore: (row: ChatRow) => Promise<boolean>
   onDelete: (row: ChatRow) => Promise<boolean>
@@ -110,7 +113,7 @@ function paginationNumber(value: unknown): number | undefined {
 }
 
 /** Archived chats from the active dashboard, across profiles, excluding the voice rows still shown in Chats. */
-export function ArchivedChats({ host, profile, visibleVoiceIds, onClose, onRestore, onDelete }: Props) {
+export function ArchivedChats({ host, profile, visibleVoiceIds, guestChats = NO_GUEST_CHATS, onClose, onRestore, onDelete }: Props) {
   const [view, setView] = useState(() => emptyView(host))
   const [query, setQuery] = useState('')
   const life = useRef<Life | null>(null)
@@ -340,6 +343,7 @@ export function ArchivedChats({ host, profile, visibleVoiceIds, onClose, onResto
   const rows = shown.rows.filter(row =>
     (!profile || sameProfile(row.profile, profile)) &&
     !(visibleVoiceIds?.has(row.id) && isArchivedVoiceChat(row, shown.voice)) &&
+    !isGuestPrivate([row.id, row.lineageRoot], guestChats.hidden) &&
     (!needle || archivedSearchText(row).includes(needle))
   )
   const unread = shown.unread.filter(item => !profile || sameProfile(item.profile, profile))
@@ -369,7 +373,7 @@ export function ArchivedChats({ host, profile, visibleVoiceIds, onClose, onResto
                 <li key={key} aria-busy={pending}>
                   <div className="archived-chats-details">
                     <span className="row-title">{row.title}</span>
-                    <span className="meta">{row.profile || 'default'}</span>
+                    <span className="meta">{[row.profile || 'default', guestStarterLine(withGuestStarter(row, guestChats))].filter(Boolean).join(' · ')}</span>
                     {unavailable ? (
                       <span className="error-text" role="status">
                         {t('Voice tags are unavailable. Restore and delete are disabled until they can be read.')}

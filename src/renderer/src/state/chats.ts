@@ -53,6 +53,8 @@ export interface ChatRow {
    * channel, a local chat, and a row whose listing carried no origin, which are never labelled.
    */
   inboundDMAuthor?: string
+  /** The guest who started this Shared chat, null once they were removed; none for any other chat (guests.ts withGuestStarter). */
+  guestStarter?: string | null
   /** Input plus output tokens of the row's session, from the list; none before it ran (desktop#1159). */
   tokens?: number
   /** What the session cost, from the list; none when no call was priced, never $0 (see rowCost). */

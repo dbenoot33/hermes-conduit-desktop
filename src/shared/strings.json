@@ -79379,6 +79379,21 @@
     "zh-Hans": "由你发起",
     "zh-Hant": "由你發起"
   },
+  "A guest started this": {
+    "de": "Von einem Gast gestartet",
+    "es": "Lo inició un invitado",
+    "fr": "Lancé par un invité",
+    "id": "Dimulai oleh tamu",
+    "it": "Avviato da un ospite",
+    "ja": "ゲストが開始",
+    "ko": "게스트가 시작함",
+    "pl": "Rozpoczęte przez gościa",
+    "pt-BR": "Iniciado por um convidado",
+    "ru": "Запущено гостем",
+    "tr": "Bir misafir başlattı",
+    "zh-Hans": "由访客发起",
+    "zh-Hant": "由訪客發起"
+  },
   "{name} started this": {
     "de": "Von {name} gestartet",
     "es": "Lo inició {name}",

@@ -267,7 +267,7 @@ describe('owner Share disclosures', () => {
 
   it('refuses to invite another device from a partially decoded roster with a retry message', async () => {
     const { client, invite } = ownerClient()
-    client.list = async () => ({ guests: [], privateSessions: new Set<string>(), complete: false })
+    client.list = async () => ({ guests: [], privateSessions: new Set<string>(), complete: false, starters: new Map() })
     const host = await shareSheet(client, bots, guestRow())
     await settle()
     await act(async () => host.querySelector<HTMLButtonElement>('button[type=submit]')!.click())
@@ -279,7 +279,7 @@ describe('owner Share disclosures', () => {
 
   it.each([[1, 1], [2, 0]])('from a list with an unreadable row and this guest named %i time(s), makes %i device invite(s)', async (named, made) => {
     const { client, invite } = ownerClient()
-    client.list = async () => ({ guests: Array.from({ length: named }, () => guestRow()), privateSessions: new Set<string>(), complete: false })
+    client.list = async () => ({ guests: Array.from({ length: named }, () => guestRow()), privateSessions: new Set<string>(), complete: false, starters: new Map() })
     const host = await shareSheet(client, bots, guestRow())
     await settle()
     await act(async () => host.querySelector<HTMLButtonElement>('button[type=submit]')!.click())

@@ -49,9 +49,19 @@ export interface OwnerGuest {
 export interface GuestsList {
   guests: OwnerGuest[]
   privateSessions: Set<string>
+  /** Who started each Shared chat a guest did, by chat id; empty from a plugin that doesn't say. */
+  starters: GuestStarters
   /** False when a guest row could not be decoded; owner management rejects it instead of treating the row as absent. */
   complete: boolean
 }
+/**
+ * The guest who started a Shared chat, from the plugin's record of it (`shared_sessions`). `bot` is whose chat it is, so
+ * an id two bots share labels only the right one; `name` is null once the guest was removed.
+ */
+export interface GuestStarter { bot: string; name: string | null }
+export type GuestStarters = ReadonlyMap<string, GuestStarter>
+/** What a dashboard's plugin says of guests' chats: the Private ones its lists leave out, and who started the Shared ones. */
+export interface GuestChats { hidden: ReadonlySet<string>; starters: GuestStarters }
 /** Whether a bot takes guests' Live calls, and what keeps one from starting (`no_key`, `other_service`, `no_calls`). */
 export interface GuestLiveSetting { enabled: boolean; available: boolean; reason: string | null }
 export interface GuestInviteMade { url: string; id: string; name: string; expiresAt: number }
@@ -135,14 +145,39 @@ export function guestBotStatus(guest: Pick<OwnerGuest, 'bots' | 'staleBots'>, id
 export const isGuestPrivate = (ids: readonly (string | null | undefined)[], hidden: ReadonlySet<string>) =>
   hidden.size > 0 && ids.some((id) => !!id && hidden.has(id))
 
+function parseStarters(value: unknown): GuestStarters {
+  const starters = new Map<string, GuestStarter>()
+  for (const item of Array.isArray(value) ? value : []) {
+    const row = obj(item)
+    if (typeof row.id !== 'string' || !row.id || typeof row.bot !== 'string') continue
+    starters.set(row.id, { bot: row.bot, name: typeof row.name === 'string' && row.name ? row.name : null })
+  }
+  return starters
+}
+
+/** `row` with the guest who started it, from the plugin's record alone. A Private chat, one the owner started and one the plugin doesn't know stay as they are. */
+export function withGuestStarter<T extends { id: string; lineageRoot?: string; profile?: string }>(row: T, chats: GuestChats): T & { guestStarter?: string | null } {
+  const ids = [row.id, row.lineageRoot]
+  const starter = ids.map(id => id && chats.starters.get(id)).find(found => !!found)
+  if (!starter || isGuestPrivate(ids, chats.hidden) || starter.bot.toLowerCase() !== (row.profile || 'default').toLowerCase()) return row
+  return { ...row, guestStarter: starter.name }
+}
+
+/** "Mei started this", "A guest started this" once that guest was removed, or null for every other chat. */
+export const guestStarterLine = (row: { guestStarter?: string | null }): string | null =>
+  row.guestStarter === undefined ? null : row.guestStarter === null ? t('A guest started this') : t('{name} started this', { name: row.guestStarter })
+
 /** Check after reading rows, on the dashboard they came from. A missing route is a
  * pre-guests host; an incomplete response or a failed read cannot clear exclusions. */
-export async function privateChatIds(read: (path: string) => Promise<unknown>): Promise<ReadonlySet<string> | null> {
+export async function readGuestChats(read: (path: string) => Promise<unknown>): Promise<GuestChats | null> {
   try {
-    const ids = obj(await read(GUESTS_PATH)).private_sessions
-    return Array.isArray(ids) && ids.every(id => typeof id === 'string' && id.length > 0 && id === id.trim()) ? new Set(ids) : null
+    const answer = obj(await read(GUESTS_PATH))
+    const ids = answer.private_sessions
+    return Array.isArray(ids) && ids.every(id => typeof id === 'string' && id.length > 0 && id === id.trim())
+      ? { hidden: new Set(ids), starters: parseStarters(answer.shared_sessions) }
+      : null
   } catch (error) {
-    return (error as { code?: number } | null)?.code === 404 ? NONE : null
+    return (error as { code?: number } | null)?.code === 404 ? NO_GUEST_CHATS : null
   }
 }
 
@@ -168,6 +203,7 @@ export function guestsClient(http: GuestsHttp) {
       return {
         guests: rows.filter((guest): guest is OwnerGuest => guest !== null),
         privateSessions: new Set(Array.isArray(response.private_sessions) ? response.private_sessions.filter((s): s is string => typeof s === 'string') : []),
+        starters: parseStarters(response.shared_sessions),
         complete: rows.every((guest) => guest !== null),
       }
     },
@@ -305,32 +341,53 @@ export const permissionsNote = (guest: string, bot: string, multiple = false) =>
 export const shareRiskNote = (guest: string) =>
   joinSentences(familyTrustNote(), t('You can still read messages and files your Hermes processes, even in Private chats. If your Hermes uses a hosted AI model, its provider may also process what {guest} sends.', { guest: guest || t('your guest') }))
 
-const NONE: ReadonlySet<string> = new Set()
+export const NO_GUEST_CHATS: GuestChats = { hidden: new Set(), starters: new Map() }
 
 /**
  * The chats this Hermes keeps for Private guests, read when the dashboard opens and when the window comes
- * back to the front, so the owner's chat list leaves them out. Empty on a plugin without guests.
+ * back to the front, so the owner's chat list leaves them out, and who started the Shared chats guests did. Empty on a plugin without guests.
  */
 export const GUEST_PRIVATE_REFRESH_MS = 30_000
 
-export function useGuestPrivateSessions(connected: boolean, host: string, http: GuestsHttp): ReadonlySet<string> {
-  const [hidden, setHidden] = useState<{ host: string; ids: ReadonlySet<string> }>({ host, ids: NONE })
+const asking = new Set<() => void>()
+/** Reads them again now: a guest was renamed or removed, or a list that shows them opens. */
+export const refreshGuestChats = () => asking.forEach(ask => ask())
+
+export function useGuestChats(connected: boolean, host: string, http: GuestsHttp): GuestChats {
+  const [read, setRead] = useState<{ host: string; chats: GuestChats }>({ host, chats: NO_GUEST_CHATS })
   useEffect(() => {
     if (!connected) return
     let live = true
-    const read = () => void guestsClient(http).list().then(
-      (list) => live && setHidden({ host, ids: list.privateSessions }),
-      () => undefined
-    )
-    read()
-    window.addEventListener('focus', read)
+    let asked = 0
+    let answered = 0
+    const ask = () => {
+      const mine = ++asked
+      void guestsClient(http).list().then(
+        (list) => {
+          // A read that began before one already shown can't bring its names back.
+          if (!live || mine < answered) return
+          answered = mine
+          setRead({ host, chats: { hidden: list.privateSessions, starters: list.starters } })
+        },
+        (error: { code?: number } | null) => {
+          // A plugin without guests now: nothing it said before still holds. Any other failure keeps the last answer.
+          if (!live || mine < answered || error?.code !== 404) return
+          answered = mine
+          setRead({ host, chats: NO_GUEST_CHATS })
+        }
+      )
+    }
+    ask()
+    asking.add(ask)
+    window.addEventListener('focus', ask)
     // Again every 30 s, so a Private guest's new chat leaves the list while the window stays open.
-    const timer = setInterval(read, GUEST_PRIVATE_REFRESH_MS)
+    const timer = setInterval(ask, GUEST_PRIVATE_REFRESH_MS)
     return () => {
       live = false
-      window.removeEventListener('focus', read)
+      asking.delete(ask)
+      window.removeEventListener('focus', ask)
       clearInterval(timer)
     }
   }, [connected, host]) // eslint-disable-line react-hooks/exhaustive-deps
-  return hidden.host === host ? hidden.ids : NONE
+  return read.host === host ? read.chats : NO_GUEST_CHATS
 }

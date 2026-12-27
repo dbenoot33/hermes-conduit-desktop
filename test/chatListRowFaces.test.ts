@@ -214,3 +214,34 @@ describe('the bot’s face on each row in All (desktop#1260, the phone’s badge
     act(() => root.unmount())
   })
 })
+
+describe('a Shared chat a guest started', () => {
+  const guestRows = [
+    { ...rows[0], guestStarter: 'Atlas' }, // a guest with the bot's own name
+    { ...rows[1], guestStarter: null },
+    rows[2]
+  ]
+
+  it('says so ahead of its line, and the owner’s own says nothing', async () => {
+    const { host, root } = await renderList({ rows: guestRows })
+    expect(metaOf(rowOf(host, 'Alpha chat'))).toBe('Atlas started this · first words')
+    expect(metaOf(rowOf(host, 'Beta chat'))).toBe('A guest started this · second words')
+    expect(metaOf(rowOf(host, 'Gamma chat'))).toBe('third words')
+    act(() => root.unmount())
+  })
+
+  it('keeps it for screen readers while Running takes the line', async () => {
+    const { host, root } = await renderList({ rows: guestRows, runningIds: new Set(['a']) })
+    const row = rowOf(host, 'Alpha chat')
+    expect(row.textContent).not.toContain('started this')
+    expect(row.getAttribute('aria-description')).toContain('Atlas started this')
+    act(() => root.unmount())
+  })
+
+  it('shows on another dashboard’s row too', async () => {
+    const far = { ...rows[0], id: 'far', title: 'Far chat', host: 'https://b.example', guestStarter: 'Mei' }
+    const { host, root } = await renderList({ otherRows: [far], onOpenOther: () => {} })
+    expect(metaOf(rowOf(host, 'Far chat'))).toContain('Mei started this · first words')
+    act(() => root.unmount())
+  })
+})

@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 import { renderHook, settle } from './hookHarness'
-import { GuestsError, guestsClient, guestsCode, guestsMessage, isGuestPrivate, useGuestPrivateSessions, type GuestsHttp, type OwnerGuest } from '../src/renderer/src/state/guests'
+import { GuestsError, guestsClient, guestsCode, guestsMessage, isGuestPrivate, guestStarterLine, readGuestChats, refreshGuestChats, useGuestChats, withGuestStarter, type GuestsHttp, type OwnerGuest } from '../src/renderer/src/state/guests'
 
 const row = (over: Record<string, unknown> = {}) => ({
   id: 'g_mei', name: 'Mei', mode: 'shared', bots: ['furina'], cap_per_day: null, commands: false,
@@ -161,13 +161,38 @@ describe('guests client', () => {
         reads += 1
         return { guests: [], private_sessions: reads > 1 ? ['s_new'] : [] } as T
       }
-      const hook = renderHook(() => useGuestPrivateSessions(true, 'h', http), undefined)
+      const hook = renderHook(() => useGuestChats(true, 'h', http), undefined)
       await vi.advanceTimersByTimeAsync(0)
-      expect(hook.result().has('s_new')).toBe(false)
+      expect(hook.result().hidden.has('s_new')).toBe(false)
       await vi.advanceTimersByTimeAsync(30_000)
-      expect(hook.result().has('s_new')).toBe(true)
+      expect(hook.result().hidden.has('s_new')).toBe(true)
       hook.unmount()
     } finally { vi.useRealTimers() }
+  })
+
+  it('a rename or a removal is read at once, and an older answer can’t undo it', async () => {
+    const answers: ReturnType<typeof deferred<unknown>>[] = []
+    const http = (async () => { const answer = deferred<unknown>(); answers.push(answer); return answer.promise }) as GuestsHttp
+    const list = (name: string) => ({ guests: [], private_sessions: [], shared_sessions: [{ id: 's1', bot: 'furina', name }] })
+    const hook = renderHook(() => useGuestChats(true, 'h', http), undefined)
+    refreshGuestChats()
+    expect(answers).toHaveLength(2)
+    answers[1]!.resolve(list('Mei Lin'))
+    await settle()
+    answers[0]!.resolve(list('Mei'))
+    await settle()
+    expect(hook.result().starters.get('s1')?.name).toBe('Mei Lin')
+    refreshGuestChats()
+    answers[2]!.reject(new Error('offline'))
+    await settle()
+    expect(hook.result().starters.size).toBe(1)
+    refreshGuestChats()
+    answers[3]!.reject(Object.assign(new Error('gone'), { code: 404 }))
+    await settle()
+    expect(hook.result().starters.size).toBe(0)
+    hook.unmount()
+    refreshGuestChats()
+    expect(answers).toHaveLength(4)
   })
 
   it('private sessions left out of the chat list', () => {
@@ -175,6 +200,33 @@ describe('guests client', () => {
     expect(isGuestPrivate(['s_other', 's_private'], hidden)).toBe(true)
     expect(isGuestPrivate(['s_other', undefined], hidden)).toBe(false)
     expect(isGuestPrivate(['s_private'], new Set())).toBe(false)
+  })
+
+  it("labels only the Shared chats the plugin says a guest started", async () => {
+    const chats = (await readGuestChats(async () => ({
+      guests: [],
+      private_sessions: ['s_private'],
+      shared_sessions: [
+        { id: 's_mei', bot: 'furina', guest: 'g_mei', name: 'Mei' }, { id: 's_gone', bot: 'default', guest: 'g_x', name: null },
+        { id: 's_private', bot: 'furina', guest: 'g_ben', name: 'Ben' }, { id: 7 }, null,
+      ],
+    })))!
+    const line = (chat: { id: string; lineageRoot?: string; profile?: string }) => guestStarterLine(withGuestStarter(chat, chats))
+    expect(line({ id: 's_mei', profile: 'furina' })).toBe('Mei started this')
+    expect(line({ id: 's_tip', lineageRoot: 's_mei', profile: 'Furina' })).toBe('Mei started this')
+    // Removed since: still a guest's, and nobody's name.
+    expect(line({ id: 's_gone' })).toBe('A guest started this')
+    // Another bot's chat with the same id, a Private one, the owner's own, and one nothing is known about.
+    expect(line({ id: 's_mei', profile: 'zhongli' })).toBeNull()
+    expect(line({ id: 's_private', profile: 'furina' })).toBeNull()
+    const own = { id: 's_own', title: 'Mei started this', profile: 'furina' }
+    expect(withGuestStarter(own, chats)).toBe(own)
+  })
+
+  it('an older plugin, one without guests and a failed read name nobody', async () => {
+    expect((await readGuestChats(async () => ({ guests: [], private_sessions: [] })))!.starters.size).toBe(0)
+    expect((await readGuestChats(async () => { throw Object.assign(new Error('gone'), { code: 404 }) }))!.starters.size).toBe(0)
+    expect(await readGuestChats(async () => { throw new Error('offline') })).toBeNull()
   })
 })
 

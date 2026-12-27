@@ -8,6 +8,7 @@ import { DragArea, onlyVertical, reorderedIds, useSortableItem } from './Sortabl
 import { underSource } from '../state/voiceList'
 import { includedInAll, profileGroups, readClosedSections, readGroupByProfile, readLeftOut, shownInAll, writeClosedSections, writeGroupByProfile, writeLeftOut } from '../state/profileGroups'
 import { matchesBot } from '../state/botSearch'
+import { NO_GUEST_CHATS, guestStarterLine, withGuestStarter, type GuestChats } from '../state/guests'
 import { foldedKeyForSelection, sectionFolded, sectionRows, startOfDay, timeLabel, type ChatRow, type UnreadProfile } from '../state/chats'
 import { focusIfNowhere } from '../state/sectionFocus'
 import { keptRosters, type Bot } from '../state/bots'
@@ -208,6 +209,8 @@ interface Props {
   searchScope?: string
   /** This dashboard's Private and Pulse chats stay out of message matches too. */
   hiddenSearchIds?: ReadonlySet<string>
+  /** Who started this dashboard's Shared guest chats, for a match no listed row (which carries it) stands for. */
+  guestChats?: GuestChats
   /**
    * The bots' workstreams, which the list leaves to their bots and the search finds (Eric, 2026-12-23): by name in a
    * section of their own, and by what was said in them. `sessions`: every workstream's chat on this dashboard.
@@ -326,6 +329,7 @@ export function ChatList({
   onPinnedReplies,
   searchScope = '',
   hiddenSearchIds,
+  guestChats = NO_GUEST_CHATS,
   work,
   moveTargets,
   onMove,
@@ -859,9 +863,9 @@ export function ChatList({
             work ? hit => workOfHit(hit, work.bots) : undefined
           ).filter(m => !m.work || !workDrawn.some(found => found.key === m.work!.key)).filter(m =>
             isOther(m.row) ? !otherProfile || (m.row.host === otherProfile.host && sameProfile(m.row, otherProfile.name)) : !otherProfile && (!profile || sameProfile(m.row, profile))
-          )
+          ).map(m => (m.known || isOther(m.row) ? m : { ...m, row: withGuestStarter(m.row, guestChats) }))
         : [],
-    [knownId, hiddenSearchIds, content.hits, listed, listedOthers, rows, otherRows, allowed, profile, otherProfile, work, workDrawn]
+    [knownId, hiddenSearchIds, guestChats, content.hits, listed, listedOthers, rows, otherRows, allowed, profile, otherProfile, work, workDrawn]
   )
   // The column: shown with two or more profiles, every combined dashboard's counted, as the phone's strip is.
   // Settings › Appearance › Profiles in Chats can put them in a menu above the list instead (desktop#2341).
@@ -1547,7 +1551,7 @@ export function ChatList({
                     <span className="meta row-time">{timeLabel(match.row.activeAt, today)}</span>
                   </span>
                   <span className="meta content-snippet">
-                    {botName(match.row) ? `${botName(match.row)} · ` : ''}
+                    {[botName(match.row), guestStarterLine(match.row)].filter(Boolean).map(lead => `${lead} · `).join('')}
                     {match.snippet.map((run, i) => (run.match ? <mark key={i}>{run.text}</mark> : <span key={i}>{run.text}</span>))}
                   </span>
                 </button>
@@ -2147,11 +2151,15 @@ const ChatRowItem = memo(function ChatRowItem({
   on: RowHandlers
 }) {
   const { compact, secondLine } = useChatRowLook()
-  const second = usageText(row, secondLine, [botName, category])
+  const starter = guestStarterLine(row)
+  const second = usageText(row, secondLine, [botName, category, starter])
+  // The line a compact row, a turn's state or Nothing leaves out.
+  const starterUnseen = starter && (compact || waits || running || !second)
   const description = rowDescription([
     compact && (waits ? t('Needs approval') : running ? `${t('Running')}${status ? ` · ${status}` : ''}` : null),
     compact && botName,
     compact && category,
+    starterUnseen && starter,
     !compact && !waits && !running && second?.tip
   ])
   return (
@@ -2295,12 +2303,13 @@ function OtherChatRowItem({
   onToggleMenu: (x: number, y: number) => void
 }) {
   const { compact, secondLine } = useChatRowLook()
-  const lead = !face && row.profile && row.profile !== 'default' ? row.profile : null
+  const starter = guestStarterLine(row)
+  const lead = [!face && row.profile && row.profile !== 'default' ? row.profile : null, starter].filter(Boolean).join(' · ') || null
   // Today's line keeps its trailing separator on a row with a bot name and no preview.
   const second = secondLine === 'message' ? (row.preview || lead ? { text: `${lead ? `${lead} · ` : ''}${row.preview ?? ''}` } : null) : usageText(row, secondLine, [lead])
   const description = rowDescription([
     compact && (waits ? t('Needs approval') : running ? t('Running') : null),
-    compact && lead,
+    (compact ? lead : (waits || running || !second) && starter),
     !compact && !waits && !running && second?.tip
   ])
   return (

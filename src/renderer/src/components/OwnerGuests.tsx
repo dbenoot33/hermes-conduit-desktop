@@ -12,7 +12,7 @@ import { locale, t } from '@shared/i18n'
 import { useGuestReadiness, type OwnerClient } from '../state/guestReadiness'
 import { RoomSetupSection } from './RoomSetupSection'
 import {
-  commandsCaption, DAILY_LIMITS, dailyLimitName, guestBotStatus, GuestsError, guestsCode, guestsMessage, lastSeen, MAX_GUEST_NAME, modeName, modeText,
+  commandsCaption, DAILY_LIMITS, dailyLimitName, guestBotStatus, GuestsError, guestsCode, guestsMessage, lastSeen, MAX_GUEST_NAME, modeName, modeText, refreshGuestChats,
   liveProblem, permissionsNote, shareRiskNote, usageLine, type GuestBotStatus, type GuestInviteMade, type GuestLiveSetting, type GuestMode, type OwnerGuest,
 } from '../state/guests'
 import { ask } from '../state/dialogs'
@@ -239,7 +239,7 @@ export function useOwnerGuests(client: OwnerClient) {
     setName: (id: string, name: string) => {
       const trimmed = name.trim().slice(0, MAX_GUEST_NAME)
       if (!trimmed || guests.find((g) => g.id === id)?.name === trimmed) return Promise.resolve()
-      return change(id, (g) => ({ ...g, name: trimmed }), () => client.update(id, { name: trimmed }))
+      return change(id, (g) => ({ ...g, name: trimmed }), () => client.update(id, { name: trimmed })).then(refreshGuestChats)
     },
     setMode: (id: string, mode: GuestMode) => guests.find(g => g.id === id)?.mode === mode
       ? Promise.resolve() : change(id, (g) => ({ ...g, mode }), () => client.update(id, { mode })),
@@ -285,6 +285,7 @@ export function useOwnerGuests(client: OwnerClient) {
         updateGuests((all) => all.filter((g) => g.id !== id))
         // Revoked for good, so nothing kept for them is needed again.
         for (const kept of [sending, generation, epochs, confirmed]) kept.current.delete(id)
+        refreshGuestChats()
       }),
     /** Try again on a "still stopping" notice. */
     stopAgain: (id: string) => again.current.get(id)?.() ?? Promise.resolve(false),
