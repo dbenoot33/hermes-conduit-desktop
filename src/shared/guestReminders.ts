@@ -17,7 +17,7 @@ export function deviceZone(): string {
   }
 }
 
-export type GuestReminderHow = 'notification' | 'message'
+export type GuestReminderHow = 'notification' | 'message' | 'call'
 export type GuestReminderUnit = 'hour' | 'day' | 'week' | 'month' | 'year'
 export type GuestReminderAction = 'list' | 'pause' | 'resume' | 'delete'
 
@@ -75,6 +75,26 @@ export interface GuestReminderCard {
 export interface GuestReminderEvent {
   owner: string
   reminder: GuestReminderCard
+  /** It calls: until when it rings (epoch seconds). Absent when it doesn't, or when a call here has the sound. */
+  ring?: number
+}
+
+/** How a reminder that calls ended, on every device but the one that settled it. */
+export interface GuestRingOver {
+  owner: string
+  id: string
+  outcome: string
+}
+
+/** The owner's ok to an answer: the words to read, and whether a call here has the sound by now. */
+export interface GuestRingAnswer { text: string; busy: boolean }
+
+export const isRingId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{16}\.[0-9]{1,12}$/.test(value)
+
+/** Until when a `guest.reminder` rings, or null for one that doesn't call or whose call is over. */
+export function decodeRing(body: unknown): number | null {
+  const r = record(body), ring = record(r?.ring)
+  return ring && isRingId(r?.id) && ring.over === undefined && finite(ring.until) ? ring.until : null
 }
 
 export const GUEST_CHAT_REFRESH_EVENT = 'conduit:guest-chat-refresh'
@@ -335,5 +355,5 @@ export function dayAndZone(now = Date.now()): string {
 
 /** How a reminder arrives: unknown values from a newer owner read as a notification. */
 export function reminderHowText(how: string): string {
-  return how === 'message' ? t('Notification and message') : t('Notification')
+  return how === 'message' ? t('Notification and message') : how === 'call' ? t('Rings and reads aloud') : t('Notification')
 }

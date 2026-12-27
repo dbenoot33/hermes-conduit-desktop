@@ -429,3 +429,30 @@ describe('guest service reminders', () => {
     } finally { service.stopAll() }
   })
 })
+
+describe('a reminder that calls, in the mailbox', () => {
+  const ID = `${ROW_ID}.1797600000`
+  it('says it can ring, rings once for each, and settles with the words', async () => {
+    const rang: (number | null)[] = [], over: string[] = []
+    const { mailbox, session, store } = fixture((o) => o.kind === 'guest.ring' ? ok(o, { text: 'Tea' }) : ok(o, { reminders: [], others: [] }), { features: ['reminders'] })
+    const options = (session as unknown as { options: { onReminder: unknown; onRingOver: unknown } }).options
+    options.onReminder = (_o: string, _c: GuestReminderCard, ring: number | null) => rang.push(ring)
+    options.onRingOver = (_o: string, id: string, outcome: string) => over.push(`${id} ${outcome}`)
+    session.start()
+    try {
+      await session.reminders()
+      expect(mailbox.sent.at(-1)!.opened!.body.rings).toBe(true)
+      const body = { id: ID, bot: 'furina', text: 'Tea', due: 1797600000, ring: { until: 1797600060 } }
+      mailbox.deliver('guest.reminder', body, 'dev_mei_mac')
+      mailbox.deliver('guest.reminder', body, 'dev_mei_mac')
+      mailbox.deliver('guest.ring_over', { id: ID, outcome: 'withdrawn' }, 'dev_mei_mac')
+      await until(() => over.length === 1)
+      expect(rang).toEqual([1797600060])
+      expect(over).toEqual([`${ID} withdrawn`])
+      expect(store.access(OWNER.inbox)!.reminders).toEqual([])
+      expect(await session.settleRing(ID, 'answer')).toBe('Tea')
+      expect(mailbox.sent.at(-1)!.opened!.body).toMatchObject({ id: ID, did: 'answer' })
+      await expect(session.settleRing('nope', 'answer')).rejects.toMatchObject({ code: 'gone' })
+    } finally { session.stop() }
+  })
+})

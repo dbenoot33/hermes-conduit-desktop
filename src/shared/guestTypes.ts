@@ -1,7 +1,7 @@
 /** What the renderer and the main process pass about guest access (guestService.ts). Never keys or tokens. */
 import type { GuestTurnSnapshot } from './guestTranscript'
 import type { GuestAvatar, GuestCardsRow, GuestFileRow, GuestUploadRef, GuestVoiceRef } from './guestFiles'
-import type { GuestReminderAction, GuestReminderCard, GuestReminderEvent, GuestRemindersData } from './guestReminders'
+import type { GuestReminderAction, GuestReminderCard, GuestReminderEvent, GuestRemindersData, GuestRingAnswer, GuestRingOver } from './guestReminders'
 
 /** The invite the plugin makes now (guest_handlers.LINK_PREFIX): tappable anywhere, and the invite after `#` never reaches the site. */
 export const GUEST_WEB_INVITE_PREFIX = 'https://hermesconduit.app/join#'
@@ -115,6 +115,11 @@ export interface GuestApi {
   dismissReminder(owner: string, id: string): Promise<void>
   /** A `guest.reminder` envelope arrived for an owner. */
   onReminder(listener: (event: GuestReminderEvent) => void): () => void
+  /** Answers or declines a reminder that calls, for this computer. */
+  settleRing(owner: string, id: string, did: 'answer' | 'decline'): Promise<GuestOutcome<GuestRingAnswer>>
+  onRingOver(listener: (over: GuestRingOver) => void): () => void
+  /** Whether a call on this computer has the sound, the owner's own or a guest's. */
+  callOn(): Promise<boolean>
   stop(owner: string, turn: string): Promise<GuestOutcome<void>>
   answer(owner: string, turn: string, prompt: string, choice: string): Promise<GuestOutcome<void>>
   sync(owner: string, turn: string, after: number): Promise<GuestOutcome<void>>

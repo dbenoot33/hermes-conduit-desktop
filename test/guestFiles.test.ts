@@ -113,8 +113,9 @@ describe('guest files on the wire', () => {
     try {
       await session.send(v.chat as string, null, '', null, v.files as never, v.voice as never)
       const body = withoutReq(mailbox.sent[0].opened!.body)
-      const { turn: _turn, zone, ...rest } = body
+      const { turn: _turn, zone, rings, ...rest } = body
       expect(zone).toBe(deviceZone())
+      expect(rings).toBe(true)
       const { turn: _vturn, ...expected } = withoutReq(v)
       expect(rest).toEqual(expected)
     } finally { session.stop() }

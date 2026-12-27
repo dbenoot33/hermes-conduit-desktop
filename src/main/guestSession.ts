@@ -12,7 +12,7 @@ import { GuestMailboxError, MAX_WAIT_S, type Delivered, type GuestMailboxing } f
 import { botsOf, openFromOwner, randomId, sealToOwner } from './guestJoin'
 import { isUsableBot, type GuestBot } from './guestInvite'
 import { CHUNK_BYTES, FILE_WINDOW, cardsRow, featuresOf, fileRows, fitsMessage, isOfferId, type GuestCardsRow, type GuestFileRow, type GuestUploadRef, type GuestVoiceRef } from '../shared/guestFiles'
-import { MAX_REMINDER_CARDS, MAX_REMINDER_SEEN, REMINDER_ID, decodeReminderCard, decodeRemindersReply, deviceZone,
+import { MAX_REMINDER_CARDS, MAX_REMINDER_SEEN, REMINDER_ID, decodeReminderCard, decodeRemindersReply, decodeRing, deviceZone, isRingId,
   type GuestReminderAction, type GuestReminderCard, type GuestRemindersData } from '../shared/guestReminders'
 import type { GuestTurnMeta } from '../shared/guestTypes'
 
@@ -51,7 +51,9 @@ export interface GuestSessionOptions {
   /** A turn's reply changed. */
   onTurn?: (ownerInbox: string, snapshot: GuestTurnSnapshot, meta: GuestTurnMeta) => void
   /** A new `guest.reminder` arrived (redelivery already seen does not call it). */
-  onReminder?: (ownerInbox: string, reminder: GuestReminderCard) => void
+  onReminder?: (ownerInbox: string, reminder: GuestReminderCard, ring: number | null) => void
+  /** A reminder that calls was settled on another device, or by nobody. */
+  onRingOver?: (ownerInbox: string, id: string, outcome: string) => void
   /** The owner revoked this guest (not on Leave). */
   onRevoked?: (access: GuestAccess) => void
   /** The owner's Hermes ended a Live call. */
@@ -250,6 +252,12 @@ export class GuestSession {
         this.reminderArrived(body)
         return
       }
+      case 'guest.ring_over':
+        if (this.leaving || !isRingId(body.id) || typeof body.outcome !== 'string') return
+        // Taken back while it rang: its card goes too.
+        if (body.outcome === 'withdrawn') this.dismissReminder(body.id)
+        this.options.onRingOver?.(this.ownerInbox, body.id, body.outcome)
+        return
       case 'guest.revoked':
         this.revokedNow()
     }
@@ -345,7 +353,7 @@ export class GuestSession {
     if (!(this.access.features ?? []).includes('reminders')) throw new GuestRequestError('unavailable')
     if (action !== 'list' && action !== 'pause' && action !== 'resume' && action !== 'delete') throw new GuestRequestError('unavailable')
     if (action !== 'list' && !(typeof id === 'string' && REMINDER_ID.test(id))) throw new GuestRequestError('unavailable')
-    const fields: Json = { zone: this.zone(), do: action, ...(action !== 'list' ? { id } : {}) }
+    const fields: Json = { zone: this.zone(), rings: true, do: action, ...(action !== 'list' ? { id } : {}) }
     const data = await this.request('guest.reminders', fields)
     const decoded = decodeRemindersReply(data)
     // A malformed list is an error, never an empty list.
@@ -380,7 +388,14 @@ export class GuestSession {
       this.access.reminderSeen = before.reminderSeen
       throw new Error('a reminder could not be saved')
     }
-    this.options.onReminder?.(this.access.ownerInbox, reminder)
+    this.options.onReminder?.(this.access.ownerInbox, reminder, decodeRing(body))
+  }
+
+  /** Answers or declines a reminder that calls. Only the first device's answer gets the words to read. */
+  async settleRing(id: string, did: 'answer' | 'decline'): Promise<string> {
+    if (!isRingId(id)) throw new GuestRequestError('gone')
+    const data = await this.request('guest.ring', { id, did })
+    return typeof data.text === 'string' ? data.text : ''
   }
 
   async chats(bot: string): Promise<GuestChatRow[]> {
@@ -585,7 +600,7 @@ export class GuestSession {
   private sendTurn(turn: string, chat: string, bot: string | null, text: string, retryOf: string | null,
     files: GuestUploadRef[] = [], voice: GuestVoiceRef | null = null, classic?: string, live?: GuestOpenTurn['live']): Promise<Json> {
     return this.request(live ? 'guest.live.turn' : classic ? 'guest.classic' : 'guest.send', {
-      zone: this.zone(),
+      zone: this.zone(), rings: true,
       ...(classic ? { classic } : {}), ...(live ?? {}),
       turn, chat, text, ...(bot ? { bot } : {}), ...(retryOf ? { retry_of: retryOf } : {}),
       ...(files.length ? { files: files.map((f) => ({ upload: f.upload, name: f.name })) } : {}),

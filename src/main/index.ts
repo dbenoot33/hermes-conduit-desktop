@@ -345,6 +345,8 @@ const hotkeys: Record<HotkeyName, GlobalHotkey> = {
   voiceControl: new GlobalHotkey(() => voiceControl.press(), !isMac)
 }
 const guestCalls = new PagesInCall(() => voiceControl.cancel())
+/** A call on this computer has the sound: Hermes' own, in any window, or a guest's. */
+const callOn = (): boolean => windowCallRunning || callingPages.size > 0 || guestCalls.any
 const voiceControl = new VoiceControl({
   preload: join(__dirname, '../preload/index.js'),
   load: window => {
@@ -352,7 +354,7 @@ const voiceControl = new VoiceControl({
     if (process.env.ELECTRON_RENDERER_URL) void window.loadURL(`${process.env.ELECTRON_RENDERER_URL}#voice`)
     else void window.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'voice' })
   },
-  calling: () => windowCallRunning || callingPages.size > 0 || guestCalls.any,
+  calling: () => callOn(),
   key: () => hotkeys.voiceControl.accelerator,
   scroll: (text, window) => runVoiceScroll(text, window, windowInFront(process.pid, BrowserWindow.getFocusedWindow()?.getTitle() ?? null)),
   stopScroll: () => stopVoiceScroll(),
@@ -1165,7 +1167,9 @@ const guests = new GuestService({
   mailboxFor: url => new GuestMailbox(url),
   deviceName: () => hostname(),
   onTurn: event => send(IPC.guestTurn, event),
-  onReminder: (owner, reminder) => send(IPC.guestReminder, { owner, reminder }),
+  // One that calls never rings over a call: it's an ordinary reminder then.
+  onReminder: (owner, reminder, ring) => send(IPC.guestReminder, { owner, reminder, ...(ring !== null && !callOn() ? { ring } : {}) }),
+  onRingOver: (owner, id, outcome) => send(IPC.guestRingOver, { owner, id, outcome }),
   onRevoked: () => sendToMain(IPC.guestRevoked, undefined),
   onOwners: () => send(IPC.guestOwnersChanged, null),
   onLiveOver: over => send(IPC.guestLiveOver, over),
@@ -2077,6 +2081,12 @@ function registerIpc(): void {
   ipcMain.handle(IPC.guestReminders, (_event, owner: string, action: unknown, id: unknown) =>
     outcome(() => guests.reminders(String(owner ?? ''), typeof action === 'string' ? action as 'list' | 'pause' | 'resume' | 'delete' : 'list',
       typeof id === 'string' ? id : undefined)))
+  ipcMain.handle(IPC.guestRing, (_event, owner: string, id: string, did: unknown) =>
+    outcome(async () => {
+      const text = await guests.settleRing(String(owner ?? ''), String(id ?? ''), did === 'answer' ? 'answer' : 'decline')
+      return { text, busy: callOn() }
+    }))
+  ipcMain.handle(IPC.guestCallOn, () => callOn())
   ipcMain.handle(IPC.guestDismissReminder, (_event, owner: string, id: string) => {
     try { guests.dismissReminder(String(owner ?? ''), String(id ?? '')) } catch { /* gone */ }
   })

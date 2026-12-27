@@ -31,7 +31,8 @@ export interface GuestServiceOptions {
   /** A send's files are being stored: how many chunks of the total have gone. */
   onSendProgress?: (owner: string, progress: GuestSendProgress) => void
   /** A new `guest.reminder` arrived for an owner (not a redelivery already seen). */
-  onReminder?: (owner: string, reminder: GuestReminderCard) => void
+  onReminder?: (owner: string, reminder: GuestReminderCard, ring: number | null) => void
+  onRingOver?: (owner: string, id: string, outcome: string) => void
   /** The files waiting on an owner's drafts changed: every window reads its chat's again. */
   onStaged?: (owner: string) => void
   clock?: JoinClock
@@ -196,9 +197,13 @@ export class GuestService {
       requestWait: this.options.requestWait,
       zone: this.options.zone,
       onTurn: (owner, snapshot, meta) => this.options.onTurn({ owner, ...meta, snapshot }),
-      onReminder: (owner, reminder) => {
-        this.options.onReminder?.(owner, reminder)
+      onReminder: (owner, reminder, ring) => {
+        this.options.onReminder?.(owner, reminder, ring)
         this.options.onOwners()
+      },
+      onRingOver: (owner, id, outcome) => {
+        this.options.onRingOver?.(owner, id, outcome)
+        if (outcome === 'withdrawn') this.options.onOwners()
       },
       onRevoked: (revoked) => this.revoked(revoked),
       onLiveOver: (owner, call, reason) => this.options.onLiveOver?.({ owner, call, reason }),
@@ -410,6 +415,10 @@ export class GuestService {
   /** Lists, pauses, resumes or deletes a reminder for one owner. */
   reminders(owner: string, action: GuestReminderAction = 'list', id?: string): Promise<GuestRemindersData> {
     return this.session(owner).reminders(action, id)
+  }
+
+  settleRing(owner: string, id: string, did: 'answer' | 'decline'): Promise<string> {
+    return this.session(owner).settleRing(id, did)
   }
 
   /** Dismisses one arrived reminder card on the guest's saved record; the record's copy goes with the rest on Leave/revoke. */

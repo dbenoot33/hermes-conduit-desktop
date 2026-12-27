@@ -397,6 +397,7 @@ import { ask, askText, tell, useDialogsEndWithPage } from './state/dialogs'
 import { OPEN_GUEST_APP_EVENT, useGuestOwners } from './state/guestApp'
 import { guestRoute, revokedTitle } from './state/guestCopy'
 import { GuestApp } from './components/guest/GuestApp'
+import { GuestReminderCall } from './components/guest/GuestReminderCall'
 import { openGuestChat, useGuestNotifications } from './state/guestNotify'
 import { useGuestReminderNotifications } from './state/guestReminders'
 import { GUEST_OPEN_HOME_EVENT } from '@shared/guestReminders'
@@ -672,6 +673,7 @@ export function App() {
           <GuestApp owners={guestOwners ?? []} insideFullApp onClose={() => setGuestOver(false)} onJoinAnother={() => setGuestJoin('')} />
         </div>
       ) : null}
+      {DASHBOARD_WINDOW ? null : <GuestReminderCall />}
     </div>
   )
 }

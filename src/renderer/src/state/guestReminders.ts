@@ -11,6 +11,7 @@ import type { GuestReminderAction, GuestReminderCard, GuestReminderJob, GuestRem
 import { dayAndZone, reminderTimeText, sortReminderRows } from '../../../shared/guestReminders'
 import { guestState } from './guestApp'
 import { ownerLabel, requestErrorMessage } from './guestCopy'
+import { guestRings } from './guestRing'
 import { notificationsEnabled, plainLine, showSpec, type NotificationSpec } from './notifications'
 
 export interface GuestReminderActionError {
@@ -370,6 +371,8 @@ export function useGuestReminderNotifications(enabled: boolean,
         const oldest = seen.current.values().next().value
         if (oldest !== undefined) seen.current.delete(oldest)
       }
+      // One that rings brings its own notification, with Answer and Decline on it.
+      if (guestRings.offer(event, owner, notificationsEnabled())) return
       if (!notificationsEnabled() || typeof Notification === 'undefined') return
       const spec = reminderNotificationSpec(owner, reminder, true)
       if (!spec) return

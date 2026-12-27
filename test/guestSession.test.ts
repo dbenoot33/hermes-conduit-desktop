@@ -72,8 +72,9 @@ describe('guest session', () => {
       await session.liveEnd('call-0001')
       expect(mailbox.kinds).toEqual(['guest.live', 'guest.live.on', 'guest.live.turn', 'guest.live.end'])
       expect(mailbox.sent[0].opened!.body).toMatchObject({ call: 'call-0001', bot: 'furina', classic: marker, sdp: 'v=0 offer' })
-      const { req, zone, ...turn } = mailbox.sent[2].opened!.body
+      const { req, zone, rings, ...turn } = mailbox.sent[2].opened!.body
       expect(req).toBeTruthy()
+      expect(rings).toBe(true)
       expect(zone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone) // "at five" is five where the guest is
       expect(turn).toEqual({ classic: marker, call: 'call-0001', delegation: 'item_1', turn: sent.turn, chat: 'new', text: 'Dinner?', bot: 'furina' })
       expect(store.access(session.access.ownerInbox)!.openTurns[0]).toMatchObject({ live: { call: 'call-0001', delegation: 'item_1' } })
