@@ -108,7 +108,7 @@ export function HermesSpeechSettings({ kind, profile }: { kind: SpeechKind; prof
 
   const selected = selectedProvider(kind, config)
   const provider = providers.find(p => p.id === selected)
-  const fields = speechFields(selected, kind)
+  const fields = speechFields(selected, kind, config)
   const shown = (key: string) => values[key] ?? fieldText(config, key)
   const changed = fields.filter(f => f.key in values && values[f.key]!.trim() !== fieldText(config, f.key).trim())
   const problem = fields.map(f => fieldProblem(f, shown(f.key))).find(Boolean) ?? null

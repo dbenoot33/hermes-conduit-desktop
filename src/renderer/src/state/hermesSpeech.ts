@@ -85,8 +85,14 @@ export function providerName(id: string, kind: SpeechKind): string {
   )
 }
 
-/** The provider Hermes uses when none is set: Local Whisper, and Edge's free voices. */
-export const selectedProvider = (kind: SpeechKind, config: unknown): string => text(valueAt(config, `${kind}.provider`)) || (kind === 'stt' ? 'local' : 'edge')
+/**
+ * The provider set, as Hermes reads it: tts.provider in lower case (XAI is
+ * xai), stt.provider as written. With none, Local Whisper and Edge's free voices.
+ */
+export function selectedProvider(kind: SpeechKind, config: unknown): string {
+  const set = text(valueAt(config, `${kind}.provider`))
+  return kind === 'stt' ? set || 'local' : set.toLowerCase() || 'edge'
+}
 
 /** A toolset row's provider id, as Hermes writes it into the config (the phone's providerID). */
 export function rowProviderId(row: Row, kind: SpeechKind): string | null {
@@ -185,6 +191,7 @@ const STT_MODELS: Record<string, string[]> = {
 STT_MODELS.nous = STT_MODELS.openai!
 const TTS_MODELS: Record<string, string[]> = { stepfun: ['stepaudio-2.5-tts'], xiaomi_mimo: ['mimo-v2.5-tts'] }
 const TTS_VOICES: Record<string, string[]> = {
+  edge: ['en-US-AriaNeural', 'en-US-JennyNeural', 'en-US-GuyNeural', 'en-GB-SoniaNeural', 'en-GB-RyanNeural', 'en-AU-NatashaNeural'],
   openai: ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse'],
   xiaomi_mimo: ['mimo_default', '冰糖', '茉莉', '苏打', '白桦', 'Mia', 'Chloe', 'Milo', 'Dean']
 }
@@ -194,12 +201,48 @@ const endpointHelp = (provider: string) =>
   t('Optional {provider}-compatible speech endpoint Hermes should call (for example https://your-host/v1). Leave blank for the provider default. This does not change the server Conduit connects to.', { provider })
 
 /**
+ * The settings Hermes reads for each of its built-in voices, in the order
+ * shown (the phone's builtInSpeechKeys). A key it doesn't read saves and does
+ * nothing, so none is offered (hermes-conduit issue 5525). OpenAI and
+ * ElevenLabs have their own fields; one not listed is a plugin's or a command.
+ */
+const BUILT_IN_SPEECH_KEYS = new Map<string, string[]>([
+  ['edge', ['voice']],
+  ['xai', ['voice_id', 'language']],
+  ['mistral', ['model', 'voice_id']],
+  ['minimax', ['model', 'voice_id']],
+  ['gemini', ['model', 'voice']],
+  ['deepinfra', ['model', 'voice']],
+  ['kittentts', ['model', 'voice']],
+  ['neutts', ['model']],
+  ['piper', ['voice']]
+])
+
+/** Names Hermes keeps for its own speech to text, which a command can't take. */
+const BUILT_IN_STT = new Set(['local', 'local_command', 'groq', 'openai', 'nous', 'mistral', 'xai', 'elevenlabs', 'deepinfra', 'gemini'])
+
+/**
+ * Where Hermes reads a provider that runs the user's own command:
+ * `<kind>.providers.<id>`, or `<kind>.<id>` without one there. Null for one
+ * that isn't a command.
+ */
+function commandRoot(id: string, kind: SpeechKind, config: unknown): string | null {
+  const section = object(object(config)?.[kind])
+  const named = object(object(section?.providers)?.[id])
+  const provider = named ?? object(section?.[id])
+  if (!text(provider?.command) || !['', 'command'].includes(text(provider?.type).toLowerCase())) return null
+  return named ? `${kind}.providers.${id}` : `${kind}.${id}`
+}
+
+/**
  * A provider's settings, with the keys Hermes reads (the phone's typedFields):
  * the managed Nous route shares OpenAI's section, and ElevenLabs' voice is
  * keyed by its id. A blank value takes the key out, so Hermes' default applies.
  */
-export function speechFields(id: string, kind: SpeechKind): SpeechField[] {
-  const root = `${kind}.${id === 'nous' ? 'openai' : id}`
+export function speechFields(id: string, kind: SpeechKind, config?: unknown): SpeechField[] {
+  const builtIn = kind === 'stt' ? BUILT_IN_STT.has(id) : BUILT_IN_SPEECH_KEYS.has(id) || ['openai', 'nous', 'elevenlabs'].includes(id)
+  const command = builtIn ? null : commandRoot(id, kind, config)
+  const root = command ?? `${kind}.${id === 'nous' ? 'openai' : id}`
   const model = (key: string, suggestions?: string[]): SpeechField => ({ key, label: t('Model'), help: t('You can enter any installed model identifier.'), suggestions })
   if (kind === 'tts' && id === 'elevenlabs')
     return [
@@ -207,21 +250,26 @@ export function speechFields(id: string, kind: SpeechKind): SpeechField[] {
       model('tts.elevenlabs.model_id'),
       { key: 'tts.elevenlabs.base_url', label: t('Base URL'), help: endpointHelp('ElevenLabs') }
     ]
-  if (kind === 'tts' && id === 'edge')
-    return [
-      {
-        key: 'tts.edge.voice',
-        label: t('Voice ID'),
-        help: t('Built-in voices are suggestions; custom voice IDs remain supported.'),
-        suggestions: ['en-US-AriaNeural', 'en-US-JennyNeural', 'en-US-GuyNeural', 'en-GB-SoniaNeural', 'en-GB-RyanNeural', 'en-AU-NatashaNeural']
-      }
-    ]
+  const voice = (key: string): SpeechField => ({
+    key: `${root}.${key}`,
+    label: t('Voice ID'),
+    help: t('Built-in voices are suggestions; custom voice IDs remain supported.'),
+    suggestions: TTS_VOICES[id]
+  })
+  const speechKeys = kind === 'tts' ? (command ? ['model', 'voice'] : BUILT_IN_SPEECH_KEYS.get(id)) : undefined
+  if (speechKeys)
+    return speechKeys.map(key => {
+      if (key === 'model') return model(`${root}.model`)
+      // xAI's: left out, Hermes speaks English rather than detecting.
+      if (key === 'language') return { key: `${root}.language`, label: t('Language'), help: t('A language code such as en or pt-BR, or auto to detect it. Leave blank for English.') }
+      return voice(key)
+    })
   const fields: SpeechField[] = [
     model(`${root}.${kind === 'stt' && id === 'elevenlabs' ? 'model_id' : 'model'}`, kind === 'stt' ? STT_MODELS[id] : TTS_MODELS[id]),
     { key: `${root}.language`, label: t('Language'), help: t('Leave blank for automatic language detection.') }
   ]
   if (kind === 'tts') {
-    fields.push({ key: `${root}.voice`, label: t('Voice ID'), help: t('Built-in voices are suggestions; custom voice IDs remain supported.'), suggestions: TTS_VOICES[id] })
+    fields.push(voice('voice'))
     // OpenAI's own speech leaves its address to the OpenAI-compatible
     // service, the one place another server is set (hermes-conduit#3724).
     if (id === 'openai' || id === 'nous') fields.push({ key: `${root}.speed`, label: t('Speed'), help: t('Speech rate, from 0.25 to 4. Leave blank for normal speed.'), range: [0.25, 4] })
