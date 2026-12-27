@@ -72,4 +72,15 @@ describe('the tasks waiting in Blocked', () => {
     await act(async () => late(boards(0)))
     expect(count).toBe(2)
   })
+
+  it('reads nothing while the window is hidden, and at once when it’s back', async () => {
+    read.mockResolvedValue(boards(1))
+    await show('https://f')
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    await pass(BLOCKED_POLL_MS * 3)
+    expect(read).toHaveBeenCalledTimes(1)
+    visibility.mockRestore()
+    await act(async () => void document.dispatchEvent(new Event('visibilitychange')))
+    expect(read).toHaveBeenCalledTimes(2)
+  })
 })

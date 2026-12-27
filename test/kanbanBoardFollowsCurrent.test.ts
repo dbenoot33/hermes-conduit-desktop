@@ -16,6 +16,8 @@ import type { LiveSocketEvent } from '../src/shared/ipc'
 type Outcome = { ok: true; result: unknown } | { ok: false; error: string }
 let current = 'seabag'
 let boardsReads = 0
+/** What the board shown has in Blocked. */
+let blockedTasks: { id: string; title: string }[] = []
 /** The next boards reads fail this many times, as a blip would. */
 let boardsFails = 0
 /** The board read carries `latest_event_id`, so the live stream opens. */
@@ -38,6 +40,7 @@ const board = () => ({
             ? [{ id: 'b', title: 'Task b', assignee: 'atlas' }]
             : [{ id: 'c', title: 'Task c', assignee: 'work' }]
     },
+    { name: 'blocked', tasks: blockedTasks },
     { name: 'done', tasks: [] }
   ],
   assignees: current === 'seabag' ? ['work'] : current === 'other' ? ['atlas'] : ['work'],
@@ -85,6 +88,7 @@ beforeEach(() => {
   localStorage.clear()
   current = 'seabag'
   boardsReads = 0
+  blockedTasks = []
   boardsFails = 0
   liveBoard = false
   heldBoards = null
@@ -118,6 +122,25 @@ describe('a task blocked on another board (hermes-conduit issue 5543)', () => {
     expect(blocked()).toEqual([undefined, undefined, undefined])
     act(() => noteBlockedTasks('blocked-1', [{ slug: 'other', name: 'Other', total: 1, current: false, blocked: 1 }]))
     expect(blocked()).toEqual([undefined, 1, undefined])
+    hook.unmount()
+  })
+
+  it('asks for the counts at once when a task goes into Blocked on the board shown, and only then', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem('conduit.kanbanBoard', 'seabag')
+    setKanbanHost('blocked-2')
+    const hook = renderHook(() => useKanban(true, true), undefined)
+    await settle()
+    const before = boardsReads
+    // A change that leaves Blocked alone asks for nothing.
+    current = 'other'
+    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await settle()
+    expect(boardsReads).toBe(before)
+    blockedTasks = [{ id: 'z', title: 'Task z' }]
+    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await settle()
+    expect(boardsReads).toBe(before + 1)
     hook.unmount()
   })
 })
@@ -422,6 +445,40 @@ describe('the board another client makes current, drawn (desktop#1135)', () => {
     expect(who(element)).toContain('Anyone')
     expect(laneNames(element)).toEqual(['To Do'])
     expect(element.querySelector('section.lane[aria-label="To Do"] button.card')?.textContent).toContain('Task b')
+    act(() => root.unmount())
+    element.remove()
+  })
+
+  it('leads from the rail’s dot to a task blocked on another board: a dot on the picker, not for the board shown', async () => {
+    const { noteBlockedTasks } = await import('../src/renderer/src/state/blockedTasks')
+    setKanbanHost('blocked-drawn')
+    const { element, root } = await draw()
+    const row = (slug: string, blocked: number) => ({ slug, name: slug, total: 1, current: false, blocked })
+    const picker = () => element.querySelector('.board-picker:not(.board-who)')
+    const named = () => element.querySelector('[aria-label="Board, 2 blocked"]')
+    act(() => noteBlockedTasks('blocked-drawn', [row('seabag', 1)]))
+    expect(picker()?.querySelector('.wait-dot')).toBeNull()
+    act(() => noteBlockedTasks('blocked-drawn', [row('seabag', 1), row('other', 2)]))
+    expect(picker()?.querySelector('.wait-dot')).not.toBeNull()
+    expect(named()).not.toBeNull()
+    act(() => root.unmount())
+    element.remove()
+  })
+
+  it('carries the rail’s dot on Tasks’ Board tab while Scheduled shows', async () => {
+    const path = '../src/renderer/src/components/Tasks.tsx'
+    const { Tasks } = (await import(/* @vite-ignore */ path)) as { Tasks: unknown }
+    const element = document.createElement('div')
+    document.body.append(element)
+    const root = createRoot(element)
+    const tab = (name: string) => [...element.querySelectorAll<HTMLElement>('[role="tab"]')].find(b => b.textContent === name)!
+    act(() => root.render(createElement(Tasks as never, { blockedTasks: 2, connected: false, bots: [], profile: null, onProfile: () => {}, onOpenRun: () => {} } as never)))
+    await settle()
+    expect(tab('Board').querySelector('.wait-dot')).toBeNull()
+    act(() => tab('Scheduled').click())
+    await settle()
+    expect(tab('Board').querySelector('.wait-dot')).not.toBeNull()
+    expect(tab('Board').getAttribute('aria-label')).toBe('Board, 2 blocked')
     act(() => root.unmount())
     element.remove()
   })

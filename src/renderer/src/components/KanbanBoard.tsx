@@ -69,7 +69,7 @@ export function KanbanBoard({ connected, bots: ownBots, tiles = [], hostBadge, s
   const shownBoard = shownList?.boards.find(row => (kanban.slug ? row.slug === kanban.slug : row.current))
   const shownBadge = kanban.lists.length > 1 ? (hostBadge?.(kanban.host) ?? null) : null
   // Tasks in Blocked on this dashboard's boards other than the one shown.
-  const blockedElsewhere = (kanban.lists[0]?.boards ?? []).reduce((sum, row) => sum + (kanban.host || row !== shownBoard ? (row.blocked ?? 0) : 0), 0)
+  const blockedElsewhere = (kanban.lists[0]?.boards ?? []).reduce((sum, row) => sum + (row !== shownBoard ? (row.blocked ?? 0) : 0), 0)
   // A far board's people are its own dashboard's profiles.
   const bots = useMemo(
     () => (kanban.host ? tiles.filter(tile => !tile.own && tile.host === kanban.host).map(tile => tile.bot) : ownBots),
