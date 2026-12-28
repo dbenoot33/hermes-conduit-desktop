@@ -38,4 +38,23 @@ describe('text size and pane width', () => {
     }
     expect(offenders).toEqual([])
   })
+
+  it('gives the message box less of a short window as its words grow, so the queue and the chat keep their room', () => {
+    const rule = (selector: string) => {
+      const at = css.lastIndexOf(`\n${selector} {`)
+      expect(at, selector).toBeGreaterThan(-1)
+      return css.slice(at, css.indexOf('}', at))
+    }
+    const cap = 'max-height: calc(min(240px, 50vh / var(--chat-scale, 1)) / var(--chat-scale, 1))'
+    expect(rule('.composer textarea')).toContain(cap)
+    expect(rule('.queue-row.editing textarea')).toContain(cap)
+    // Quick Ask's window is as tall as its field needs, so half of it can't be the cap.
+    expect(rule('.quick .composer textarea')).toContain('max-height: 240px')
+  })
+
+  it('takes the setting in every page that draws a chat outside the main one', () => {
+    // A group chat docked from another dashboard kept 100%, sent messages included.
+    for (const page of ['ChatWindow', 'DockedRoom'])
+      expect(readFileSync(join(__dirname, `../src/renderer/src/components/${page}.tsx`), 'utf8'), page).toMatch(/^ {2}useWindowChatScale\(\)$/m)
+  })
 })

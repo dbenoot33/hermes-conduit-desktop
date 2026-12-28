@@ -1,5 +1,5 @@
-import { drawChatScale } from '../state/chatScale'
-import { applyScale, nextScale, readScale, scaleFromStorage, scaleStep, shortcutFor, wheelSteps } from '../state/shortcuts'
+import { useWindowChatScale } from '../state/useWindowChatScale'
+import { shortcutFor } from '../state/shortcuts'
 import { pressRecord } from '../state/recordKey'
 import { useEffect, useState } from 'react'
 import type { ChatWindowRequest, ConnectionStatus } from '@shared/ipc'
@@ -44,48 +44,7 @@ import { useWindowPlugins } from '../state/windowPlugins'
  */
 export function ChatWindow({ chat: request }: { chat: ChatWindowRequest }) {
   const [status, setStatus] = useState<ConnectionStatus | null>(null)
-  // The chat's text size, the one setting every window shares: its keys work here too, and a change made
-  // in another window shows here (desktop#449).
-  useEffect(() => {
-    let scale = readScale()
-    drawChatScale(scale)
-    const step = (by: -1 | 0 | 1 | null) => {
-      // Docked in the main window too: keys pressed in the pane never reach that window's page, and the
-      // size it writes reaches every window.
-      if (by === null) return false
-      scale = nextScale(scale, by)
-      applyScale(scale)
-      return true
-    }
-    const mac = window.conduit.platform === 'darwin'
-    const onKey = (event: KeyboardEvent) => {
-      // On a Mac the View menu's own keys arrive as its commands.
-      if (!mac && step(scaleStep(shortcutFor(event, false)))) event.preventDefault()
-    }
-    const follow = (event: StorageEvent) => {
-      const next = scaleFromStorage(event)
-      if (next === null) return
-      scale = next
-      drawChatScale(next)
-    }
-    const read = wheelSteps()
-    const onWheel = (event: WheelEvent) => {
-      const by = read(event)
-      if (by === null) return
-      event.preventDefault()
-      if (by) step(by)
-    }
-    window.addEventListener('keydown', onKey)
-    window.addEventListener('wheel', onWheel, { passive: false })
-    window.addEventListener('storage', follow)
-    const offMenu = window.conduit.onMenu(action => void step(scaleStep(action)))
-    return () => {
-      window.removeEventListener('keydown', onKey)
-      window.removeEventListener('wheel', onWheel)
-      window.removeEventListener('storage', follow)
-      offMenu()
-    }
-  }, [request.docked])
+  useWindowChatScale()
   // ⌘⇧R, Ctrl+Shift+R off a Mac, records in this chat's composer (issue 1173): docked, the main window passes it on.
   useEffect(() => {
     const mac = window.conduit.platform === 'darwin'

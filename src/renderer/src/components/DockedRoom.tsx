@@ -10,6 +10,7 @@ import { openRoomChatHere } from '../state/roomChatOpen'
 import { setAvatarHost, useBots } from '../state/useBots'
 import { setPictureHost } from '../state/gatewayPictures'
 import { useRooms } from '../state/useGroups'
+import { useWindowChatScale } from '../state/useWindowChatScale'
 import { useRoomInvites } from '../state/useRoomInvites'
 import { useRoomCopies } from '../state/useRoomCopies'
 import { useRoomLooks } from '../state/useRoomLooks'
@@ -26,6 +27,7 @@ import { WEBVIEW_POPUPS } from '../state/webviewPopups'
  * left in its message box.
  */
 export function DockedRoom({ request }: { request: DockedRoomRequest }) {
+  useWindowChatScale()
   const [status, setStatus] = useState<ConnectionStatus | null>(null)
   useEffect(() => {
     const off = window.conduit.onStatus(setStatus)

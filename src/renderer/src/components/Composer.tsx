@@ -1,5 +1,4 @@
 import type { PlanAlert } from '../state/planLimits'
-import { chatScaleNow } from '../state/chatScale'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type KeyboardEvent, type RefObject } from 'react'
 import type { ContextWindow } from '../state/context'
 import { Icon } from './icons'
@@ -489,13 +488,13 @@ export function Composer({
     requestAnimationFrame(() => el.setSelectionRange(el.value.length, el.value.length))
   }, [quote])
 
-  // Tall enough for its lines, up to 240 px of the window at any text size. Chromium gives scrollHeight and
+  // Tall enough for its lines, up to the most app.css gives it at any text size. Chromium gives scrollHeight and
   // clientWidth in the field's own pixels, before its zoom, as `height` is: two lines are 40 at 80% and at 170%.
   const fitField = useRef(() => {
     const el = area.current
     if (!el) return
     el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, 240 / chatScaleNow())}px`
+    el.style.height = `${el.scrollHeight}px`
   })
   useEffect(() => fitField.current(), [text])
   // Another text size, or a pane of another width, wraps the lines anew.
@@ -507,6 +506,8 @@ export function Composer({
       if (el.clientWidth === width) return
       width = el.clientWidth
       fitField.current()
+      // Someone typing at the end of a draft that outgrew its box still sees where they are.
+      if (document.activeElement === el && el.selectionEnd === el.value.length) el.scrollTop = el.scrollHeight
     })
     watch.observe(el)
     return () => watch.disconnect()
@@ -933,6 +934,9 @@ export function Composer({
   busyOfferedRef.current = busyOffered
   // What a plain send does here. Files wait their turn unless they can stop the reply.
   const plainMode: BusyMode | undefined = busyOffered || (hasFiles && !!chooseBusyMode && running && canSend) ? (hasFiles && !(filesInterrupt && busyMode === 'interrupt') ? 'queue' : busyMode) : undefined
+  const hint = plainMode ? `${t('Sends as {mode}', { mode: busyModeName(plainMode) })} · ${t('Esc stops')}` : running ? t('Esc stops') : enterSends ? t('Enter sends · Shift Enter new line') : onMac() ? t('⌘ Enter sends · Enter new line') : t('Ctrl Enter sends · Enter new line')
+  // Its words change with the draft while a bot works, and a longer one pushed Send out of the box.
+  useLayoutEffect(fold, [fold, hint])
   // Hermes pauses the chat's goal for words the running turn takes in, steered or redirected (`pause_interrupted_goal`,
   // Hermes 1.0.8+; an older one doesn't, hence "can"). Queued words, and files, run as a turn of their own and the goal
   // goes on after it. `hermes dashboard` (no `filesInterrupt`) never pauses it.
@@ -2025,7 +2029,7 @@ export function Composer({
             </span>
           ) : null}
           <PluginComposerSlot slot="actions" />
-          <span className="hint">{plainMode ? `${t('Sends as {mode}', { mode: busyModeName(plainMode) })} · ${t('Esc stops')}` : running ? t('Esc stops') : enterSends ? t('Enter sends · Shift Enter new line') : onMac() ? t('⌘ Enter sends · Enter new line') : t('Ctrl Enter sends · Enter new line')}</span>
+          <span className="hint">{hint}</span>
           {running && !hasContent && !dictating ? (
             <button className="send stop" aria-label={t('Stop')} title={t('Stop')} data-tip-keys={stopKeys(onMac()).join(' ')} onClick={onStop}>
               <Icon name="stop" />
