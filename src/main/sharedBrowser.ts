@@ -82,6 +82,8 @@ interface Tab {
   /** The page that didn't open over its certificate, for the user's Open Anyway. */
   untrusted?: UntrustedPage
   byBot: boolean
+  /** The tab whose page opened this one's window: a page that closes itself gives way to it. */
+  openedBy?: string
   /** Where the bot's pointer was left on this tab's page. */
   pointer?: { x: number; y: number; placed: boolean }
   /** The bot's own input is going in now: it isn't the user's. */
@@ -606,8 +608,8 @@ export class SharedBrowser {
     const onTop = space.attached?.tabId === tab.id && space.still !== tab.id
     const under = space.beneath?.tabId === tab.id && space.beneath.shown
     if (!onTop && !under) return null
-    const contents = view.webContents
-    if (contents.isDestroyed()) return null
+    const contents = livePage(view)
+    if (!contents) return null
     const window = (onTop ? space.attached : space.beneath)!.window
     const document = tab.document
     const loadsAtOpen = tab.loads ?? 0
@@ -971,28 +973,39 @@ export class SharedBrowser {
   }
 
   close(key: string, tabId: string): void {
+    this.closeTab(key, tabId, false)
+  }
+
+  /**
+   * `byPage`: the page closed itself (window.close), as a sign-in's popup does when it's done. The page that opened it
+   * comes back, for the user if they were on it and for the bot if it was the bot's: never the tab the user is on.
+   */
+  private closeTab(key: string, tabId: string, byPage: boolean): void {
     const space = this.spaces.get(key)
     const tab = space && this.tab(space, tabId)
     if (!space || !tab) return
-    const next = tabAfterClose(space.tabs.map(other => other.id), tab.id, space.activeId)
+    const opener = byPage ? this.tab(space, tab.openedBy) : null
+    const wasBots = space.botTabId === tab.id
+    const next = opener && space.activeId === tab.id ? opener.id : tabAfterClose(space.tabs.map(other => other.id), tab.id, space.activeId)
+    // Off its window while it's still a tab: the window's page is looked up by it.
+    this.dropView(space, tab)
     space.tabs = space.tabs.filter(other => other !== tab)
     space.activeId = next
-    this.dropView(space, tab)
+    if (opener && wasBots) space.botTabId = opener.id
     this.place(space)
     this.changed(space)
     this.deps.onPageChanged?.(key)
   }
 
   private dropView(space: Workspace, tab: Tab): void {
+    if (space.attached?.tabId === tab.id) this.detachTop(space)
+    if (space.beneath?.tabId === tab.id) this.detachBeneath(space)
     const view = tab.view
     tab.view = null
     if (!view) return
-    if (space.attached?.tabId === tab.id) this.detachTop(space)
-    if (space.beneath?.tabId === tab.id) this.detachBeneath(space)
     if (space.botTabId === tab.id) space.botTabId = null
     if (space.botTabsNext?.includes(tab.id)) space.botTabsNext = space.botTabsNext.filter(id => id !== tab.id)
-    const contents = view.webContents
-    if (!contents.isDestroyed()) contents.close()
+    livePage(view)?.close()
   }
 
   /**
@@ -1021,7 +1034,7 @@ export class SharedBrowser {
   }
 
   private ensureView(space: Workspace, tab: Tab): WebContentsView {
-    if (tab.view && !tab.view.webContents.isDestroyed()) return tab.view
+    if (tab.view && livePage(tab.view)) return tab.view
     const view = new WebContentsView({
       webPreferences: {
         session: this.session(space.key),
@@ -1050,6 +1063,7 @@ export class SharedBrowser {
 
   /** What a tab's page tells its tab, where it may go, and what it may open. */
   private wire(space: Workspace, tab: Tab, contents: WebContents): void {
+    const view = tab.view
     const alive = () => space.tabs.includes(tab) && tab.view?.webContents === contents
     const go = (url: string, event: { preventDefault(): void }) => {
       // A page Hermes drew may load itself again (its own Refresh); it goes to no other page of the app's.
@@ -1071,7 +1085,7 @@ export class SharedBrowser {
         outlivesOpener: true,
         overrideBrowserWindowOptions: { webPreferences: { focusOnNavigation: false } },
         createWindow: options => {
-          const opened: Tab = { id: randomUUID(), view: null, url: url === 'about:blank' ? '' : url, title: '', loading: true, byBot: tab.byBot }
+          const opened: Tab = { id: randomUUID(), view: null, url: url === 'about:blank' ? '' : url, title: '', loading: true, byBot: tab.byBot, openedBy: tab.id }
           // The page Chromium made for the popup (options.webContents) is the tab's: it keeps its opener.
           const view = new WebContentsView(options as Electron.WebContentsViewConstructorOptions)
           view.setBackgroundColor('#ffffff')
@@ -1245,8 +1259,9 @@ export class SharedBrowser {
     contents.on('destroyed', () => {
       this.traffic.forget(contentsId)
       this.googlePages.gone(contentsId)
-      // A page that closed itself (window.close) takes its tab with it.
-      if (alive()) this.close(space.key, tab.id)
+      // A page that closed itself (window.close) takes its tab with it. The view has let go of its page by now
+      // (`livePage`), so it's the view that says the tab is still this page's, not `alive` (desktop issue 2651).
+      if (view && tab.view === view) this.closeTab(space.key, tab.id, true)
     })
     contents.on('before-input-event', (event, input) => {
       // The bot's own keys aren't the user's, and aren't the browser's shortcuts.
@@ -1334,7 +1349,7 @@ export class SharedBrowser {
   focusRequests: ((contentsId: number, key: string) => void) | null = null
 
   private focusPage(space: Workspace, tab: Tab): void {
-    if (space.attached?.tabId === tab.id) tab.view?.webContents.focus()
+    if (space.attached?.tabId === tab.id) livePage(tab.view)?.focus()
   }
 
   private pageMenu(space: Workspace, tab: Tab, contents: WebContents, params: Electron.ContextMenuParams): void {
@@ -1478,7 +1493,7 @@ export class SharedBrowser {
     if (!beneath) return
     const view = this.tab(space, beneath.tabId)?.view
     // Back to a browser's own rule once it's no longer the bot's page under another.
-    if (view && !view.webContents.isDestroyed()) view.webContents.setBackgroundThrottling(true)
+    livePage(view)?.setBackgroundThrottling(true)
     if (view && !beneath.window.isDestroyed()) {
       try {
         beneath.window.contentView.removeChildView(view)
@@ -1805,6 +1820,12 @@ export function pageBounds(
   const height = Math.round(bottom) - Math.round(top)
   if (width < 1 || height < 1) return null
   return { x: Math.round(left), y: Math.round(top), width, height }
+}
+
+/** A view's page while it has one: Electron's types say it always does, but the view of a page that closed has none. */
+function livePage(view: WebContentsView | null | undefined): WebContents | null {
+  const contents = view?.webContents as WebContents | undefined
+  return contents && !contents.isDestroyed() ? contents : null
 }
 
 function windowOf(contentsId: number): BrowserWindow | null {
