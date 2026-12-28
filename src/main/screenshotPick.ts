@@ -227,7 +227,8 @@ async function coveredPick(asking: BrowserWindow | null): Promise<ScreenshotPick
 async function openWindows(covers: BrowserWindow[]): Promise<DesktopCapturerSource[]> {
   const own = new Set(covers.filter(cover => !cover.isDestroyed()).map(cover => cover.getMediaSourceId()))
   const sources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: LIST_SIZE })
-  return sources.filter(source => !own.has(source.id) && source.name !== OWN_TITLES[0] && !source.thumbnail.isEmpty())
+  // A window with no name is a helper of some app's, not one to pick.
+  return sources.filter(source => !own.has(source.id) && !!source.name.trim() && source.name !== OWN_TITLES[0] && !source.thumbnail.isEmpty())
 }
 
 /** One window at full size: the one listed, or on Wayland the one picked in the system's dialog. */
