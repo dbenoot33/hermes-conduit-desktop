@@ -2049,6 +2049,9 @@ describe('a dashboard signed in through the sign-in window', () => {
     // Live dictation's socket, Hermes' own, opens the same way (liveDictation.ts); other core routes don't.
     await h.connection.openSocket('/api/audio/transcribe-stream', { profile: 'furina' })
     expect(h.sockets[2]!.url).toBe('wss://hermes.example.com/api/audio/transcribe-stream?ticket=tk&profile=furina')
+    // So does Hermes' streamed speech, which a Classic call speaks with (hermesSpeechStream.ts).
+    await h.connection.openSocket('/api/audio/speak-stream', { profile: 'furina' })
+    expect(h.sockets[3]!.url).toBe('wss://hermes.example.com/api/audio/speak-stream?ticket=tk&profile=furina')
     await expect(h.connection.openSocket('/api/ws')).rejects.toThrow('Only plugin sockets can be opened.')
     await h.connection.http('GET', '/api/x')
     expect(h.seen.at(-1)!.headers.has('x-hermes-session-token')).toBe(false)

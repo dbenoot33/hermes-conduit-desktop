@@ -1,4 +1,4 @@
-import type { TranscriptItem, TurnEnd } from './transcript'
+import { startsTurn, type TranscriptItem, type TurnEnd } from './transcript'
 
 /** How a turn ended: `self` when Hermes started it itself, `reply` what it then said, if it finished and said anything. */
 export interface EndedTurn {
@@ -34,6 +34,16 @@ export class SelfStartedTurns {
     }
     while (items[at + 1] && items[at + 1]!.kind !== 'user') at++
     this.cursor = items[at]?.key ?? null
+  }
+
+  /**
+   * The message the running turn answers, by its row's key: null when Hermes started the turn itself (one still
+   * waiting its turn behind it doesn't count), or when who did can't be told.
+   */
+  asker(items: readonly TranscriptItem[]): string | null {
+    const at = this.at(items)
+    if (at === null || this.joined) return null
+    return items.slice(at + 1).findLast(startsTurn)?.key ?? null
   }
 
   /** A turn ended, with the chat's rows as they are now. */

@@ -47,6 +47,7 @@ import {
   type AppIconChoice,
   type HotkeyName,
   type PcRequest,
+  SPEAK_STREAM_SOCKET_PATH,
   TRANSCRIBE_SOCKET_PATH
 } from '../shared/ipc'
 import { probeHost, sameCertificateAddress } from './auth'
@@ -2510,7 +2511,7 @@ function registerIpc(): void {
   /** Each live socket's way to end itself when it stops taking frames. */
   const liveStalls = new Map<string, () => void>()
   const liveUplinks = new Map<string, LiveUplink>()
-  /** The live dictation sockets' keepalive pings (liveKeepalive.ts). */
+  /** The live dictation and streamed speech sockets' keepalive pings (liveKeepalive.ts). */
   const liveKeepalives = new Map<string, Keepalive>()
   // The ws library hands over a Buffer, an ArrayBuffer or a list of Buffers.
   const binaryFrame = (data: unknown): Uint8Array =>
@@ -2586,7 +2587,7 @@ function registerIpc(): void {
       socket.close(STALLED_CLOSE_CODE, STALLED_REASON)
       report({ id, type: 'close', code: STALLED_CLOSE_CODE, reason: STALLED_REASON })
     })
-    // A path that died without a close: the dictation hears it closed and uploads its recording.
+    // A path that died without a close: the dictation hears it closed and uploads its recording, a spoken reply ends.
     if (pinged) liveKeepalives.set(id, keepAlive(socket as unknown as Pingable, () => liveStalls.get(id)?.()))
     return id
   }
@@ -2606,7 +2607,9 @@ function registerIpc(): void {
         endSocket(socket, PAGE_RELOADED)
         throw hostNotShown()
       }
-      return { ok: true, id: keepLive(event.sender, socket, false, path === TRANSCRIBE_SOCKET_PATH) }
+      // Hermes' speech comes back as binary PCM. Both of its voice sockets can go quiet for a while, so they're pinged.
+      const speech = path === SPEAK_STREAM_SOCKET_PATH
+      return { ok: true, id: keepLive(event.sender, socket, speech, speech || path === TRANSCRIBE_SOCKET_PATH) }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }

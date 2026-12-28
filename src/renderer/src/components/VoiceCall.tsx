@@ -8,6 +8,8 @@ import { MAX_TURN_S, callStep, type CallPhase } from '../state/call'
 import { CallLevelBars } from './CallLevelBars'
 import { speechOutput } from '../state/speechOutput'
 import { speakHere } from '../state/speechServerSpeech'
+import { hermesSpeech } from '../state/hermesSpeechStream'
+import { ReplySpeech, replyParts } from '../state/replySpeech'
 import { afterReply, continuousConversation, isClassicEndCommand, pushToTalk, turnPauseMs } from '../state/classicVoice'
 import { spokenBrief, type CallBrief } from '../state/callBrief'
 import { SelfStartedTurns } from '../state/selfStartedTurns'
@@ -59,9 +61,9 @@ const MAX_WAITING_REPLIES = 3
 /**
  * Calls `onEnd` as each turn Hermes started itself in `chat` ends, with its reply (null when it was stopped, failed or
  * said nothing) and the chat's count of finished turns. Keep it above any effect that takes a turn's end for the
- * answer to a request: effects run in order.
+ * answer to a request: effects run in order. Answers which message the running turn is for (SelfStartedTurns.asker).
  */
-function useSelfStartedTurns(chat: CallTurns | undefined, onEnd: (reply: string | null, count: number) => void) {
+function useSelfStartedTurns(chat: CallTurns | undefined, onEnd: (reply: string | null, count: number) => void): () => string | null {
   const turns = useRef<SelfStartedTurns | null>(null)
   const counted = useRef(0)
   /** A turn's end shows before it's counted: until then its rows aren't idle ones. */
@@ -87,12 +89,13 @@ function useSelfStartedTurns(chat: CallTurns | undefined, onEnd: (reply: string 
     if (chat.running) open.current = true
     else if (!open.current) turns.current.idle(chat.items)
   }, [chat?.items, chat?.running, chat?.turnsDone, chat?.loading])
+  return () => (chat && turns.current ? turns.current.asker(chat.items) : null)
 }
 
 /**
  * A Classic voice call in the open chat, as the phone's Classic mode: it
  * listens until you stop talking, sends what Hermes heard as your message,
- * and speaks the reply with Hermes' voice, then listens again. Every turn is
+ * and speaks the reply with Hermes' voice as it's written, then listens again. Every turn is
  * the chat's own, typed or spoken. With push to talk on, a turn is the
  * microphone button held down; with Continuous Conversation off, the call
  * waits after each reply for you to start the next turn (classicVoice.ts).
@@ -111,6 +114,12 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, home,
   const audio = useRef<HTMLAudioElement | null>(null)
   /** Stops this computer's voice while it speaks a reply. */
   const stopComputer = useRef<(() => void) | null>(null)
+  /** The reply Hermes speaks as it's written, and the message it answers. */
+  const live = useRef<{ speech: ReplySpeech; asker: string } | null>(null)
+  /** The finished reply, for a Hermes that couldn't stream it. */
+  const whole = useRef<() => void>(() => undefined)
+  /** Interrupt stopped a turn still running: its end answers nothing said since. */
+  const abandoned = useRef(false)
   const ended = useRef(false)
   // All finish paths (mic opening after release, release itself and the
   // length cap) must claim the same recording before awaiting stop().
@@ -283,6 +292,8 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, home,
     const stop = stopComputer.current
     stopComputer.current = null
     stop?.()
+    live.current?.speech.stop()
+    live.current = null
   }
 
   /** Says `words` with the call's voice (a reply, or why Hermes called), then listens again or waits. */
@@ -329,15 +340,37 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, home,
       })
   }
 
+  /** Has Hermes speak the running reply as its words come (hermes-conduit-desktop issue 2527). */
+  function speakLive(asker: string) {
+    const mine = (then: () => void) => () => {
+      if (!ended.current && live.current?.speech === speech) then()
+    }
+    const speech = new ReplySpeech({
+      open: onSpeaking => hermesSpeech({ profile, onSpeaking }),
+      speaking: mine(() => setPhase('speaking')),
+      waiting: mine(() => setPhase('thinking')),
+      failed: error => mine(() => setProblem(t("Hermes couldn't read this aloud: {error}", { error })))(),
+      finished: mine(() => {
+        live.current = null
+        next()
+      }),
+      unstreamed: mine(() => {
+        live.current = null
+        whole.current()
+      })
+    })
+    live.current = { speech, asker }
+  }
+
   const keepReply = (reply: string) => {
     waitingReplies.current = [...waitingReplies.current, reply].slice(-MAX_WAITING_REPLIES)
     setRepliesQueued(n => n + 1)
   }
-  useSelfStartedTurns(home, (reply, count) => {
+  const homeAsker = useSelfStartedTurns(home, (reply, count) => {
     if (!side) selfStarted.current = count
     if (reply) keepReply(reply)
   })
-  useSelfStartedTurns(side, (reply, count) => {
+  const sideAsker = useSelfStartedTurns(side, (reply, count) => {
     selfStarted.current = count
     if (reply) keepReply(reply)
   })
@@ -358,15 +391,53 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, home,
   sayWaitingNow.current = sayWaiting
   useEffect(sayWaiting, [phase, repliesQueued])
 
-  // The reply's turn ended: speak it, then listen.
+  // The chat that answers, which Hermes' voice speaks from while the reply is written.
+  const chat = side ?? home
   useEffect(() => {
-    if (phase !== 'thinking' || waitingFrom.current === null || turnsDone === waitingFrom.current || running) return
+    if (ended.current || !chat || !running || waitingFrom.current === null || turnsDone !== waitingFrom.current) return
+    if (!live.current) {
+      if (phase !== 'thinking' || briefOwed.current || abandoned.current || speechOutput(profile) !== 'hermes') return
+      const asker = side ? sideAsker() : homeAsker()
+      if (asker === null || !replyParts(chat.items, asker).length) return
+      speakLive(asker)
+    }
+    live.current!.speech.feed(replyParts(chat.items, live.current!.asker))
+  }, [chat?.items, running, turnsDone, phase])
+
+  // A turn Interrupt stopped has ended: the words said since are answered by a later one.
+  useEffect(() => {
+    if (!abandoned.current) return
+    abandoned.current = false
+    selfStarted.current = turnsDone
+  }, [turnsDone])
+
+  // The reply's turn ended: speak it (what's left of it, when it was spoken as it came), then listen.
+  useEffect(() => {
+    if ((phase !== 'thinking' && !live.current) || waitingFrom.current === null || turnsDone === waitingFrom.current || running) return
     // That turn was Hermes' own, its reply (if any) said later: the request's is still to come.
     if (selfStarted.current === turnsDone) {
       waitingFrom.current = turnsDone
       return
     }
     waitingFrom.current = null
+    whole.current = () => sayReply(lastReply, lastFailure)
+    const now = live.current
+    if (now?.speech.streams && chat?.turnEnd === 'cut') {
+      // Stopped or failed on the way: nothing more of it is said.
+      stopSpeech()
+      if (lastFailure?.trim()) setProblem(lastFailure.trim())
+      return next()
+    }
+    if (now) {
+      now.speech.feed(replyParts(chat?.items ?? [], now.asker), true)
+      if (live.current === now) setPhase('speaking')
+      return
+    }
+    whole.current()
+  }, [turnsDone, running, phase])
+
+  /** Says a finished reply in one go, why Hermes called first when that's still owed. */
+  function sayReply(lastReply: string | null, lastFailure: string | null | undefined) {
     const owed = briefOwed.current && brief ? spokenBrief(brief) : ''
     briefOwed.current = false
     const reply = spokenText(lastReply ?? '')
@@ -375,7 +446,7 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, home,
     if (!reply && lastFailure?.trim()) setProblem(lastFailure.trim())
     if (!words) return next()
     sayLine(words)
-  }, [turnsDone, running, phase])
+  }
 
   useEffect(() => {
     setStalled(false)
@@ -384,9 +455,24 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, home,
     return () => window.clearTimeout(timer)
   }, [phase, running])
 
+  /** Stops what's being said, and the turn still writing it; false when only words on the way to more work were, and that goes on. */
+  const cutSpeech = (): boolean => {
+    if (live.current && running) {
+      if (live.current.speech.onTheWay) {
+        live.current.speech.skip()
+        return false
+      }
+      abandoned.current = true
+      waitingFrom.current = null
+      onStop()
+    }
+    stopSpeech()
+    return true
+  }
+
   const interrupt = () => {
     if (phase === 'speaking') {
-      stopSpeech()
+      if (!cutSpeech()) return
       // Interrupting means you want to talk: listen now, unless muted or holding to talk.
       if (mutedNow.current) setPhase('muted')
       else if (holdToTalk) setPhase('ready')
@@ -423,7 +509,7 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, home,
   const press = () => {
     if (muted) return
     if (phase === 'speaking') {
-      stopSpeech()
+      if (!cutSpeech()) return
     } else if (phase !== 'ready' && phase !== 'failed') return
     holding.current = true
     setProblem(null)

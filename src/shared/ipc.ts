@@ -1291,13 +1291,16 @@ export const IPC = {
 export type LiveSocketEvent =
   | { id: string; type: 'open' }
   | { id: string; type: 'message'; data: string }
-  /** A binary socket's frame (a bot's screen stream). */
+  /** A binary socket's frame (a bot's screen stream, Hermes' speech). */
   | { id: string; type: 'binary'; data: Uint8Array }
   | { id: string; type: 'close'; code: number; reason: string }
   | { id: string; type: 'error'; message: string }
 
 /** Hermes' live speech to text, which every dictation streams to while it records (liveDictation.ts). */
 export const TRANSCRIBE_SOCKET_PATH = '/api/audio/transcribe-stream'
+
+/** Hermes' streamed speech, text in and PCM out, which speaks a Classic call's reply as it's written (hermesSpeechStream.ts). */
+export const SPEAK_STREAM_SOCKET_PATH = '/api/audio/speak-stream'
 
 /** The token routes whose minted socket the main process opens (Gemini Live's). */
 export const LIVE_TOKEN_PATHS = ['/api/plugins/conduit_push/gemini-live/token', '/api/plugins/conduit_push/qwen-live/token']
