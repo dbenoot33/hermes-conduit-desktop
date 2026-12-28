@@ -608,6 +608,8 @@ main[tabindex='-1']:focus-visible,
   position: sticky;
   bottom: 14px;
   height: 0;
+  /* A chat shorter than its pane: at the pane's bottom still, not under the last message. */
+  top: calc(100% - 14px);
   display: flex;
   justify-content: center;
   pointer-events: none;
@@ -631,6 +633,71 @@ main[tabindex='-1']:focus-visible,
 
 .jump-latest:hover {
   background: var(--accent-soft);
+}
+
+/* A slow read of the chat (JumpToLatest.tsx). */
+.chat-check-dot {
+  position: absolute;
+  bottom: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  animation: chat-check-in 0.2s ease-out both;
+}
+
+.chat-check-dot::after {
+  content: '';
+  position: absolute;
+  inset: 7px;
+  border-radius: 50%;
+  background: var(--text-3);
+  animation: chat-check-breathe 1.2s steps(18) infinite;
+}
+
+.chat-check-arc {
+  position: absolute;
+  inset: -4px;
+  pointer-events: none;
+  animation: chat-check-in 0.2s ease-out both;
+}
+
+.chat-check-arc::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid transparent;
+  border-top-color: var(--text-3);
+  border-radius: 50%;
+  animation: chat-check-turn 1.4s steps(42) infinite;
+}
+
+.chat-check-dot.going,
+.chat-check-arc.going {
+  animation: chat-check-out 0.2s ease-in both;
+}
+
+@keyframes chat-check-in {
+  from { opacity: 0; }
+}
+
+@keyframes chat-check-out {
+  to { opacity: 0; }
+}
+
+@keyframes chat-check-breathe {
+  0%, 100% { opacity: 0.45; transform: scale(0.6); }
+  50% { opacity: 1; transform: none; }
+}
+
+@keyframes chat-check-turn {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-check-dot::after,
+  .chat-check-arc::after { animation: none; }
 }
 
 .transcript-inner {
@@ -10591,6 +10658,31 @@ button.cap-row-text {
   min-width: 0;
 }
 .takeover-offer > button {
+  flex: none;
+}
+
+/* The open chat couldn't be read (ChatCheckLine.tsx). */
+.chat-check-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 auto 6px;
+  max-width: calc(100% - 24px);
+  padding: 4px 6px 4px 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  font-size: 13px;
+}
+.chat-check-line > svg {
+  flex: none;
+  color: var(--warning, var(--text-3));
+}
+.chat-check-line > span {
+  min-width: 0;
+}
+.chat-check-line > button {
   flex: none;
 }
 .plan-line {

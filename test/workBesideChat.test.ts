@@ -40,8 +40,14 @@ vi.mock('../src/renderer/src/state/usePredictions', () => ({
 }))
 vi.mock('../src/renderer/src/state/useBots', () => ({ useBots: () => ({ bots: chatState.bots, hidden: [] }) }))
 vi.mock('../src/renderer/src/components/BotsHome', () => ({ useReplyFace: () => null }))
-vi.mock('../src/renderer/src/state/useChat', () => ({
+const chatCheck = vi.hoisted(() => ({ current: null as null | import('../src/renderer/src/state/chatCheck').ChatCheck, again: vi.fn() }))
+vi.mock('../src/renderer/src/state/useChat', async () => {
+  const { ChatCheck } = await import('../src/renderer/src/state/chatCheck')
+  chatCheck.current = new ChatCheck()
+  return {
   useChat: () => ({
+    check: chatCheck.current,
+    checkAgain: chatCheck.again,
     transcriptStore: {},
     chat: { title: 'Fix the login', storedId: 's1', liveId: 'r1', model: 'gpt-5.5', context: chatState.context },
     loading: false,
@@ -83,7 +89,8 @@ vi.mock('../src/renderer/src/state/useChat', () => ({
     setFolder: vi.fn()
   }),
   sessionCreate: vi.fn()
-}))
+  }
+})
 vi.mock('../src/renderer/src/components/ModelPicker', async () => {
   const { createElement } = await import('react')
   return {
@@ -383,6 +390,12 @@ describe('the pane draws the same chat screen as the main column (Eric, 2026-12-
     expect(props.loadingOlder).toBe(false)
     // No 60-row cut: the pane keeps the chat's own state, paging through the transcript as the column does.
     expect(props.state).toBeUndefined()
+    act(() => root.unmount())
+  })
+
+  it('gives its transcript the reads’ mark', async () => {
+    const { root } = await draw({ onBack: vi.fn() })
+    expect(chatState.transcript.current!.check).toBe(chatCheck.current)
     act(() => root.unmount())
   })
 

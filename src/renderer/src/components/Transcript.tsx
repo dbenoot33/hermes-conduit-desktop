@@ -12,6 +12,7 @@ import type { PendingRequest } from '@shared/ipc'
 import { attributedState, type CoordinatorReceipt, editTurns, emptyTranscript, TAPBACKS, runningTurnStart, type Reaction, type ToolItem, type TranscriptItem, type TranscriptState, type HandoffItem, type WorkResultItem } from '../state/transcript'
 import { eventByline, type ConnectorEvent } from '../state/connectorEvents'
 import { useTranscript, type TranscriptStore } from '../state/transcriptStore'
+import { ChatCheck, useChatCheck, useChatCheckFailed } from '../state/chatCheck'
 import type { DelegationEntry } from '../state/timeline'
 import { ReplyAnnouncer } from './ReplyAnnouncer'
 import { ExpiredClarifyCard, RequestCard } from './RequestCard'
@@ -1850,22 +1851,30 @@ const JUMP_MS = 1500
  * streams, not the window around it (desktop#212). `switching`: the store
  * still holds the last chat's rows, which are never drawn as this one's (useChat).
  */
+/** A transcript whose reads nobody follows. */
+const NO_CHECK = new ChatCheck()
+
 export function LiveTranscript({
   store,
+  check = NO_CHECK,
   coordinatorRows,
   switching = false,
   ...props
-}: Omit<ComponentProps<typeof Transcript>, 'state'> & { store: TranscriptStore; coordinatorRows?: CoordinatorReceipt[]; switching?: boolean }) {
+}: Omit<ComponentProps<typeof Transcript>, 'state'> & { store: TranscriptStore; check?: ChatCheck; coordinatorRows?: CoordinatorReceipt[]; switching?: boolean }) {
   const held = useTranscript(store)
+  const checking = useChatCheck(check) === 'checking'
+  // The line over the composer says it, with a Retry (ChatCheckLine).
+  const checkFailed = useChatCheckFailed(check)
   const state = switching ? emptyTranscript : held
   const drawn = useMemo(() => attributedState(state, coordinatorRows), [state, coordinatorRows])
-  return <Transcript {...props} state={drawn} stored={state.items} loading={props.loading || switching} error={switching ? null : props.error} />
+  return <Transcript {...props} state={drawn} stored={state.items} loading={props.loading || switching} error={switching || checkFailed ? null : props.error} checking={checking && !switching} />
 }
 
 export function Transcript({
   state,
   stored,
   loading,
+  checking = false,
   error,
   requests = [],
   expired = [],
@@ -1899,6 +1908,8 @@ export function Transcript({
   /** The chat's rows as stored, where `state` holds them as drawn (LiveTranscript): Hermes' `/undo N` counts these. */
   stored?: readonly TranscriptItem[]
   loading: boolean
+  /** A read of the chat is taking a while (chatCheck.ts): a mark says so over its last row. */
+  checking?: boolean
   error: string | null
   /** The approvals and questions this chat waits on, drawn after its last item. */
   requests?: PendingRequest[]
@@ -2593,7 +2604,7 @@ export function Transcript({
         <div className="transcript-inner" ref={transcriptInner}>
           {quoteDesk && quoteMarks.length ? <QuoteMarks marks={quoteMarks} scroller={scroller} inner={transcriptInner} rows={drawn} onEdit={n => quoteDesk.edit(n)} /> : null}
           {loadingOlder && drawnWindow.start === 0 ? <div className="notice">{t('Loading earlier messages…')}</div> : null}
-          {loading ? <div className="notice">{t('Loading…')}</div> : null}
+          {loading && shown.length === 0 ? <div className="notice">{t('Loading…')}</div> : null}
           {error ? <div className="notice error" role="alert">{error}</div> : null}
           {!loading && !error && shown.length === 0 ? (
             <div className="welcome">
@@ -2638,7 +2649,8 @@ export function Transcript({
             </div>
           ) : null}
         </div>
-        <JumpToLatest scroller={scroller} onJump={() => {
+        {/* A running turn's line and a waiting question speak for themselves. By chat, so a mark never fades out over the next one. */}
+        <JumpToLatest key={chatId} scroller={scroller} checking={checking && shown.length > 0 && !state.running && requests.length === 0} onJump={() => {
             // Back to the latest: a jump's hold is over, a pin still being read for gives way, and replies are followed again.
             dropReveals.current()
             jumpUntil.current = 0

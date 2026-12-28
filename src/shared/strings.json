@@ -85730,5 +85730,35 @@
     "tr": "Bu çalıştırmanın sohbeti, içindeki yanıtlarla birlikte kalıcı olarak silinir. Zamanlanmış iş ve diğer raporları kalır.",
     "zh-Hans": "这会永久删除此次运行的对话及其中的所有回复。定时任务和它的其他报告会保留。",
     "zh-Hant": "這會永久刪除此次執行的對話及其中的所有回覆。排程工作和它的其他報告會保留。"
+  },
+  "Checking for new messages…": {
+    "de": "Suche nach neuen Nachrichten…",
+    "es": "Buscando mensajes nuevos…",
+    "fr": "Recherche de nouveaux messages…",
+    "id": "Memeriksa pesan baru…",
+    "it": "Controllo di nuovi messaggi…",
+    "ja": "新しいメッセージを確認中…",
+    "ko": "새 메시지 확인 중…",
+    "pl": "Sprawdzanie nowych wiadomości…",
+    "pt-BR": "Verificando novas mensagens…",
+    "ru": "Проверка новых сообщений…",
+    "tr": "Yeni mesajlar denetleniyor…",
+    "zh-Hans": "正在检查新消息…",
+    "zh-Hant": "正在檢查新訊息…"
+  },
+  "Couldn’t check for new messages": {
+    "de": "Es konnte nicht nach neuen Nachrichten gesucht werden",
+    "es": "No se pudieron comprobar los mensajes nuevos",
+    "fr": "Impossible de vérifier les nouveaux messages",
+    "id": "Tidak dapat memeriksa pesan baru",
+    "it": "Impossibile controllare i nuovi messaggi",
+    "ja": "新しいメッセージを確認できませんでした",
+    "ko": "새 메시지를 확인하지 못했습니다",
+    "pl": "Nie udało się sprawdzić nowych wiadomości",
+    "pt-BR": "Não foi possível verificar se há novas mensagens",
+    "ru": "Не удалось проверить новые сообщения",
+    "tr": "Yeni mesajlar denetlenemedi",
+    "zh-Hans": "无法检查新消息",
+    "zh-Hant": "無法檢查新訊息"
   }
 }

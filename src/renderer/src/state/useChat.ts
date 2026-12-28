@@ -22,6 +22,7 @@ import { SAVE_AFTER_MS, forgetSavedTranscript, saveTranscript, savedTranscript }
 import { forgetOlderPages, keepTranscript, keptOlderAt, keptTranscript, keyOf, settled, standIn, type OlderAt } from './transcriptCache'
 import { addChatNote, chatNotes, forgetChatNote, rememberChatNotes, withChatNotes, withoutChatNote, withoutResetReceipts } from './chatNotes'
 import { TranscriptStore } from './transcriptStore'
+import { ChatCheck } from './chatCheck'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { contextBaselinePath, contextFromUsage, parseBreakdown, type ContextWindow } from './context'
 import { applyPromptCache, promptCacheReading } from './promptCache'
@@ -422,6 +423,8 @@ const NOTHING_SAVED_MS = 1500
 
 /** Whether Hermes itself refused the open (its error has a code), rather than never answering or failing at the server. */
 const refusedByHermes = (e: unknown) => isRuntimeGone(e) || (e instanceof GatewayError && e.code !== undefined && !(e.code >= 500 && e.code < 600))
+/** Whether a read that failed may work the next time. A refusal won't, and nothing the chat says would help. */
+const mayWorkLater = (e: unknown) => !refusedByHermes(e) || (e instanceof GatewayError && (e.code === 408 || e.code === 429))
 
 /** `host`: the dashboard this window shows, which keeps its own transcripts. */
 /** `title`: a new chat's title from a `conduit://new` link, given to Hermes as the chat is made. */
@@ -481,6 +484,9 @@ export function useChat(storedId: string | null, profile: string | undefined, se
   // send), a question dismissed beside another chat finds its card by it (expiredQuestions).
   useEffect(() => noteChatSession(chat.storedId, chat.liveId), [chat.storedId, chat.liveId])
   const [loading, setLoading] = useState(false)
+  /** What the reads of the chat say while they run or once one failed (chatCheck.ts). */
+  const [check] = useState(() => new ChatCheck())
+  useEffect(() => () => check.reset(), [check])
   /** The chat, profile and connection the open effect last ran for (chatOpening). */
   const openedFor = useRef<string | null>(null)
   /** The chat whose rows the transcript holds: the open effect swaps them, a render after another one is picked. */
@@ -533,6 +539,8 @@ export function useChat(storedId: string | null, profile: string | undefined, se
   const catchingUp = useRef(false)
   /** A replay gap that landed while the chat was busy: it is read again once it isn't. */
   const gapPending = useRef(false)
+  /** A read of the whole chat that failed: its newest row alone can't say it's current, so the next check reads it whole. */
+  const readOwed = useRef(false)
   /** The read for the message of a turn another app started (chatCatchUp.ts); a newer one replaces it. */
   const elsewhereRead = useRef(0)
   const readFromElsewhere = useRef(() => {})
@@ -640,6 +648,8 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     followedLive.current = false
     reloadedAt.current = 0
     gapPending.current = false
+    readOwed.current = false
+    check.reset()
     wordsDrawn.current = []
     // A create still out belongs to the chat that just left: a pick in this one mustn't wait on it and be dropped.
     creating.current = null
@@ -703,6 +713,12 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     let standing = cached
     let opening = true
     const draw = (state: TranscriptState) => dispatch({ type: 'reset', state })
+    // The open counts as a check from when the chat has rows to be behind: until then it says Loading….
+    let checked = cached ? check.begin() : null
+    const drawStanding = (state: TranscriptState) => {
+      draw(state)
+      checked ??= check.begin()
+    }
     /** Rows read for this open, with what the chat had that they don't say: tool details, the pages before them, its notes. */
     const joined = (read: TranscriptState, at: OlderAt | null, ids: Iterable<string>) => {
       // The tool answers a copy had come along, so only new ones are read (desktop#293).
@@ -721,14 +737,14 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       void savedTranscript(storedId, profile, host).then(saved => {
         if (!saved || ticket !== request.current || !opening || standing) return
         standing = withChatNotes(saved, chatNotes(keyOf(storedId, profile, host)))
-        draw(standing)
+        drawStanding(standing)
       })
     const opened = noteChatOpening()
     openingChat.current = openTranscript(params, storedId, profile, (rows, at) => {
       // A drop left the chat on screen, with its running reply and the message on its way, which no stored page holds.
       if (ticket !== request.current || !opening || onScreen) return
       standing = joined(rowsStandIn(rows), at, [storedId]).state
-      draw(standing)
+      drawStanding(standing)
     }, pageOnItsWay(storedId, profile, host))
       .then(open => {
         if (ticket !== request.current) return
@@ -797,10 +813,15 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           noteChatGone([storedId], goneAt)
           if (host) noteChatGone([storedId], goneAt, host)
           window.dispatchEvent(new Event(WAITING_CHANGED))
-        } else setError(e instanceof Error ? e.message : String(e))
+        } else {
+          setError(e instanceof Error ? e.message : String(e))
+          // Its rows stay up: the check's own line, with a Retry, stands for the error (LiveTranscript).
+          if (transcriptRef.current.items.length && mayWorkLater(e)) check.fail()
+        }
       })
       .finally(() => {
         opened()
+        checked?.()
         if (ticket !== request.current) return
         setLoading(false)
         openingChat.current = null
@@ -808,6 +829,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     // Leaving the chat keeps its transcript for coming back.
     return () => {
       opened()
+      checked?.()
       leaveChat(storedId)
     }
     // `profile` is a dependency so a switch re-runs the open; the draft key
@@ -1084,6 +1106,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     // waits for it rather than being answered missed, and is looked for again once it ends (desktop#520).
     const reopens = liveId.current === null
     if (reopens) setReopening(n => n + 1)
+    const checked = check.begin()
     const olderWas = olderNow.current
     const params: Record<string, unknown> = { session_id: stored, cols: 96, source: 'desktop' }
     if (profile) params.profile = profile
@@ -1130,12 +1153,19 @@ export function useChat(storedId: string | null, profile: string | undefined, se
         const key = result.stored_session_id ?? stored
         void loadBoards(state, key, profile, () => ticket === request.current, dispatch, skippedIds(key), ids => rememberRead(key, ids))
       }
-    } catch {
-      // The chat as drawn stays; the next open reads it.
+      readOwed.current = false
+      check.pass()
+    } catch (e) {
+      // The chat as drawn stays, and says it may be behind; the next change, or a Retry, reads it.
+      if (ticket === request.current && mayWorkLater(e)) {
+        readOwed.current = true
+        check.fail()
+      }
     } finally {
+      checked()
       if (reopens) setReopening(n => n - 1)
     }
-  }, [profile, sessionAuthority])
+  }, [profile, sessionAuthority, check])
   /** For the live events, which outlive a render: the newest reloadHistory. */
   const reloadHistoryRef = useRef(reloadHistory)
   reloadHistoryRef.current = reloadHistory
@@ -1157,7 +1187,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     // Events were lost between two sockets while the chat was busy: it asks again until it can be read,
     // and is then read whatever its newest row, since a turn followed live may have lost its start.
     if (busy()) return gapPending.current ? CATCH_UP_SETTLE_MS : null
-    if (gapPending.current) {
+    if (gapPending.current || readOwed.current) {
       gapPending.current = false
       catchingUp.current = true
       try {
@@ -1171,10 +1201,12 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     }
     const ticket = request.current
     catchingUp.current = true
+    const checked = check.begin()
     try {
       const tip = await newestRowId((method, path) => gateway.http(method, path), stored, profile)
       if (ticket !== request.current || busy()) return null
       const step = catchUpStep(tip, drawnTip.current, followedLive.current)
+      if (step !== 'reload') check.pass()
       if (step === 'none') return null
       if (step === 'adopt') {
         drawnTip.current = tip
@@ -1189,13 +1221,25 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       // Counted from the read's end too, so a slow read of a long chat isn't followed by another at once.
       reloadedAt.current = Date.now()
       return gapPending.current ? CATCH_UP_SETTLE_MS : null
-    } catch {
-      // The next change asks again.
+    } catch (e) {
+      // The next change asks again, or a Retry.
+      if (ticket === request.current && mayWorkLater(e)) check.fail()
       return null
     } finally {
+      checked()
       catchingUp.current = false
     }
-  }, [profile, reloadHistory])
+  }, [profile, reloadHistory, check])
+
+  /** Retry on "Couldn't check for new messages": the chat read again, and nothing sent. */
+  const checkAgain = useCallback(() => {
+    if (!chatRef.current.storedId || openingChat.current || catchingUp.current || readOver(transcriptRef.current)) return
+    catchingUp.current = true
+    void reloadHistory(true).finally(() => {
+      reloadedAt.current = Date.now()
+      catchingUp.current = false
+    })
+  }, [reloadHistory, transcriptRef])
 
   /**
    * Reads the message of a turn another app started from the newest stored rows, a moment after the
@@ -2579,6 +2623,8 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     transcriptStore,
     chat: chatWithMode,
     react,
+    check,
+    checkAgain,
     loading,
     error,
     chatGone,

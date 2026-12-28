@@ -248,6 +248,7 @@ import { ROOM_LINKS_CAPABILITY } from './state/roomLinks'
 import { BOT_DIRECTORY_CAPABILITY } from './state/botDirectory'
 import { ChatQueueDock } from './components/ChatQueueDock'
 import { LiveWorkDock } from './components/LiveWorkDock'
+import { ChatCheckLine } from './components/ChatCheckLine'
 import { useLiveWork } from './state/useLiveWork'
 import { AppLockSetting, LockedScreen } from './components/AppLock'
 import { AskDashboardSetting, DashboardChoice } from './components/AskDashboard'
@@ -888,6 +889,8 @@ function Shell({
     chatOpening,
     switching,
     error,
+    check,
+    checkAgain,
     send,
     stop,
     command,
@@ -5562,6 +5565,7 @@ function Shell({
                   <ConnectionActionsContext.Provider value={connectionActions}>
                     <LiveTranscript
                       store={transcriptStore}
+                      check={check}
                       coordinatorRows={workItem?.coordinatorRows}
                       chatId={selected.id || undefined}
                       keepsPlace={keepsPlace}
@@ -5739,6 +5743,7 @@ function Shell({
                     </button>
                   </div>
                 ) : null}
+                {takeover ? null : <ChatCheckLine check={check} store={transcriptStore} connected={connected} elsewhere={liveWork?.running === true} onRetry={checkAgain} />}
                 {/* A turn running in the gateway, on hermes dashboard, with its subagents' own steps (liveWork.ts). */}
                 <LiveWorkDock work={liveWork} running={running} />
                 <ChatQueueDock
