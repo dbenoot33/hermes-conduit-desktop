@@ -226,6 +226,7 @@ import { askGuide, noteWorkOpened } from './state/discovery'
 import { usePanelFocus, useSectionFocus, useWorkWayBack } from './state/sectionFocus'
 import { VaultPage } from './components/VaultPage'
 import { AppearancePage } from './components/AppearancePage'
+import { InterfaceSizeHint } from './components/InterfaceSizeSetting'
 import { SpeaksWithSettings, useSpeaksWithTitle } from './components/SpeaksWithSettings'
 import { VoiceCallsSettings } from './components/VoiceCallsSettings'
 import { HermesSpeechSettings } from './components/HermesSpeechSettings'
@@ -6998,6 +6999,7 @@ function Settings({
                 aria-label={t('Chat text size')}
               />
               <span className="meta">{Math.round(chatScale * 100)}%</span>
+              <InterfaceSizeHint />
             </dd>
             <ChatWidthSetting />
             <ChatRowsSetting />

@@ -417,6 +417,7 @@ function drawnSettings(): IndexedSetting[] {
     // Appearance.
     { id: 'appearance.openOn', label: t('Open on'), page: 'appearance' },
     { id: 'appearance.theme', label: t('Theme'), page: 'appearance' },
+    { id: 'appearance.interfaceSize', label: t('Interface size'), page: 'appearance', terms: [t('Chat text size'), t('Zoom')], fallback: 'appearance.theme' },
     {
       id: 'appearance.pluginTheme',
       label: t('Theme from a plugin'),

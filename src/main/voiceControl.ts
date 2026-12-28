@@ -18,6 +18,8 @@ export interface VoiceControlDeps {
   load(window: BrowserWindow): void
   /** A call of Conduit's has the microphone. */
   calling(): boolean
+  /** How big pages are drawn (interfaceSize.ts): its page's height is in the page's own pixels. */
+  interfaceSize?(): number
   /** The talk key held now. */
   key(): string | null
   scroll(text: unknown, window: BrowserWindow): Promise<{ ok: boolean; message: string }>
@@ -26,9 +28,10 @@ export interface VoiceControlDeps {
   ask(words: QuickAskWords): void
 }
 
-/** The window's place: centred at the bottom of the display the pointer is on, growing upward. */
-export function voicePlace(area: { x: number; y: number; width: number; height: number }, height: number) {
-  const width = Math.max(1, Math.min(WIDTH, area.width - 2 * EDGE))
+/** The window's place for a page `drawn` high, at Interface size `size`: centred at the bottom of the display the pointer is on, growing upward. */
+export function voicePlace(area: { x: number; y: number; width: number; height: number }, drawn: number, size = 1) {
+  const width = Math.max(1, Math.min(Math.round(WIDTH * size), area.width - 2 * EDGE))
+  const height = Math.ceil(drawn * size)
   return { x: Math.round(area.x + (area.width - width) / 2), y: area.y + area.height - EDGE - height, width, height }
 }
 
@@ -172,8 +175,15 @@ export class VoiceControl {
     this.height = height
     // Where it came up is where it stays: a pointer moved to another display meanwhile doesn't take it along.
     const display = fresh ? screen.getDisplayNearestPoint(screen.getCursorScreenPoint()) : screen.getDisplayMatching(window.getBounds())
-    window.setBounds(voicePlace(display.workArea, height))
+    window.setBounds(voicePlace(display.workArea, height, this.deps.interfaceSize?.() ?? 1))
     if (fresh && !this.aside) this.show(window)
+  }
+
+  /** Interface size changed while it's up. */
+  resized(): void {
+    const window = this.window
+    if (!window || window.isDestroyed() || !this.height) return
+    window.setBounds(voicePlace(screen.getDisplayMatching(window.getBounds()).workArea, this.height, this.deps.interfaceSize?.() ?? 1))
   }
 
   private show(window: BrowserWindow): void {

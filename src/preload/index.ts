@@ -124,6 +124,9 @@ const api: ConduitApi = {
   graphics: () => ipcRenderer.invoke(IPC.graphics),
   setGraphics: on => ipcRenderer.invoke(IPC.setGraphics, on),
   restartApp: () => ipcRenderer.send(IPC.restartApp),
+  interfaceSize: () => ipcRenderer.invoke(IPC.interfaceSize),
+  setInterfaceSize: size => ipcRenderer.invoke(IPC.setInterfaceSize, size),
+  onInterfaceSize: listener => listen<number>(IPC.interfaceSizeChanged, listener),
   wake: {
     guestListen: (id, action) => ipcRenderer.send(IPC.guestListen, id, action),
     onGuestHeard: listener => listen(IPC.guestHeard, listener),

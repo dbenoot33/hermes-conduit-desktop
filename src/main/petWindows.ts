@@ -42,6 +42,8 @@ interface Shown {
   drag?: { from: Rect; pointer: { x: number; y: number } }
   /** The page has said how big its pet is, so the window shows (kept when a host switch hides it for a moment). */
   sized: boolean
+  /** The size its page last said, in the page's own pixels (Interface size draws them bigger or smaller). */
+  drawn?: { width: number; height: number }
   /** The window is up; hidden while its bot has no pet to show after a host switch, shown again with the next size. */
   visible: boolean
   /** Where it was dropped, for its first bounds. */
@@ -67,6 +69,8 @@ export interface PetWindowsDeps {
   ask(profile: string): void
   /** Shows the main window, or hides it when it's in front. */
   toggleApp(): void
+  /** How big pages are drawn (interfaceSize.ts): a pet's page measures in its own pixels. */
+  interfaceSize?(): number
   /** Where the pets stood, kept between launches; tests leave it out. */
   placesPath?: string
   /** The pets on the floor stroll; tests that don't look at it leave it out. */
@@ -176,7 +180,12 @@ export class PetWindows {
       this.rest(shown)
       return
     }
-    const wanted = { width: Math.min(MOST.width, Math.max(24, size.width)), height: Math.min(MOST.height, Math.max(24, size.height)) }
+    shown.drawn = size
+    const scale = this.deps.interfaceSize?.() ?? 1
+    const wanted = {
+      width: Math.ceil(Math.min(MOST.width, Math.max(24, size.width)) * scale),
+      height: Math.ceil(Math.min(MOST.height, Math.max(24, size.height)) * scale)
+    }
     const was = window.getBounds()
     const area = screen.getDisplayMatching(was).workArea
     const next = shown.sized ? anchoredBounds(was, wanted, area) : this.firstBounds(shown, wanted, was, area)
@@ -190,6 +199,11 @@ export class PetWindows {
       keepOnTop(window)
     }
     this.strollOn()
+  }
+
+  /** Interface size changed: each pet's window takes its pet's new size (its page measures the same in its own pixels, so it says nothing). */
+  resized(): void {
+    for (const shown of this.shown.values()) if (shown.drawn && shown.visible && !shown.window.isDestroyed()) this.size(shown.window.webContents, shown.drawn)
   }
 
   /** The pet's page drags it: `point` is the pointer on screen. */

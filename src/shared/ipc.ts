@@ -407,6 +407,11 @@ export interface ConduitApi {
   graphics(): Promise<GraphicsState>
   setGraphics(on: boolean): Promise<GraphicsState>
   restartApp(): void
+  /** Settings › Appearance › Interface size (desktop issue 2664): one of INTERFACE_SIZES, for every window; null where there's no window to size (the website's demo). */
+  interfaceSize(): Promise<number | null>
+  setInterfaceSize(size: number): Promise<number | null>
+  /** The size picked in another window's Settings. */
+  onInterfaceSize(listener: (size: number) => void): () => void
   /** Asks for Touch ID or Windows Hello and, once given, opens the saved hosts. */
   unlock(): Promise<boolean>
   /** Crash and freeze reports kept on this computer, and those Conduit still asks about. */
@@ -1228,6 +1233,9 @@ export const IPC = {
   graphics: 'conduit:graphics',
   setGraphics: 'conduit:set-graphics',
   restartApp: 'conduit:restart-app',
+  interfaceSize: 'conduit:interface-size',
+  setInterfaceSize: 'conduit:set-interface-size',
+  interfaceSizeChanged: 'conduit:interface-size-changed',
   unlock: 'conduit:unlock',
   wakeModels: 'conduit:wake-models',
   wakeDownload: 'conduit:wake-download',

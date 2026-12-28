@@ -150,6 +150,7 @@ import {
   themeChoice
 } from './settings'
 import { lockKind, promptUnlock } from './appLock'
+import { followInterfaceSize, interfaceSize, setInterfaceSize } from './interfaceSize'
 import { applyGraphicsChoice, currentGraphics, restartApp, setGraphics, watchGraphics } from './graphics'
 import { declineDeviceReports, deviceReports, sendDeviceReports, watchDeviceReports, watchWindowFreezes } from './deviceReports'
 import type { WebSocketLike } from '../vendor/hermes-shared/json-rpc-gateway'
@@ -301,7 +302,7 @@ function aimQuickAsk(contents: Electron.WebContents, host: string | null): void 
   contents.send(IPC.statusChanged, host ? (keptHosts.connection(host)?.current() ?? ({ phase: 'connecting', url: host } satisfies ConnectionStatus)) : connection.current())
 }
 
-const quickAsk = new QuickAsk()
+const quickAsk = new QuickAsk(interfaceSize)
 /**
  * Popped-out pets (pets stage 2): a click asks the pet's bot in Quick Ask, on the main window's Hermes, whose bots
  * they are; a double click shows or hides the main window.
@@ -315,7 +316,10 @@ const petWindows = new PetWindows({
   mainWindow: () => mainWindow,
   tell: action => {
     if (action.what === 'needs' || action.what === 'open') showWindow()
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.petAction, action)
+    // Where a pet was let go is in the window's pixels; its page counts in its own (Interface size).
+    const size = interfaceSize()
+    const said = action.what === 'dock' && action.at ? { ...action, at: { x: action.at.x / size, y: action.at.y / size } } : action
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.petAction, said)
   },
   ask: profile => quickAsk.toggle(contents => aimQuickAsk(contents, null), profile),
   toggleApp: () => {
@@ -324,6 +328,7 @@ const petWindows = new PetWindows({
     else showWindow()
   },
   placesPath: petPlacesPath(),
+  interfaceSize,
   stroll: {
     now: () => Date.now(),
     random: Math.random,
@@ -357,6 +362,7 @@ const voiceControl = new VoiceControl({
     else void window.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'voice' })
   },
   calling: () => callOn(),
+  interfaceSize,
   key: () => hotkeys.voiceControl.accelerator,
   scroll: (text, window) => runVoiceScroll(text, window, windowInFront(process.pid, BrowserWindow.getFocusedWindow()?.getTitle() ?? null)),
   stopScroll: () => stopVoiceScroll(),
@@ -1664,6 +1670,17 @@ function registerIpc(): void {
   ipcMain.handle(IPC.graphics, () => currentGraphics())
   ipcMain.handle(IPC.setGraphics, (_event, on: unknown) => (typeof on === 'boolean' ? setGraphics(on) : currentGraphics()))
   ipcMain.on(IPC.restartApp, () => restartApp())
+  ipcMain.handle(IPC.interfaceSize, () => interfaceSize())
+  ipcMain.handle(IPC.setInterfaceSize, (_event, value: unknown) => {
+    if (typeof value !== 'number') return interfaceSize()
+    const size = setInterfaceSize(value)
+    // The windows that are as big as what they show take the new size too.
+    quickAsk.resized()
+    voiceControl.resized()
+    petWindows.resized()
+    send(IPC.interfaceSizeChanged, size)
+    return size
+  })
   ipcMain.on(IPC.openChat, (event, chat: OpenChatRequest) => {
     if (!chat || typeof chat !== 'object') return
     quickAsk.hide()
@@ -2180,7 +2197,9 @@ function registerIpc(): void {
       // The callback comes once the menu closes, after a click's handler ran.
       // From the keyboard, at the link rather than wherever the pointer is.
       const point = at as { x?: unknown; y?: unknown } | null
-      const place = point && typeof point.x === 'number' && typeof point.y === 'number' ? { x: Math.round(point.x), y: Math.round(point.y) } : {}
+      // The page's point, in the window's pixels (Interface size).
+      const size = event.sender.getZoomFactor() || 1
+      const place = point && typeof point.x === 'number' && typeof point.y === 'number' ? { x: Math.round(point.x * size), y: Math.round(point.y * size) } : {}
       menu.popup({ window: owner, ...place, callback: () => resolve(chosen) })
     })
   })
@@ -2743,6 +2762,7 @@ if (!app.requestSingleInstanceLock()) {
     setLanguage(resolvedLanguage())
     chooseTheme(themeChoice(), false)
     watchNewWindows()
+    followInterfaceSize()
     // Every window's text gets the right-click menu: the main window, chat windows, Quick Ask, Bot's Screen.
     app.on('web-contents-created', (_event, contents) => {
       watchEditMenu(contents)

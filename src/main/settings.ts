@@ -9,6 +9,7 @@ import { writeFileAtomic } from './atomicWrite'
 import { join } from 'node:path'
 import { LANGUAGES, pickLanguage, setLanguage, type Language } from '../shared/i18n'
 import { storedGraphicsChoice, type GraphicsChoice } from '../shared/graphics'
+import { storedInterfaceSize } from '../shared/interfaceSize'
 import type { EncoderPreference } from '../shared/studio'
 import type { AppIconChoice, HotkeyName, LanguageChoice, LinksOpenIn, PcControlSettings, ThemeChoice, ThisComputerSettings } from '../shared/ipc'
 import { storedHotkey } from '../shared/accelerator'
@@ -28,6 +29,7 @@ interface StoredSettings {
   hideDock?: unknown
   menuBarIcon?: unknown
   graphics?: unknown
+  interfaceSize?: unknown
   pcControl?: unknown
   thisComputer?: unknown
   linksOpenIn?: unknown
@@ -228,6 +230,18 @@ export const graphicsChoice = (): GraphicsChoice => storedGraphicsChoice(read().
 export function chooseGraphics(choice: GraphicsChoice): boolean {
   try {
     writeFileAtomic(path(), JSON.stringify({ ...read(), graphics: choice }, null, 2))
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Settings › Appearance › Interface size (desktop issue 2664): 1 until one is picked. */
+export const interfaceSizeChoice = (): number => storedInterfaceSize(read().interfaceSize)
+
+export function chooseInterfaceSize(size: number): boolean {
+  try {
+    writeFileAtomic(path(), JSON.stringify({ ...read(), interfaceSize: size }, null, 2))
     return true
   } catch {
     return false

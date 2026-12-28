@@ -39,6 +39,7 @@ import { useMouseBack } from '../state/mouseBack'
 import type { PersonPicture } from '../state/useRoomLooks'
 import { YourPicture } from './YourPicture'
 import { BackgroundSetting, type BackgroundBot } from './BackgroundSetting'
+import { InterfaceSizeSetting } from './InterfaceSizeSetting'
 import { SettingsBack } from './SettingsBack'
 import { PetsSetting } from './PetPicker'
 import { PageScope, ScopeLabel, ScopeNote } from './SettingsScope'
@@ -193,6 +194,8 @@ export function AppearancePage({
           ))}
         </div>
       </section>
+
+      <InterfaceSizeSetting />
 
       {themes.length ? (
         <section className="pset-section" data-plugin-themes>

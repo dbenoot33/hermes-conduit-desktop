@@ -230,7 +230,7 @@ describe('Settings > Appearance > Background', () => {
 
 describe('the Appearance page and Settings search', () => {
   it('draws the Background section among Appearance’s own, after Theme', async () => {
-    setConduit({})
+    setConduit({ interfaceSize: async () => 1 })
     const AppearancePage = await load('AppearancePage')
     act(() => root.render(createElement(AppearancePage as never, { host: '', onBack: () => {} } as never)))
     const ids = [...host.querySelectorAll('[data-setting]')].map(el => el.getAttribute('data-setting'))

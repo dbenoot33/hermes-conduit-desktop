@@ -192,6 +192,19 @@ describe('a popped-out pet’s main-process window', () => {
     expect(window.setAlwaysOnTop).toHaveBeenLastCalledWith(true, 'floating')
   })
 
+  it('gives a pet the room its page needs at the Interface size, and again when that changes', () => {
+    let size = 1.5
+    const petWindows = new PetWindows({ preload: '', load: () => {}, mainWindow: () => null, tell: vi.fn(), ask: vi.fn(), toggleApp: vi.fn(), interfaceSize: () => size })
+    petWindows.set([{ profile: 'default', botTitle: 'Hermes', host, activity: {}, needs: 0, roams: true }])
+    const window = electron.windows[0]!
+    petWindows.size(window.webContents as never, { width: 80, height: 90 })
+    expect(window.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ width: 120, height: 135 }))
+    window.bounds = { x: 300, y: 500, width: 120, height: 135 }
+    size = 1
+    petWindows.resized()
+    expect(window.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ width: 80, height: 90 }))
+  })
+
   it('hides a petless window for a host switch and anchors the next pet where it stood, not at its saved place', () => {
     const petWindows = make()
     const pet = { profile: 'default', botTitle: 'Hermes A', host, activity: {}, needs: 0, roams: true }

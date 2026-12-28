@@ -74,6 +74,17 @@ describe('Voice Control’s window', () => {
     expect(window.bounds).toEqual(voicePlace({ x: 0, y: 0, width: 1000, height: 800 }, 120))
   })
 
+  it('takes its page’s height at the Interface size, and again when that changes', () => {
+    let size = 1.5
+    const { voice, window, page } = open({ ...deps(), interfaceSize: () => size } as ReturnType<typeof deps>)
+    voice.pageReady(page)
+    voice.needs(page, { height: 100, busy: true, asking: false })
+    expect(window.bounds).toEqual({ x: 155, y: 622, width: 690, height: 150 })
+    size = 1
+    voice.resized()
+    expect(window.bounds).toEqual({ x: 270, y: 672, width: 460, height: 100 })
+  })
+
   it('holds Escape only while busy and the yes key only while it asks', () => {
     const { voice, window, page } = open()
     voice.pageReady(page)

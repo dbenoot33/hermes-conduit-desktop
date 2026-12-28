@@ -16,6 +16,7 @@ const setConduit = (appIcon: string) => {
       theme: 'dark',
       appIcon,
       setAppIcon,
+      interfaceSize: async () => null,
       onAppIcon: (cb: (choice: string) => void) => {
         listener = cb
         return () => {}
