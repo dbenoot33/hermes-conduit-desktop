@@ -100,15 +100,17 @@ export function stepFor(progress: GuideProgress, items: readonly WorkItem[]): Wo
 }
 
 /**
- * Where a try goes on when it's asked for again: by the work it has now, since some may be resolved. One put away
- * before it started anything begins anew. Without the bot's work (null), nothing can be named yet.
+ * Where a try goes on when it's asked for again: by what it has started, one resolved since too, naming none that's
+ * gone. One put away goes by what is still there, or begins anew. Without the bot's work (null), nothing can be named
+ * yet. The iPhone's DiscoveryGuide.swift has the same rule.
  */
 export function resumeStep(progress: GuideProgress, items: readonly WorkItem[] | null): WorkstreamsStep {
   if (progress.step === 'done') return 'teaser'
   if (progress.step === 'setup' || (progress.step === 'ask' && (!progress.active || !items))) return progress.step
   if (!items) return 'askAgain'
-  const started = progress.unread ? 0 : startedSince(items, progress.known).length
-  return started > 1 ? 'open' : started === 1 ? 'askAgain' : 'ask'
+  const there = progress.unread ? 0 : startedSince(items, progress.known).length
+  const started = progress.active ? (withWork(progress, items).tried?.length ?? 0) : there
+  return started > 1 && there > 0 ? 'open' : started > 0 ? 'askAgain' : 'ask'
 }
 
 /**

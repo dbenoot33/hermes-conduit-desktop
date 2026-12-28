@@ -80,7 +80,7 @@ export function ProjectsPane({ host = '', profile, profiles, connected, selected
   const [query, setQuery] = useState('')
   const searchRef = useRef<HTMLInputElement>(null)
   const searching = query.trim() !== ''
-  const arranged = useMemo(() => (projects ? arrangedProjects(projects, projectOrder.order) : null), [projects, projectOrder.order])
+  const arranged = useMemo(() => (projects ? arrangedProjects(projects, projectOrder.order, guestChats.hidden) : null), [projects, projectOrder.order, guestChats.hidden])
   // A Private guest's chat gives its project no dot, no Running line and no match in the search.
   const previewsOf = useCallback((project: Project) => project.previews.filter(chat => !isGuestPrivate([chat.id, chat.lineageRoot], guestChats.hidden)), [guestChats.hidden])
   const shown = useMemo(() => (arranged && searching ? matchingProjects(arranged, query, previewsOf) : arranged), [arranged, searching, query, previewsOf])
@@ -353,7 +353,8 @@ export function ProjectsPane({ host = '', profile, profiles, connected, selected
                       </span>
                       {project.title}
                     </span>
-                    <span className="meta row-time">{project.count}</span>
+                    {/* Hermes' number counts Private guests' chats too, so there's none while the host has any. */}
+                    {guestChats.hidden.size ? null : <span className="meta row-time">{project.count}</span>}
                   </span>
                   {project.profileTitle ? <span className="meta project-row-profile">{project.profileTitle}</span> : null}
                   {running ? <span className="running">{t('Running')}</span> : null}

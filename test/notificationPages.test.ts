@@ -63,6 +63,16 @@ describe('a click on a notification', () => {
     expect(app).toContain('window.conduit.onOpenChat(ref => openAskedChat.current(ref))')
   })
 
+  // Over a dashboard the guest app can be on screen: every click that stays in this window has to put it away.
+  it('shows the dashboard under the guest app before what it opens there', () => {
+    const chatScreen = source('src/renderer/src/components/ChatScreen.tsx')
+    const clicks = [...app.split('n.onclick = ').slice(1), ...chatScreen.split('n.onclick = ').slice(1)].map(text => text.slice(0, text.indexOf('\n      }\n')))
+    const stays = clicks.filter(click => click.includes('window.conduit.window.show()') || click.includes('onShow?.()'))
+    expect(stays).toHaveLength(5)
+    for (const click of stays) expect(click).toContain('showDashboard()')
+    expect(between(chatScreen, 'if (embedded) {\n          showDashboard()', 'return')).toContain('place?.onShow?.()')
+  })
+
   it('is heard by the main process alone: no page makes a system notification of its own but Try a test call', () => {
     const made = ['App.tsx', 'components/ChatScreen.tsx', 'state/notifications.ts', 'state/guestNotify.ts'].flatMap(file => source(`src/renderer/src/${file}`).match(/new Notification\(/g) ?? [])
     expect(made).toHaveLength(1)

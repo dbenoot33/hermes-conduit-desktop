@@ -29,6 +29,14 @@ describe('Projects order (the phone’s ProjectOrder)', () => {
     expect(ids(arrangedProjects([alpha, echo], { sort: 'recent', order: [] }))).toEqual(['p_e', 'p_a'])
   })
 
+  it('leaves a Private guest’s newer chat out of Recent', () => {
+    const echo = project('p_e', 'Echo', { lastActive: 900, previews: [{ id: 'mei', title: 'Chat', lastActive: 900 }, { id: 'own', title: 'Chat', lastActive: 150 }] })
+    const only = project('p_f', 'Foxtrot', { lastActive: 800, previews: [{ id: 'mei-2', title: 'Chat', lastActive: 800 }] })
+    const recent: ProjectOrder = { sort: 'recent', order: [] }
+    expect(ids(arrangedProjects([alpha, beta, echo, only], recent))).toEqual(['p_e', 'p_f', 'p_b', 'p_a'])
+    expect(ids(arrangedProjects([alpha, beta, echo, only], recent, new Set(['mei', 'mei-2'])))).toEqual(['p_b', 'p_e', 'p_a', 'p_f'])
+  })
+
   it('keeps one folder’s rows together under All, at its newest row’s place', () => {
     const work = project('p_w', 'Work', { path: '/srv/work', lastActive: 500, profile: 'default' })
     const workAtlas = project('p_x', 'Work', { path: '/srv/work', lastActive: 50, profile: 'atlas' })

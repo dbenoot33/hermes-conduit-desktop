@@ -47,6 +47,15 @@ describe('the Workstreams guide’s rules', () => {
     expect(resumeStep(left({ step: 'done' }), [])).toBe('teaser')
   })
 
+  it('resumes by what it started, one resolved since too, and names none that’s gone', () => {
+    expect(resumeStep(left({ step: 'askAgain', tried: ['W2'] }), items('W1'))).toBe('askAgain')
+    expect(resumeStep(left({ step: 'askAgain', tried: ['W2'] }), items('W1', 'W3'))).toBe('open')
+    expect(resumeStep(left({ step: 'open', tried: ['W2', 'W3'] }), items('W1'))).toBe('askAgain')
+    // Put away: by what is still there.
+    expect(resumeStep(left({ step: 'askAgain', tried: ['W2'], active: false }), items('W1'))).toBe('ask')
+    expect(resumeStep(left({ step: 'open', tried: ['W2', 'W3'], active: false }), items('W1', 'W3'))).toBe('askAgain')
+  })
+
   it('ends with going back into one the try started, on its own host and bot only', () => {
     const now = items('W1', 'W2', 'W3')
     keepProgress(left({ step: 'open' }))
