@@ -69,7 +69,13 @@ describe('a click on a notification', () => {
     const clicks = [...app.split('n.onclick = ').slice(1), ...chatScreen.split('n.onclick = ').slice(1)].map(text => text.slice(0, text.indexOf('\n      }\n')))
     const stays = clicks.filter(click => click.includes('window.conduit.window.show()') || click.includes('onShow?.()'))
     expect(stays).toHaveLength(5)
-    for (const click of stays) expect(click).toContain('showDashboard()')
+    for (const click of stays) {
+      const shown = click.indexOf('showDashboard()')
+      expect(shown).toBeGreaterThan(-1)
+      for (const opens of ["setSection('needs')", 'setOpenInvite(id)', 'place?.onShow?.()']) {
+        if (click.includes(opens)) expect(click.indexOf(opens)).toBeGreaterThan(shown)
+      }
+    }
     expect(between(chatScreen, 'if (embedded) {\n          showDashboard()', 'return')).toContain('place?.onShow?.()')
   })
 

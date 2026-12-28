@@ -221,6 +221,18 @@ it('leaves a Private guest’s chat out of a project, and names the guest who st
   expect(hidden.textContent).not.toContain('Fix header')
 })
 
+it('shows no number of chats while the host has Private guests’ chats: Hermes counts theirs', async () => {
+  const counts = async (hidden: string[]) => {
+    const host = await mount({ guestChats: { hidden: new Set(hidden), starters: new Map() } })
+    const rows = host.querySelectorAll('.project-row').length, shown = host.querySelectorAll('.project-row .row-time').length
+    act(() => root!.unmount())
+    host.remove()
+    return [rows > 0, shown > 0]
+  }
+  expect(await counts([])).toEqual([true, true])
+  expect(await counts(['s1'])).toEqual([true, false])
+})
+
 it('gives a project no dot, Running line or search match for a Private guest’s chat', async () => {
   tree.preview = true
   const none = { hidden: new Set<string>(), starters: new Map() }
