@@ -12,7 +12,7 @@ import { HeldButton } from './HeldButton'
 import { Markdown } from './Markdown'
 import { PageFrame, pageAddress } from './PagePreview'
 import { inSelectMenu } from './Select'
-import { openPageInBrowser } from '../state/saveMedia'
+import { openPageInBrowser, saveFromUrl } from '../state/saveMedia'
 import { insertTwoSpaces, isIndentTab } from '../state/editorTab'
 import { OverWindow } from './OverWindow'
 
@@ -56,7 +56,7 @@ export function stagedText(base64: string): string | null {
 /** Where the viewer's file is: on the Hermes host, which Download saves, or staged in the composer, not sent yet. */
 export type ViewedFile =
   | { path: string; profile?: string; saving: boolean; onDownload: () => void }
-  | { staged: ViewedBytes }
+  | { staged: ViewedBytes; onDownload?: () => void }
   | { reading: 'now' | 'failed' }
 
 /** What the viewer needs of a file whose bytes are here: a staged file, or one read back for a sent message. */
@@ -406,8 +406,8 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
                   {t('Open in Browser')}
                 </button>
               ) : null}
-              {'path' in file ? (
-                <HeldButton className="secondary" held={!!file.saving} onClick={file.onDownload}>
+              {'path' in file || ('staged' in file && file.onDownload) ? (
+                <HeldButton className="secondary" held={'path' in file && file.saving} onClick={file.onDownload!}>
                   {t('Download')}
                 </HeldButton>
               ) : null}
@@ -432,9 +432,10 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
 /**
  * A sent message's file whose bytes are read when it's opened (a room's file,
  * from Hermes or the plugin's store), shown as a staged file is. A read that
- * answers null, or fails, says the file couldn't be opened.
+ * answers null, or fails, says the file couldn't be opened. `downloads`: a file of another combined dashboard's
+ * host, which Download saves from the bytes read.
  */
-export function BytesViewer({ read, name, onClose }: { read: () => Promise<ViewedBytes | null>; name: string; onClose: () => void }) {
+export function BytesViewer({ read, name, onClose, downloads = false }: { read: () => Promise<ViewedBytes | null>; name: string; onClose: () => void; downloads?: boolean }) {
   const [bytes, setBytes] = useState<ViewedBytes | null | undefined>(undefined)
   const reader = useRef(read)
   useEffect(() => {
@@ -447,6 +448,12 @@ export function BytesViewer({ read, name, onClose }: { read: () => Promise<Viewe
       live = false
     }
   }, [])
-  const file = useMemo<ViewedFile>(() => (bytes ? { staged: bytes } : { reading: bytes === null ? 'failed' : 'now' }), [bytes])
+  const file = useMemo<ViewedFile>(
+    () =>
+      bytes
+        ? { staged: bytes, onDownload: downloads ? () => void saveFromUrl(`data:${bytes.mime};base64,${bytes.base64}`, name) : undefined }
+        : { reading: bytes === null ? 'failed' : 'now' },
+    [bytes, downloads, name]
+  )
   return <FileViewer file={file} name={name} onClose={onClose} />
 }

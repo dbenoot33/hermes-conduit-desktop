@@ -12,7 +12,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import type { KeptHost } from '@shared/ipc'
 import { t } from '@shared/i18n'
 import { presentationPrelude, presentsAsSlides } from '@shared/livePresentation'
-import { dashboardHttp, gateway } from '../gateway'
+import { dashboardHttp, gateway, keptGateway } from '../gateway'
 import { ask, tell } from '../state/dialogs'
 import { hostName } from '../state/hostNames'
 import { KEPT_PROFILES_MAX_AGE_MS, profileNames } from '../state/keptHosts'
@@ -31,11 +31,13 @@ import {
   parseKeptCard,
   parseMeta,
   parsePages,
+  findPageFile,
   rowKey,
   storeKey,
   titledRows,
   type KeptCard,
   type PageDirective,
+  type PageFile,
   type PageHttp,
   type PageMeta,
   type PageRow,
@@ -43,13 +45,17 @@ import {
   type PageSummary
 } from '../state/livePages'
 import { STATUS_PATH, askAgainMs, askPluginStatus, pluginStatus, serves } from '../state/plugin'
+import { pictureHost } from '../state/gatewayPictures'
 import { relativeTime } from '../state/pulseLook'
+import { saveHostFile, sayIfFailed } from '../state/saveMedia'
+import { dataUrlPath } from '../state/workspace'
 import { CardView } from './BoardView'
 import { CARD_EXPORT_CAPABILITY } from '../state/cardExport'
 import { ExportableCard } from './ExportCard'
 import { Icon } from './icons'
 import { Markdown } from './Markdown'
-import { PageCard, PageFull } from './PagePreview'
+import { BytesViewer, FileViewer, type ViewedBytes } from './FileViewer'
+import { PageCard, PageFull, type OpenPageFile } from './PagePreview'
 import { PageLoading } from './PageLoading'
 import { PictureProfile } from './Picture'
 import { Select } from './Select'
@@ -268,6 +274,81 @@ function usePageAddress(store: PageStore, id: string, version: number | null, re
   return loaded
 }
 
+/** Another combined dashboard's file, as bytes: this window's own file routes don't reach that host. */
+async function farFile(host: string, profile: string, file: PageFile): Promise<ViewedBytes | null> {
+  const outcome = await window.conduit.keptHttp(host, dataUrlPath(file.path, profile), 'GET', undefined, 60_000)
+  const answer = (outcome.ok ? outcome.result : null) as { data_url?: unknown; dataUrl?: unknown } | null
+  const url = answer?.data_url ?? answer?.dataUrl
+  const found = typeof url === 'string' ? /^data:([^;,]*)[^,]*;base64,(.*)$/s.exec(url) : null
+  return found ? { name: file.name, mime: found[1]!, base64: found[2]! } : null
+}
+
+/**
+ * The files a page opens with `window.hermes.openFile`: one at a time, each only once the host says the profile's
+ * Artifacts list it, shown over the page as a chat's file card shows one. What stops one is said here too, since
+ * the page may say nothing. `covered`: something of this is over the page.
+ */
+function usePageFiles(store: PageStore): { open: OpenPageFile; covered: boolean; viewer: ReactNode } {
+  const { host, profile } = store
+  const [file, setFile] = useState<PageFile | null>(null)
+  const [told, setTold] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const busy = useRef(false)
+  const gone = useRef<AbortController | null>(null)
+  useEffect(() => {
+    const leaving = new AbortController()
+    gone.current = leaving
+    busy.current = false
+    setFile(null)
+    return () => leaving.abort()
+  }, [host, profile])
+  const open = useCallback<OpenPageFile>(
+    async path => {
+      const leaving = gone.current?.signal
+      if (!leaving || leaving.aborted) return 'unavailable'
+      if (busy.current) return 'busy'
+      busy.current = true
+      const shown = pictureHost()
+      const lookup: PageHttp = (method, path) => (host ? keptGateway(host).http(method, path, undefined, 30_000) : gateway.http(method, path, undefined, 30_000))
+      const found = await findPageFile(lookup, profile, path)
+      // The page has gone, or its dashboard has: nothing opens over what's there now.
+      if (leaving.aborted) return 'unavailable'
+      if (typeof found !== 'string' && (host !== null || pictureHost() === shown)) {
+        setFile(found)
+        return null
+      }
+      const refusal = typeof found === 'string' ? found : 'unavailable'
+      setTold(true)
+      void tell(refusal === 'gone' ? t('This file is no longer on your Hermes host.') : t("Couldn't open this file."), { signal: leaving }).then(() => {
+        if (leaving.aborted) return
+        busy.current = false
+        setTold(false)
+      })
+      return refusal
+    },
+    [host, profile]
+  )
+  const close = useCallback(() => {
+    busy.current = false
+    setFile(null)
+  }, [])
+  const read = useCallback(async () => (host && file ? farFile(host, profile, file) : null), [host, profile, file])
+  const download = async (path: string) => {
+    setSaving(true)
+    try {
+      sayIfFailed(await saveHostFile(path, profile))
+    } finally {
+      setSaving(false)
+    }
+  }
+  const viewer = !file ? null : host ? (
+    <BytesViewer key={file.path} read={read} name={file.name} downloads onClose={close} />
+  ) : (
+    <FileViewer file={{ path: file.path, profile, saving, onDownload: () => void download(file.path) }} name={file.name} onClose={close} />
+  )
+  return { open, covered: file !== null || told, viewer }
+}
+
 /** One storage per page shown, kept while its view lives, so a redraw doesn't hand the frame a new one. */
 function usePageStorage(data: PageData, readOnly: boolean): PageStorage {
   return useMemo(() => new PageStorage(data, readOnly), [data, readOnly])
@@ -472,6 +553,7 @@ export function LivePageFull({
   // menu. A version picked there is read-only when it's older than the current one.
   const older = named || (version !== null && (meta ? version < meta.current : !metaFailed))
   const storage = usePageStorage(data, older)
+  const files = usePageFiles(store)
   const versions = meta?.versions ?? []
   const shown = version ?? meta?.current ?? null
   const url = loaded && 'url' in loaded ? loaded.url : undefined
@@ -514,6 +596,8 @@ export function LivePageFull({
       name={meta?.title ?? title}
       onClose={onClose}
       storage={storage}
+      onOpenFile={files.open}
+      covered={files.covered}
       note={
         isCard ? (
           <>
@@ -576,6 +660,7 @@ export function LivePageFull({
           {t('Reload')}
         </button>
       )}
+      {files.viewer}
     </PageFull>
   )
 }
@@ -650,6 +735,7 @@ export function LivePageCard({ page }: { page: PageDirective }) {
   const [unserved, setUnserved] = useState<string | null>(null)
   const kept = lastUrl.current?.page === pageKey && lastUrl.current.url !== unserved ? lastUrl.current.url : undefined
   const storage = usePageStorage(data, page.version !== null)
+  const files = usePageFiles(store)
   const [title, setTitle] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
   // Full screen asks for the values meanwhile, so they aren't asked for twice.
@@ -734,13 +820,17 @@ export function LivePageCard({ page }: { page: PageDirective }) {
   if (failed && !kept) return <LivePageFailed name={name} message={failed} onRetry={() => setReads(count => count + 1)} />
   const url = isCard === null ? undefined : mine && 'url' in mine ? mine.url : failed ? kept : undefined
   return (
-    <PageCard
-      url={url}
-      name={name}
-      title={name}
-      storage={storage}
-      full={full}
-    />
+    <>
+      <PageCard
+        url={url}
+        name={name}
+        title={name}
+        storage={storage}
+        onOpenFile={files.open}
+        full={full}
+      />
+      {files.viewer}
+    </>
   )
 }
 

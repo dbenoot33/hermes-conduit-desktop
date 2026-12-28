@@ -55,7 +55,10 @@ const ESCAPE_SCRIPT =
  * after the phone's PageStorageBridge: `storage.get`, `set`, `remove` and
  * `keys`, each a Promise, asked of the view that shows the frame, which keeps
  * the page's data on the host. A value crosses as JSON text, so what the page
- * gets back is what it saved. `send` answers `undelivered`: a page sends no
+ * gets back is what it saved. `openFile` asks for a file of the profile's
+ * Artifacts to be opened over the page, which gets nothing of it: the browser
+ * itself says with the message whether the user has just clicked or pressed a
+ * key in the page. `send` answers `undelivered`: a page sends no
  * prompt. It goes in before the page's own scripts; a `::preview` page or one
  * written in a reply is never given it.
  */
@@ -63,8 +66,8 @@ export const STORAGE_SCRIPT =
   '<script>(()=>{let n=0;const w=new Map();addEventListener("message",e=>{if(e.source!==parent)return;const r=e.data&&e.data.conduitPageStorageReply;' +
   'if(!r)return;const p=w.get(r.id);if(!p)return;w.delete(r.id);if(r.ok)p[0](r.value==null?null:JSON.parse(r.value));else p[1](new Error(String(r.error||"unavailable")))});' +
   'const call=(op,key,value)=>new Promise((res,rej)=>{const id=++n;w.set(id,[res,rej]);const m={id,op};if(key!==undefined)m.key=String(key);if(value!==undefined)m.value=value;' +
-  'parent.postMessage({conduitPageStorage:m},"*")});' +
-  'window.hermes={maxLength:500,send:()=>Promise.resolve({ok:false,error:"undelivered"}),storage:{get:k=>call("get",k),' +
+  'parent.postMessage({conduitPageStorage:m},op==="openFile"?{targetOrigin:"*",includeUserActivation:true}:"*")});' +
+  'window.hermes={maxLength:500,send:()=>Promise.resolve({ok:false,error:"undelivered"}),openFile:p=>call("openFile",undefined,String(p)).then(()=>{}),storage:{get:k=>call("get",k),' +
   'set:(k,v)=>{let t;try{t=JSON.stringify(v)}catch(e){return Promise.reject(e)}if(t===undefined)return Promise.reject(new TypeError("not_json"));return call("set",k,t).then(()=>{})},' +
   'remove:k=>call("remove",k).then(()=>{}),keys:()=>call("keys")}}})()</script>'
 
