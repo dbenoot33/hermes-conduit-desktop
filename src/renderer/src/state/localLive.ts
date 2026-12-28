@@ -25,6 +25,8 @@ export const SAMPLE_RATE = 24_000
 export const KEEPALIVE_MS = 20_000
 /** A speech server that just started can take a while to warm up. */
 export const READY_TIMEOUT_MS = 90_000
+/** How long the readiness check's ask may still come after a response ended without it: a server may say a line of its own first (notifier issue 2085). */
+export const READY_ASK_GRACE_MS = 3_000
 /** What one delta carries at most, in code points (the plugin takes up to 8,000). */
 export const MAX_DELTA = 4_000
 

@@ -45,6 +45,7 @@ import {
   PLUGIN_MISSING,
   RESPONSE_CANCEL,
   READY_TIMED_OUT,
+  READY_ASK_GRACE_MS,
   READY_TIMEOUT_MS,
   SAMPLE_RATE,
   SOCKET_PATH,
@@ -314,6 +315,10 @@ export function LocalLiveCall({
   // The readiness check: its marker, and whether its (unspoken) response is still going.
   const marker = useRef<string | null>(null)
   const checking = useRef(false)
+  // A response started since the check was asked (the check's own, once its ask came): the next one is the call's.
+  const checkStarted = useRef(false)
+  // A response ended with the check's ask not here yet: how long the ask may still take.
+  const askTimer = useRef<number | undefined>(undefined)
   // The plugin's open turn, and the Hermes reply it speaks.
   const turn = useRef<{ id: string; spoke: boolean } | null>(null)
   const follow = useRef<Follow | null>(null)
@@ -828,6 +833,9 @@ export function LocalLiveCall({
     const words = readinessMarker()
     marker.current = words
     checking.current = true
+    checkStarted.current = false
+    window.clearTimeout(askTimer.current)
+    askTimer.current = undefined
     send(readinessCheck(words))
   }
 
@@ -835,6 +843,8 @@ export function LocalLiveCall({
     attempt.current = 0
     if (ready.current) return
     ready.current = true
+    window.clearTimeout(askTimer.current)
+    askTimer.current = undefined
     trace.current?.step(agent.current ? 'Session ready (agent mode, server VAD)' : 'Session ready (Hermes answers each turn, server VAD)')
     setPhase('listening')
     deliverGap()
@@ -877,7 +887,18 @@ export function LocalLiveCall({
         }
         return
       case 'responseStarted':
-        if (checking.current) return
+        if (checking.current) {
+          // Once the check is answered, a response after its own is the call's: it plays though the server never
+          // ended the check's (notifier issue 2085).
+          if (!ready.current || !checkStarted.current) {
+            // It may be the check's own, whose ask can take a cold server longer than the grace.
+            window.clearTimeout(askTimer.current)
+            askTimer.current = undefined
+            checkStarted.current = true
+            return
+          }
+          checking.current = false
+        }
         responding.current = true
         leaving.current.modelSpeaks()
         gate.current.replyStarted()
@@ -885,9 +906,16 @@ export function LocalLiveCall({
         return
       case 'responseDone':
         if (checking.current) {
-          checking.current = false
-          // The check's response ended without its ask reaching this call: the server's model isn't Hermes here.
-          if (!ready.current) fail(ANSWERED_WITHOUT_HERMES())
+          if (ready.current) {
+            checking.current = false
+            return
+          }
+          // Not the check's, if its ask is still coming: one the server started by itself (a line of its own as the
+          // call connects). No ask soon after means the server's model isn't Hermes here.
+          checkStarted.current = false
+          askTimer.current ??= window.setTimeout(() => {
+            if (!ready.current) fail(ANSWERED_WITHOUT_HERMES())
+          }, READY_ASK_GRACE_MS)
           return
         }
         responding.current = false
@@ -1044,6 +1072,8 @@ export function LocalLiveCall({
       connection.current += 1
       marker.current = null
       checking.current = false
+      window.clearTimeout(askTimer.current)
+      askTimer.current = undefined
       if (ready.current) {
         ready.current = false
         responding.current = false
@@ -1059,6 +1089,8 @@ export function LocalLiveCall({
     }
     const retryAfter = (failed: number) => {
       window.clearTimeout(readyTimer)
+      window.clearTimeout(askTimer.current)
+      askTimer.current = undefined
       trace.current?.step(`Setup failed: trying again in ${reconnectDelayMs(failed) / 1000} s`)
       window.setTimeout(() => !over() && reopen(failed + 1), reconnectDelayMs(failed))
     }
@@ -1133,6 +1165,7 @@ export function LocalLiveCall({
     void connect()
     return () => {
       window.clearTimeout(readyTimer)
+      window.clearTimeout(askTimer.current)
       window.clearInterval(keepalive)
       stopListening()
       gone = true
