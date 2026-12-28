@@ -9,8 +9,11 @@
  * last seen at, a room by the newest event of its log (`latestSeq`) shown.
  * Activity from before the first look counts as read, so this update doesn't
  * light every bot up; a room is read up to what it held when first listed.
+ * What's read here and on the user's other devices is kept in step through the
+ * plugin (state/botsReadSync, hermes-conduit issue 5584).
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { noteBotRead, useReadOnceWatched } from './botsReadSync'
 
 export interface BotsSeen {
   /** Bot Chat activity at or before this (ms) counts as read. */
@@ -127,12 +130,17 @@ export function useShownBot<B extends { name: string; botChatId?: string }>(
 /**
  * While a Bot Chat shows (`host` and `profile` given), it's read up to now: when it comes up, as `activity` moves (its
  * replies landing, a turn ending) and when it goes. The roster's activity time comes from a debounced read that can
- * land after it's left, so the mark doesn't wait on it (DeepSeek, desktop#2005).
+ * land after it's left, so the mark doesn't wait on it (DeepSeek, desktop#2005). The user's other devices read it too
+ * once this window is in front, or, for a docked page, once `watched` says the main one is (issue 5584).
  */
-export function useSeesBotChat(host: string | undefined, profile: string | undefined, activity: readonly unknown[]): void {
+export function useSeesBotChat(host: string | undefined, profile: string | undefined, activity: readonly unknown[], watched?: () => Promise<boolean>): void {
+  const readOnceWatched = useReadOnceWatched(!!host && !!profile, watched)
   useEffect(() => {
     if (!host || !profile) return
-    const see = () => markBotSeen(host, profile, Date.now())
+    const see = () => {
+      markBotSeen(host, profile, Date.now())
+      readOnceWatched(() => noteBotRead(host, profile, Date.now()))
+    }
     see()
     return see
   }, [host, profile, ...activity])

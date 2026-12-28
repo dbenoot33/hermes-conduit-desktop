@@ -393,7 +393,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
   // Docked too, while it shows: the lists' activity times come from polls that can land after it's left.
   const shownItems = useTranscriptValue(transcriptStore, state => state.items.length)
   const seesBotChat = botChat && !!host && (!docked || dockedShown)
-  useSeesBotChat(seesBotChat ? host : undefined, seesBotChat ? (profile ?? 'default') : undefined, [shownItems, running])
+  useSeesBotChat(seesBotChat ? host : undefined, seesBotChat ? (profile ?? 'default') : undefined, [shownItems, running], docked ? pageWatched : undefined)
 
   // The chat's id on its dashboard: a new chat's once Hermes has stored it.
   const chatId = request.fresh ? (chat.storedId ?? null) : (chat.storedId ?? request.id)

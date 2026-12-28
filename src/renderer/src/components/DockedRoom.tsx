@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { IPC, type ConnectionStatus } from '@shared/ipc'
 import { dockedRoomUrl, type DockedRoomRequest } from '@shared/chatWindows'
 import { t } from '../../../shared/i18n'
 import { ROOM_RULES_CAPABILITY } from '../state/roomChoices'
 import { ROOM_LEAVE_CAPABILITY, canLeave as canLeaveCopy, copyApprovals, copyRoom } from '../state/roomCopies'
 import { ROOM_FILES_CAPABILITY, ROOM_FILES_LINKED_CAPABILITY, ROOM_FILE_PICTURES_CAPABILITY, ROOM_FILE_READS_CAPABILITY } from '../state/roomFiles'
+import { noteRoomRead, useReadOnceWatched } from '../state/botsReadSync'
 import { ROOM_CHATS_CAPABILITY, wrapUpPrompt } from '../state/roomChats'
 import { openRoomChatHere } from '../state/roomChatOpen'
 import { setAvatarHost, useBots } from '../state/useBots'
@@ -17,6 +18,9 @@ import { useRoomLooks } from '../state/useRoomLooks'
 import { GlowContext, useGlowColors } from './GlowColors'
 import { RoomView } from './RoomView'
 import { WEBVIEW_POPUPS } from '../state/webviewPopups'
+
+/** Whether the main window, whose pane this page is, is in front. */
+const pageWatched = () => window.conduit.pageWatched()
 
 /**
  * Another combined dashboard's group chat, in a frame in the main window's
@@ -54,6 +58,15 @@ export function DockedRoom({ request }: { request: DockedRoomRequest }) {
   const approvals = useMemo(() => (copy ? copyApprovals(copies.approvals, copy, copies.copies) : []), [copy, copies.approvals, copies.copies])
   const [note, setNote] = useState<string | null>(null)
   const shown = room ?? copyAsRoom
+  // Read here, it's read on the user's other devices too (hermes-conduit issue 5584).
+  const hostedId = room?.roomId
+  const readOnceWatched = useReadOnceWatched(!!host && !!hostedId, pageWatched)
+  const seeRoomLog = useCallback(
+    (seq: number) => {
+      if (host && hostedId) readOnceWatched(() => noteRoomRead(host, hostedId, seq))
+    },
+    [host, hostedId, readOnceWatched]
+  )
   const onOpenRoomChat = caps.includes(ROOM_CHATS_CAPABILITY)
     ? async (agent: { profile: string }, wrapUp: boolean) => {
         if (!shown) return
@@ -134,6 +147,7 @@ export function DockedRoom({ request }: { request: DockedRoomRequest }) {
             canEditSettings={rooms.capabilities?.context === true}
             canContinueDiscussions={rooms.capabilities?.canContinue === true}
             canApprove={rooms.capabilities?.canApprove === true}
+            onSeen={seeRoomLog}
           />
         ) : null}
       </div>

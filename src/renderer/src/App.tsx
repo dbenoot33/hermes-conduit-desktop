@@ -349,7 +349,8 @@ import { CHAT_MOVED_KEY } from './state/projects'
 import { useAnsweringBots, useKeptLiveStatus, useLiveStatus, type KeptLiveTarget } from './state/liveStatus'
 import { loadPins, newPin, pinsOfChat, savePins, type PinnedReply } from './state/pinnedReplies'
 import { PinnedRepliesSheet, type PinControls } from './components/PinnedReplies'
-import { botSeenKey, botUnread as isBotUnread, roomUnread as isRoomUnread, seeBot, seeRoom, seedRooms, useBotsSeen, useSeesBotChat, useShownBot } from './state/botsUnread'
+import { BOTS_READ_CAPABILITY, noteRoomRead, useBotsReadSync, useReadOnceWatched } from './state/botsReadSync'
+import { botSeenKey, botUnread as isBotUnread, roomSeenKey, roomUnread as isRoomUnread, seeBot, seeRoom, seedRooms, useBotsSeen, useSeesBotChat, useShownBot } from './state/botsUnread'
 import { loadMarks, saveMarksSoon, toggleStar, isStarred, isUnread as isRowUnread, showsUnread, projectChatUnread as projectChatUnreadIn, type ChatMarks } from './state/chatMarks'
 import { chatsOpened } from './state/chatOpens'
 import { CHAT_SYNC_CAPABILITY, useChatSync } from './state/chatSync'
@@ -3387,6 +3388,19 @@ function Shell({
       if (openRoomSeenId) updateBotsSeen(current => seeRoom(current, seenHost, openRoomSeenId, seq))
     },
     [openRoomSeenId, seenHost, updateBotsSeen]
+  )
+  // What's read here is read on the user's other devices, and theirs here (state/botsReadSync, hermes-conduit issue
+  // 5584), on this dashboard and the combined ones whose bots the list holds.
+  const openRoomSeenSeq = openRoomSeenId && seenHost ? botsSeen.rooms[roomSeenKey(seenHost, openRoomSeenId)] : undefined
+  const roomReadOnceWatched = useReadOnceWatched(!!openRoomSeenId)
+  useEffect(() => {
+    if (openRoomSeenId && openRoomSeenSeq !== undefined) roomReadOnceWatched(() => noteRoomRead(seenHost, openRoomSeenId, openRoomSeenSeq))
+  }, [openRoomSeenId, openRoomSeenSeq, seenHost, roomReadOnceWatched])
+  const botsReadServed = usePluginServed(connected, status.url, keptHosts, BOTS_READ_CAPABILITY)
+  useBotsReadSync(
+    [...(connected && seenHost && botsReadServed.own ? [seenHost] : []), ...botsReadServed.far],
+    host => (host === seenHost ? shownHostHttp(host) : keptGateway(host).http),
+    updateBotsSeen
   )
   const botFaceUnread = useCallback(
     (tile: MixedTile) => {
