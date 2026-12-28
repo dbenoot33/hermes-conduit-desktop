@@ -23,8 +23,19 @@ const made = new WeakMap<BrowserWindow, { min: { width: number; height: number }
 
 /** Whether a window shows a page of the app: a website, a sign-in or an ask's own page keeps its size. */
 export function isAppPage(url: string, devUrl = process.env.ELECTRON_RENDERER_URL): boolean {
-  if (devUrl) return url.startsWith(devUrl)
+  // The dev server draws index.html at its root. The wake phrase's listener (wake.html) is never seen.
+  if (devUrl) return url.startsWith(devUrl) && /^\/?(?:(?:index|studio)\.html)?(?:[?#]|$)/.test(url.slice(devUrl.length))
   return /^file:[^?#]*\/renderer\/(index|studio)\.html(?:[?#]|$)/.test(url)
+}
+
+/** Gives a window the smallest size it has at the size drawn, on the display it's on. */
+function hold(window: BrowserWindow, made: { width: number; height: number }) {
+  const bounds = window.getBounds()
+  const area = screen.getDisplayMatching(bounds).workArea
+  const min = sizedMinimum(made, interfaceSize(), area)
+  const [width, height] = window.getMinimumSize()
+  if (width !== min.width || height !== min.height) window.setMinimumSize(min.width, min.height)
+  return { bounds, area, min }
 }
 
 function draw(window: BrowserWindow): void {
@@ -40,10 +51,7 @@ function draw(window: BrowserWindow): void {
   if (was.buttons) window.setWindowButtonPosition(sizedButtons(was.buttons, size))
   // Quick Ask, Voice Control and the pets size their own windows (their `resized`), and Linux calls such a window's size now its smallest.
   if (!window.isResizable() || !was.min.width || !was.min.height) return
-  const bounds = window.getBounds()
-  const area = screen.getDisplayMatching(bounds).workArea
-  const min = sizedMinimum(was.min, size, area)
-  window.setMinimumSize(min.width, min.height)
+  const { bounds, area, min } = hold(window, was.min)
   if (window.isMaximized() || window.isFullScreen() || window.isMinimized()) return
   // A new smallest size doesn't grow a window already under it.
   if (bounds.width < min.width || bounds.height < min.height) window.setBounds(placeOnScreen(bounds, [area], min))
@@ -53,6 +61,11 @@ function draw(window: BrowserWindow): void {
 export function followInterfaceSize(): void {
   app.on('browser-window-created', (_event, window) => {
     window.webContents.on('did-navigate', () => draw(window))
+    // Taken to another display: a smaller one still holds the whole window, and a bigger one gives the layout its room.
+    window.on('move', () => {
+      const was = made.get(window)
+      if (was && interfaceSize() > 1 && window.isResizable() && was.min.width && was.min.height) hold(window, was.min)
+    })
   })
 }
 

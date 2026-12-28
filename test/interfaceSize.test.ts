@@ -11,6 +11,8 @@ const env = vi.hoisted(() => {
     zoom = 1
     url = ''
     maximized = false
+    moved: () => void = () => {}
+    on = (name: string, listener: () => void) => void (name === 'move' && (this.moved = listener))
     navigated: () => void = () => {}
     webContents = {
       getURL: () => this.url,
@@ -93,6 +95,20 @@ describe('Interface size', () => {
     expect(main.zoom).toBe(1)
   })
 
+  it('gives a window taken to another display the smallest size that display allows', async () => {
+    const { setInterfaceSize } = await start()
+    const main = new env.Win({ x: 0, y: 25, width: 1300, height: 728 }, [760, 520]).load(APP)
+    setInterfaceSize(1.5)
+    expect(main.min).toEqual([1140, 728])
+    const small = env.area
+    env.area = { x: 1366, y: 0, width: 2560, height: 1440 }
+    main.moved()
+    expect(main.min).toEqual([1140, 780])
+    env.area = small
+    main.moved()
+    expect(main.min).toEqual([1140, 728])
+  })
+
   it('leaves windows on other pages alone', async () => {
     const { setInterfaceSize, isAppPage } = await start()
     const signIn = new env.Win({ x: 0, y: 0, width: 400, height: 500 }, [380, 480]).load('https://accounts.example.com/')
@@ -107,6 +123,8 @@ describe('Interface size', () => {
     expect(isAppPage('file:///C:/Users/a/AppData/Local/Programs/conduit/resources/app.asar/out/renderer/studio.html?p=1')).toBe(true)
     expect(isAppPage('data:text/html;charset=utf-8,/renderer/index.html')).toBe(false)
     expect(isAppPage('http://localhost:5173/#quick', 'http://localhost:5173')).toBe(true)
+    expect(isAppPage('http://localhost:5173/studio.html?p=1', 'http://localhost:5173')).toBe(true)
+    expect(isAppPage('http://localhost:5173/wake.html#a', 'http://localhost:5173')).toBe(false)
   })
 
   it('takes only the sizes offered', async () => {

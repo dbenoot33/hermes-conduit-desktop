@@ -104,6 +104,8 @@ describe('a popped-out pet’s window', () => {
 
   it('stays on the screen', () => {
     expect(keptOn({ x: -40, y: 880, width: 80, height: 90 }, area)).toEqual({ x: 0, y: 810, width: 80, height: 90 })
+    // Taller than the screen (a long bubble at a big Interface size): the pet at its foot stays in reach.
+    expect(keptOn({ x: 10, y: 0, width: 80, height: 960 }, area)).toEqual({ x: 10, y: area.y + area.height - 960, width: 80, height: 960 })
     expect(droppedBounds({ x: 1430, y: 10 }, { width: 80, height: 90 }, area)).toEqual({ x: 1360, y: 0, width: 80, height: 90 })
   })
 

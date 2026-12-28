@@ -31,7 +31,7 @@ export interface VoiceControlDeps {
 /** The window's place for a page `drawn` high, at Interface size `size`: centred at the bottom of the display the pointer is on, growing upward. */
 export function voicePlace(area: { x: number; y: number; width: number; height: number }, drawn: number, size = 1) {
   const width = Math.max(1, Math.min(Math.round(WIDTH * size), area.width - 2 * EDGE))
-  const height = Math.ceil(drawn * size)
+  const height = Math.max(1, Math.min(Math.ceil(drawn * size), area.height - 2 * EDGE))
   return { x: Math.round(area.x + (area.width - width) / 2), y: area.y + area.height - EDGE - height, width, height }
 }
 
