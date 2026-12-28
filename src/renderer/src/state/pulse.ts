@@ -132,6 +132,8 @@ export type QuietReason = 'until' | 'day'
 export interface PulseFeed {
   cards: PulseCard[]
   unseen: number
+  /** How many cards are urgent, due today or overdue, for the app icon's number; 0 from an older plugin. */
+  due: number
   homeChatId: string
   /** The profile Pulse runs in: a card from no chat gets a new chat there. */
   profile: string
@@ -224,6 +226,7 @@ export function parseFeed(raw: unknown): PulseFeed {
   return {
     cards: (Array.isArray(object.cards) ? object.cards : []).map(parseCard).filter((card): card is PulseCard => card !== null),
     unseen: int(object.unseen) ?? 0,
+    due: Math.max(0, int(object.due) ?? 0),
     homeChatId: str(object.home_chat_id),
     profile: str(object.profile) || 'default',
     quietNow: quiet,

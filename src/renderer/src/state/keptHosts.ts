@@ -1034,9 +1034,9 @@ export function takeEditProfileAfterSwitch(host: string, bots: readonly Bot[] | 
  * minute read while Pulse is on screen. A host whose Pulse doesn't answer has
  * no count (and no chip).
  */
-export function useKeptPulse(kept: readonly KeptHost[], on: boolean): Map<string, number> {
-  const [counts, setCounts] = useState<Map<string, number>>(() => new Map())
-  const live = on
+export function useKeptPulse(kept: readonly KeptHost[], on: boolean, forBadge = false): { unseen: Map<string, number>; due: number } {
+  const [counts, setCounts] = useState<Map<string, { unseen: number; due: number }>>(() => new Map())
+  const live = on || forBadge
     ? kept
         .filter(h => h.state === 'live')
         .map(h => h.url)
@@ -1048,15 +1048,16 @@ export function useKeptPulse(kept: readonly KeptHost[], on: boolean): Map<string
     if (!urls.length) return
     let stopped = false
     const read = async () => {
-      if (document.hidden) return
+      if (document.hidden && !forBadge) return
       const read = await Promise.all(
         urls.map(async url => {
           const outcome = await window.conduit.keptHttp(url, `${PULSE}/feed`)
-          return [url, outcome.ok ? parseFeed(outcome.result).unseen : null] as const
+          const feed = outcome.ok ? parseFeed(outcome.result) : null
+          return [url, feed && { unseen: feed.unseen, due: feed.due }] as const
         })
       )
       if (stopped) return
-      setCounts(new Map(read.filter((entry): entry is readonly [string, number] => entry[1] !== null)))
+      setCounts(new Map(read.filter((entry): entry is readonly [string, { unseen: number; due: number }] => entry[1] !== null)))
     }
     void read()
     const timer = setInterval(() => void read(), KEPT_CHATS_POLL_MS)
@@ -1064,8 +1065,14 @@ export function useKeptPulse(kept: readonly KeptHost[], on: boolean): Map<string
       stopped = true
       clearInterval(timer)
     }
-  }, [live])
-  return counts
+  }, [live, forBadge])
+  return useMemo(
+    () => ({
+      unseen: new Map([...counts].map(([url, count]) => [url, count.unseen])),
+      due: [...counts.values()].reduce((sum, count) => sum + count.due, 0)
+    }),
+    [counts]
+  )
 }
 
 export interface PulseChip {

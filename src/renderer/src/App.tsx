@@ -1300,7 +1300,15 @@ function Shell({
   useEffect(() => {
     if (section !== 'chats') setQuote(null)
   }, [section])
-  const pulse = usePulse(connected, section === 'pulse')
+  // What the app icon's number counts (state/appBadge).
+  const [badgeMode, setBadgeMode] = useState<BadgeMode>(loadBadgeMode)
+  useEffect(() => {
+    const follow = (event: Event) => setBadgeMode((event as CustomEvent<BadgeMode>).detail)
+    window.addEventListener(BADGE_MODE_EVENT, follow)
+    return () => window.removeEventListener(BADGE_MODE_EVENT, follow)
+  }, [])
+  // Under Urgent and due only the number needs Pulse's feed with the window hidden too.
+  const pulse = usePulse(connected, section === 'pulse', badgeMode === 'urgent')
   // The Inbox's scheduled jobs read the Chats list's profile, or every profile All lists, as its feeds do (hermes-conduit issue 4615).
   // Show in All changing here or in another window reads the left-out list again.
   const [leftOutSeen, setLeftOutSeen] = useState(0)
@@ -2657,13 +2665,6 @@ function Shell({
     window.addEventListener('storage', stored)
     return () => window.removeEventListener('storage', stored)
   }, [])
-  // The app icon's number (state/appBadge): Needs you, and each unread chat that isn't already in it.
-  const [badgeMode, setBadgeMode] = useState<BadgeMode>(loadBadgeMode)
-  useEffect(() => {
-    const follow = (event: Event) => setBadgeMode((event as CustomEvent<BadgeMode>).detail)
-    window.addEventListener(BADGE_MODE_EVENT, follow)
-    return () => window.removeEventListener(BADGE_MODE_EVENT, follow)
-  }, [])
   const [listHiding, setListHiding] = useState(0)
   useEffect(() => {
     const follow = () => setListHiding(n => n + 1)
@@ -3610,7 +3611,7 @@ function Shell({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roster.bots, chatProfile, section])
   // ...and a Pulse chip each, with how many cards are new there.
-  const keptPulse = useKeptPulse(keptHosts, section === 'pulse')
+  const { unseen: keptPulse, due: keptPulseDue } = useKeptPulse(keptHosts, section === 'pulse', badgeMode === 'urgent')
   const pulseUnseen = pulse.feed?.unseen ?? 0
   /**
    * Another combined dashboard whose Pulse feed the page shows, in a docked frame on its kept connection, with
@@ -3901,14 +3902,16 @@ function Shell({
     return unreadListedIds(listedRows, scope, hiding, row => showsUnread(shownMarks, row, row.id === readRow?.id))
     // listHiding: read Show in All and the filters' choices again once the list changes one.
   }, [listedRows, shownMarks, readRow, chatProfile, botNames, projectFilter, markHost, listHiding])
+  // Pulse's cards that are urgent, due today or overdue, here and on the other combined dashboards (notifier issue 2086).
+  const pulseDue = (pulse.feed?.due ?? 0) + keptPulseDue
   const badge = useMemo(() => {
     // A live request's stored id: the chat on screen's, a chat this window opened (chats), else a waiting row's.
     const storedOf = (id: string) => (id === chat.liveId ? chat.storedId : chats.current.get(id)?.storedId)
     const requestIds = requests.flatMap(r => (r.sessionId ? [r.sessionId] : []))
     const badgeWaiting = badgeWaitingIds(waitingIds, requestIds, storedOf, waiting.rows, otherWaiting)
     // And what wears the unread dot in the bots list: Bot Chats and group chats (hermes-conduit issue 4349).
-    return badgeCount(badgeMode, needsCount, badgeWaiting, [...listUnreadIds, ...botsUnreadIds])
-  }, [badgeMode, needsCount, waitingIds, requests, chat.liveId, chat.storedId, waiting.rows, otherWaiting, listUnreadIds, botsUnreadIds])
+    return badgeCount(badgeMode, needsCount, badgeWaiting, [...listUnreadIds, ...botsUnreadIds], pulseDue)
+  }, [badgeMode, pulseDue, needsCount, waitingIds, requests, chat.liveId, chat.storedId, waiting.rows, otherWaiting, listUnreadIds, botsUnreadIds])
   // The dashboard windows' own Hermes' share (a window per Hermes, stage 2b), which the main window draws with its own.
   const [windowsBadge, setWindowsBadge] = useState(0)
   useEffect(() => (DASHBOARD_WINDOW ? undefined : window.conduit.onWindowsBadge?.(setWindowsBadge)), [])

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { badgeCount, badgeText, badgeWaitingIds } from '../src/renderer/src/state/appBadge'
 
+import { parseFeed } from '../src/renderer/src/state/pulse'
+
 vi.mock('electron', () => ({}))
 
 const { cleanCount, cleanImage } = await import('../src/main/appBadge')
@@ -14,6 +16,14 @@ describe('the app icon badge (hermes-conduit issue 3458)', () => {
   it('counts only Needs you under Needs you only, and nothing when off', () => {
     expect(badgeCount('needsYou', 2, new Set(), ['s2', 's3'])).toBe(2)
     expect(badgeCount('off', 2, new Set(), ['s2'])).toBe(0)
+  })
+
+  it('counts Needs you and what Pulse has urgent or due under Urgent and due only (notifier issue 2086)', () => {
+    expect(badgeCount('urgent', 2, new Set(), ['s2', 's3'], 3)).toBe(5)
+    expect(badgeCount('chats', 1, new Set(), ['s2'], 3)).toBe(2)
+    expect(badgeCount('needsYou', 1, new Set(), ['s2'], 3)).toBe(1)
+    expect(parseFeed({ cards: [], due: 2 }).due).toBe(2)
+    expect(parseFeed({ cards: [] }).due).toBe(0)
   })
 
   it('counts a background request once with its unread chat, by the stored id a waiting row or this window knows', () => {
