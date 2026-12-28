@@ -118,8 +118,8 @@ describe('⌘Enter while recording', () => {
 
   it('makes only the hidden chat inert when Code reuses the mounted Workbench', () => {
     const app = readFileSync(resolve(__dirname, '../src/renderer/src/App.tsx'), 'utf8')
-    expect(app).toContain("away={section !== 'chats' && !codeRoot}")
-    expect(app).toContain('<main className="chat" aria-label={title || t(\'Chat\')} ref={chatPane} inert={!!codeRoot || !!dockedChat}')
+    expect(app).toContain("away={section !== 'chats' && !groupInChats && !codeRoot}")
+    expect(app).toContain('<main className="chat" aria-label={title || t(\'Chat\')} ref={chatPane} inert={!!codeRoot || !!dockedChat || groupInChats}')
     expect(app).toContain('const workspaceRoot = codeRoot || (benchShown ? benchRoot : null)')
   })
 

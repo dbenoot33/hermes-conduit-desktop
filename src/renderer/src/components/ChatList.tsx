@@ -37,6 +37,8 @@ import { filterProjects, hiddenNow, hiddenProjectsSlot, projectIndex, readHidden
 import { hiddenSourcesReader, offeredSources, writeHiddenSources } from '../state/hiddenSources'
 import { inListScope, listHides, noteListHidingChanged } from '../state/listedChats'
 import type { Project } from '../state/projects'
+import { ChatsGroups, type ChatsGroupsSource } from './ChatsGroups'
+import { GROUPS_KEY, groupsInView } from '../state/chatsGroups'
 import { ProfileColumn } from './ProfileColumn'
 import { ProfileMenu } from './ProfileMenu'
 import { useProfileSwitch } from '../state/profileColumn'
@@ -216,6 +218,8 @@ interface Props {
    * section of their own, and by what was said in them. `sessions`: every workstream's chat on this dashboard.
    */
   work?: { bots: readonly WorkBot[]; onOpen: (match: WorkMatch) => void }
+  /** The group chats, listed over the chats (desktop#2649). */
+  groups?: ChatsGroupsSource
   /** Opens every pinned reply; left out while there are none. */
   onPinnedReplies?: () => void
   /** Move to Project: the projects a chat can move into (its profile's, each with its folder), read when asked. */
@@ -331,6 +335,7 @@ export function ChatList({
   hiddenSearchIds,
   guestChats = NO_GUEST_CHATS,
   work,
+  groups,
   moveTargets,
   onMove,
   onOpenBeside,
@@ -883,27 +888,34 @@ export function ChatList({
     }
     return { unread, waits }
   }, [rows, waitingIds, marks])
+  // Group chats, over the chats: what the filters and the search leave of them.
+  const groupsUnder = (filters: ChatFilterKey[], words: string) =>
+    groups && !(words && exact) ? groupsInView(groups.groups, { here: searchScope, profile, otherHost: otherProfile?.host, filters, query: words, openKey: groups.openKey }) : []
+  const shownGroups = groupsUnder(otherProfile ? [] : active, trimmed)
   // The Filter menu's counts: each choice beside the other groups' choices, alone in its own (the phone's facet).
   const choice = (key: ChatFilterKey, label: string): FilterChoice => ({
     key,
     label,
     // This dashboard's chats count only while Filter › Dashboards lists them.
-    count: filterOpen && filterContext && (!chosenHosts.size || chosenHosts.has(searchScope)) ? selectRows(inShown, facetOf(active, key), filterContext).length : 0
+    count:
+      (filterOpen && filterContext && (!chosenHosts.size || chosenHosts.has(searchScope)) ? selectRows(inShown, facetOf(active, key), filterContext).length : 0) +
+      (filterOpen && key === 'unread' ? groupsUnder(facetOf(active, key), '').length : 0)
   })
   // Filter › Dashboards' counts: this one's chats under the other filters; another's while nothing else narrows, as
-  // only then does the list show them.
+  // only then does the list show them. Its group chats too.
   const dashboardChoice = ({ host, name }: { host: string; name: string }): FilterChoice => ({
     key: `host:${host}`,
     label: name,
     count: !filterOpen
       ? 0
-      : host === searchScope
+      : groupsUnder([...narrowing, `host:${host}`], '').length +
+        (host === searchScope
         ? filterContext && narrowing.length
           ? selectRows(inShown, narrowing, filterContext).length
           : inShown.length
         : narrowing.length
           ? 0
-          : otherRows.filter(r => r.host === host).length
+          : otherRows.filter(r => r.host === host).length)
   })
   // The empty list's words: the phone's emptyStateFilter, Starred first, then In progress or Done, then a status.
   const emptyFilter =
@@ -1013,7 +1025,8 @@ export function ChatList({
   // Once per chat, when its row is first listed: folding the open chat's group afterwards keeps it folded.
   const unfoldedFor = useRef<string | null>(null)
   useEffect(() => {
-    if (!selectedId) unfoldedFor.current = null
+    // A group chat open over the chat leaves its group as it was, for the way back.
+    if (!selectedId && !groups?.openKey) unfoldedFor.current = null
     if (!listedAs || unfoldedFor.current === selectedId) return
     unfoldedFor.current = selectedId
     const key = foldedKeyForSelection(sections, listedAs)
@@ -1264,7 +1277,29 @@ export function ChatList({
                 : t('Hermes couldn’t read {profile}’s chats.', { profile: u.profile })}
           </div>
         ))}
-        {rows && sections.length === 0 && !query.trim() && !error && !(explained && emptyFilter === null) ? (
+        {shownGroups.length ? (
+          <ChatsGroups
+            source={groups!}
+            groups={shownGroups}
+            bots={bots ?? []}
+            badgeFor={badgeFor}
+            closed={sectionFolded(GROUPS_KEY, closedSections, !!trimmed || looksUp)}
+            onToggle={() => toggleSection(GROUPS_KEY)}
+            showsAll={showingAll.has(GROUPS_KEY)}
+            onShowAll={
+              trimmed || looksUp
+                ? undefined
+                : all =>
+                    setShowingAll(current => {
+                      const next = new Set(current)
+                      if (all) next.add(GROUPS_KEY)
+                      else next.delete(GROUPS_KEY)
+                      return next
+                    })
+            }
+          />
+        ) : null}
+        {rows && sections.length === 0 && !(looksUp && shownGroups.length) && !query.trim() && !error && !(explained && emptyFilter === null) ? (
           <div className="empty">
             {hidesEverything && hiddenProjects.size && hiddenSources.size
               ? t('The chats here are hidden in Filter > Projects and Filter > Sources > Show in Chats. Tick them again to show them.')
@@ -1592,7 +1627,7 @@ export function ChatList({
             ))}
           </div>
         ) : null}
-        {rows && query.trim() && !sections.length && !workFound.length && !contentMatches.length && !content.searching && !foundPages.length ? (
+        {rows && query.trim() && !sections.length && !shownGroups.length && !workFound.length && !contentMatches.length && !content.searching && !foundPages.length ? (
           <div className="empty">{t('No matching conversations')}</div>
         ) : null}
       </div>

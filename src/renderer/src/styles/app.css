@@ -18481,6 +18481,16 @@ main.docked-pulse.pulse-page {
   border-radius: 2px;
 }
 
+/* A group chat opened from the chat list (desktop#2649), in the place of the chat and its panels, which stay mounted under it. */
+.chats-section > .group-pane {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+}
+.chats-section > .group-pane ~ * {
+  display: none;
+}
+
 .chats-section .chat {
   background: transparent;
 }
