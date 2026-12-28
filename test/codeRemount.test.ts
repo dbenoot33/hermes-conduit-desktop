@@ -22,7 +22,7 @@ async function drawer(windowChoices = new Map<string, string>(), platform = 'lin
   http.mockReset()
   const open = vi.fn(async (_path: string, query: { id: string }, _host: string) => ({ ok: true, id: 'socket-' + query.id }))
   const send = vi.fn()
-  type Event = { id: string; type: 'open' | 'close' }
+  type Event = { id: string; type: 'open' | 'close' } | { id: string; type: 'message'; data: string }
   const listeners = new Set<(event: Event) => void>()
   vi.stubGlobal('conduit', {
     platform, liveOpen: open, liveClose: vi.fn(), liveSend: send, onLive: (listener: (event: Event) => void) => {
@@ -47,7 +47,11 @@ async function drawer(windowChoices = new Map<string, string>(), platform = 'lin
   const click = (selector: string) => act(() => host.querySelector<HTMLButtonElement>(selector)!.click())
   return {
     tree, mount, click, host, send, open,
-    emit: (id: string, type: Event['type']) => act(() => {
+    output: (id: string, text: string) => act(() => {
+      const data = JSON.stringify({ type: 'output', b64: btoa(text), end: text.length })
+      listeners.forEach(listener => listener({ id: 'socket-' + id, type: 'message', data }))
+    }),
+    emit: (id: string, type: 'open' | 'close') => act(() => {
       listeners.forEach(listener => listener({ id: 'socket-' + id, type }))
     }),
     leave: () => act(() => tree.render(null)),
@@ -554,5 +558,55 @@ it('keeps each account’s pins and commands apart on one dashboard', async () =
     expect(d.selected()).toBe('one')
     expect(commands()).toEqual(['make'])
     expect(readShortcuts(terminalScope(host, 'dev', '/fixture'))).toEqual([])
+  } finally { d.dispose() }
+})
+
+it('refuses a whole oversized paste in the selected xterm and keeps typing on that socket', async () => {
+  const d = await drawer()
+  try {
+    await d.mount(list('other', 'chosen'))
+    d.emit('other', 'open')
+    d.emit('chosen', 'open')
+    d.send.mockClear()
+    const input = d.input()!
+    const paste = (text: string) => act(() => {
+      const event = Object.assign(new Event('paste', { bubbles: true }), { clipboardData: { getData: () => text } })
+      input.dispatchEvent(event)
+    })
+    // Both limits matter: the second paste fits in bytes but JSON escapes each control.
+    paste('x'.repeat(100_000))
+    expect(d.send.mock.calls.length).toBe(0)
+    expect(d.host.querySelector('[role=alert]')?.textContent).toBe('Paste too large. Try a smaller selection.')
+    expect(document.activeElement).toBe(input)
+    act(() => { input.dispatchEvent(new InputEvent('input', { data: 'k', inputType: 'insertText' })) })
+    expect(d.send.mock.calls).toEqual([['socket-chosen', JSON.stringify({ type: 'input', data: 'k' })]])
+    expect(d.host.querySelector('[role=alert]')).toBeNull()
+
+    d.send.mockClear()
+    paste('\x01'.repeat(22000))
+    expect(d.send.mock.calls.length).toBe(0)
+    expect(d.host.querySelector('[role=alert]')).toBeTruthy()
+    // xterm reads output on a later timer; its report shows that bracketed paste is on.
+    // The report leaves the notice up, and a second refused paste gets a notice of its own.
+    const notice = d.host.querySelector('[role=alert]')
+    d.output('chosen', '\x1b[?2004h\x1b[5n')
+    await vi.waitFor(() => expect(d.send.mock.calls).toEqual([['socket-chosen', JSON.stringify({ type: 'input', data: '\x1b[0n' })]]), { timeout: 5000 })
+    await frame()
+    expect(d.host.querySelector('[role=alert]') === notice).toBe(true)
+    paste('x'.repeat(100_000))
+    expect(d.host.querySelector('[role=alert]')).toBeTruthy()
+    expect(d.host.querySelector('[role=alert]') === notice).toBe(false)
+    d.send.mockClear()
+    paste('a\r\nb')
+    expect(d.host.querySelector('[role=alert]')).toBeNull()
+    expect(JSON.parse(d.send.mock.calls[0][1]).data).toBe('\x1b[200~a\rb\x1b[201~')
+    d.send.mockClear()
+    const fits = 'x'.repeat(65536 - 12)
+    paste(fits + 'x')
+    expect(d.send.mock.calls.length).toBe(0)
+    expect(d.host.querySelector('[role=alert]')).toBeTruthy()
+    paste(fits)
+    expect(d.send.mock.calls).toEqual([['socket-chosen', JSON.stringify({ type: 'input', data: '\x1b[200~' + fits + '\x1b[201~' })]])
+    expect(d.open).toHaveBeenCalledTimes(2)
   } finally { d.dispose() }
 })

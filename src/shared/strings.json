@@ -25529,6 +25529,21 @@
     "zh-Hans": "粘贴控制台的会话令牌。",
     "zh-Hant": "貼上控制台的工作階段權杖。"
   },
+  "Paste too large. Try a smaller selection.": {
+    "de": "Zu viel Text zum Einfügen. Wähle weniger aus.",
+    "es": "El texto es demasiado grande para pegarlo. Selecciona menos texto.",
+    "fr": "Le texte à coller est trop long. Sélectionnez moins de texte.",
+    "id": "Teks terlalu panjang untuk ditempel. Pilih lebih sedikit teks.",
+    "it": "Il testo da incollare è troppo lungo. Seleziona meno testo.",
+    "ja": "貼り付けるテキストが長すぎます。選択範囲を小さくしてください。",
+    "ko": "붙여넣을 텍스트가 너무 깁니다. 선택 범위를 줄여 보세요.",
+    "pl": "Tekst do wklejenia jest za długi. Zaznacz mniejszy fragment.",
+    "pt-BR": "O texto é grande demais para colar. Selecione menos texto.",
+    "ru": "Слишком много текста для вставки. Выделите фрагмент поменьше.",
+    "tr": "Yapıştırılacak metin çok uzun. Daha az metin seçin.",
+    "zh-Hans": "粘贴的内容过长。请缩小选择范围。",
+    "zh-Hant": "貼上的內容過長。請縮小選取範圍。"
+  },
   "Pasted text": {
     "de": "Eingefügter Text",
     "es": "Texto pegado",
