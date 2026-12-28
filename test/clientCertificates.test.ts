@@ -230,6 +230,36 @@ describe.skipIf(!hasOpenssl)('client certificates (mTLS)', () => {
       expect(other.seen).toEqual([null, null])
     })
 
+    // desktop#2653: undici 7.30.2 threw where nothing catches it, and Windows showed that as an error box again and again.
+    it('reads a reply whole when the server closes before it is read, and says when it was cut short', async () => {
+      const bytes = 64 * 1024
+      const server = tls.createServer({ cert: certs.serverCert, key: certs.serverKey, ca: certs.ca, requestCert: true, rejectUnauthorized: true }, socket => {
+        socket.on('error', () => {})
+        socket.once('data', head => {
+          const length = { '/whole': `Content-Length: ${bytes}\r\n`, '/short': `Content-Length: ${bytes + 1}\r\n` }[String(head).split(' ')[1]] ?? ''
+          socket.write(`HTTP/1.1 200 OK\r\n${length}Connection: close\r\n\r\n`)
+          socket.end(Buffer.alloc(bytes, 'a'))
+        })
+      })
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+      try {
+        const url = `https://127.0.0.1:${(server.address() as AddressInfo).port}`
+        const read = readClientCertificate([{ name: 'client.p12', data: certs.p12 }], 'secret')
+        if (!read.ok) throw new Error('unreadable')
+        const fetchImpl = certificateFetch(globalThis.fetch.bind(globalThis), url, read.certificate)
+        const late = async (path: string) => {
+          const response = await fetchImpl(url + path)
+          await new Promise(resolve => setTimeout(resolve, 150))
+          return Promise.race([response.arrayBuffer().then(body => body.byteLength, () => 'refused'), new Promise(resolve => setTimeout(resolve, 3000, 'never answered'))])
+        }
+        expect(await late('/whole')).toBe(bytes)
+        expect(await late('/until-close')).toBe(bytes)
+        expect(await late('/short')).toBe('refused')
+      } finally {
+        server.close()
+      }
+    })
+
     it('opens a socket past a proxy that requires it', async () => {
       const { url, server } = await serve(true)
       const sockets = new WebSocketServer({ server })
@@ -338,3 +368,21 @@ describe.skipIf(!hasOpenssl)('client certificates (mTLS)', () => {
     expect(troubleshootingTopic('tlsClientCertificate')).toBe('tls')
   })
 })
+describe('ordinary requests', () => {
+  // Loaded before anything uses fetch, as in the app, the undici package serves the requests that have no certificate too.
+  it('outlive a server that closes before its reply is read (desktop#2653)', () => {
+    const script = `
+      require('undici')
+      const server = require('node:net').createServer(socket => socket.once('data', () => {
+        socket.write('HTTP/1.1 200 OK\\r\\nContent-Length: 65536\\r\\nConnection: close\\r\\n\\r\\n')
+        socket.end(Buffer.alloc(65536, 'a'))
+      })).listen(0, '127.0.0.1', async () => {
+        const response = await fetch('http://127.0.0.1:' + server.address().port)
+        await new Promise(resolve => setTimeout(resolve, 150))
+        console.log((await response.arrayBuffer()).byteLength)
+        server.close()
+      })`
+    expect(execFileSync(process.execPath, ['-e', script], { cwd: join(__dirname, '..'), encoding: 'utf8', stdio: 'pipe', timeout: 10_000 }).trim()).toBe('65536')
+  })
+})
+

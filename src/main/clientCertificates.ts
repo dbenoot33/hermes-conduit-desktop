@@ -9,6 +9,10 @@
  *
  * Node's fetch and `ws` take the identity on their TLS options: fetch
  * through an undici Agent made for it, `ws` straight on its options.
+ * Loading undici also puts it behind every other fetch in this process,
+ * unless Electron's own copy loaded first, as it does when the computer sets
+ * NODE_USE_ENV_PROXY. So a fix in undici needs both: this package and an
+ * Electron that carries it (desktop#2653).
  */
 import tls from 'node:tls'
 import { X509Certificate, createPrivateKey } from 'node:crypto'
