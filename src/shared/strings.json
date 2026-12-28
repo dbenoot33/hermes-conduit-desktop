@@ -11639,6 +11639,21 @@
     "zh-Hans": "发送到",
     "zh-Hant": "傳送到"
   },
+  "Delivery unconfirmed": {
+    "de": "Zustellung unbestätigt",
+    "es": "Entrega sin confirmar",
+    "fr": "Envoi non confirmé",
+    "id": "Pengiriman belum dikonfirmasi",
+    "it": "Consegna non confermata",
+    "ja": "配信未確認",
+    "ko": "전달 미확인",
+    "pl": "Dostarczenie niepotwierdzone",
+    "pt-BR": "Entrega não confirmada",
+    "ru": "Доставка не подтверждена",
+    "tr": "Teslim doğrulanmadı",
+    "zh-Hans": "送达未确认",
+    "zh-Hant": "送達未確認"
+  },
   "Delivery": {
     "de": "Zustellung",
     "es": "Entrega",
@@ -29158,6 +29173,21 @@
     "tr": "Rapor",
     "zh-Hans": "报告",
     "zh-Hant": "報告"
+  },
+  "Report saved. Open this chat to review it.": {
+    "de": "Bericht gespeichert. Öffne diesen Chat, um ihn zu lesen.",
+    "es": "Informe guardado. Abre este chat para revisarlo.",
+    "fr": "Rapport enregistré. Ouvrez cette discussion pour le consulter.",
+    "id": "Laporan disimpan. Buka obrolan ini untuk meninjaunya.",
+    "it": "Rapporto salvato. Apri questa chat per leggerlo.",
+    "ja": "レポートを保存しました。このチャットを開いて確認できます。",
+    "ko": "보고서가 저장되었습니다. 이 채팅을 열어 확인하세요.",
+    "pl": "Raport zapisany. Otwórz ten czat, aby go przeczytać.",
+    "pt-BR": "Relatório salvo. Abra esta conversa para conferir.",
+    "ru": "Отчёт сохранён. Откройте этот чат, чтобы прочитать его.",
+    "tr": "Rapor kaydedildi. İncelemek için bu sohbeti açın.",
+    "zh-Hans": "报告已保存。打开此聊天即可查看。",
+    "zh-Hant": "報告已儲存。開啟此對話即可查看。"
   },
   "Report sent. Thank you!": {
     "de": "Bericht gesendet. Danke!",

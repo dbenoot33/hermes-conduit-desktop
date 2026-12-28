@@ -13,6 +13,7 @@ import {
   doing,
   doneCount,
   isActive,
+  isForItsBot,
   handOverCaption,
   manageTitle,
   needsYou,
@@ -227,6 +228,9 @@ function WorkCard({
             </span>
           </span>
           <span className="work-card-title">{shownTitle(item)}</span>
+          {opensChat && isForItsBot(item) && item.reportDeliveryUnconfirmed && !item.screenAsk ? (
+            <span className="meta">{t('Report saved. Open this chat to review it.')}</span>
+          ) : null}
         </button>
         {opensChat ? (
           <button

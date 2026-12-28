@@ -604,3 +604,23 @@ describe('WorkPanel with a screen reader', () => {
     expect(host.querySelector('.work-question')!.textContent).toContain('Second?')
   })
 })
+
+it('keeps a saved report one click away when its Bot Chat update was not confirmed', async () => {
+  const row = { ref: 'W1', kind: 'workstream', session_id: 'worker', status: 'waiting', assignment_state: 'blocked', actions: ['send'] }
+  const show = (extra = {}) => renderPanel({ snapshot: parseWork({ policy: 'on', work: [{ ...row, ...extra }] }) })
+  const label = () => cardByRef('W1').querySelector('.status-chip-text')?.textContent
+  await show()
+  expect(label()).toBe('Bot will check')
+  const { onOpenChat } = await show({ report_delivery_unconfirmed: true })
+  expect(label()).toBe('Delivery unconfirmed')
+  const open = cardByRef('W1').querySelector<HTMLButtonElement>('.work-card-head')!
+  expect(open.textContent).toContain('Report saved. Open this chat to review it.')
+  act(() => open.click())
+  expect(onOpenChat).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'worker', actions: ['send'] }))
+  expect(httpMock).not.toHaveBeenCalled()
+  await show({ report_delivery_unconfirmed: 'false' })
+  expect(label()).toBe('Bot will check')
+  await show({ report_delivery_unconfirmed: true, status: 'done' })
+  expect(label()).toBe('Done')
+  expect(cardByRef('W1').textContent).not.toContain('Report saved.')
+})

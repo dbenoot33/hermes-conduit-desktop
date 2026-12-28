@@ -39,6 +39,7 @@ export interface WorkItem {
   kind: WorkKind
   status: string
   assignmentState?: string
+  reportDeliveryUnconfirmed?: boolean
   coordinatorRows?: import('./transcript').CoordinatorReceipt[]
   title: string
   goal: string
@@ -192,6 +193,7 @@ export function parseItem(row: Row): WorkItem | null {
     kind: KINDS.includes(row.kind as WorkKind) ? (row.kind as WorkKind) : 'workstream',
     status: str(row.status),
     ...(row.kind === 'workstream' && str(row.assignment_state) ? { assignmentState: str(row.assignment_state) } : {}),
+    ...(row.kind === 'workstream' && row.report_delivery_unconfirmed === true ? { reportDeliveryUnconfirmed: true } : {}),
     title: str(row.title).trim(),
     goal: str(row.goal).trim(),
     sessionId: str(row.session_id),
@@ -518,7 +520,7 @@ export function statusText(item: WorkItem): string {
   if (item.closed && ['needs_you', 'interrupted', 'starting', 'running', 'waiting'].includes(item.status)) return t('Resolved')
   if (item.kind === 'workstream' && !item.closed && item.screenAsk) return t('Needs you')
   if (isHeldUp(item)) return statusWord('waiting')
-  if (isForItsBot(item)) return t('Bot will check')
+  if (isForItsBot(item)) return item.reportDeliveryUnconfirmed ? t('Delivery unconfirmed') : t('Bot will check')
   const other = item.bot || t('Another bot')
   if (item.kind === 'ask_out') {
     if (item.status === 'waiting') return item.delivered ? t('Waiting on {bot}', { bot: other }) : t('Not delivered to {bot} yet', { bot: other })
