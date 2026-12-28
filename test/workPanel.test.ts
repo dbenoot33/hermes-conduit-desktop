@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { parseWork, type WorkItem, type WorkSnapshot } from '../src/renderer/src/state/work'
+import { parseWork, workMenuItems, type WorkItem, type WorkSnapshot } from '../src/renderer/src/state/work'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -623,4 +623,79 @@ it('keeps a saved report one click away when its Bot Chat update was not confirm
   await show({ report_delivery_unconfirmed: true, status: 'done' })
   expect(label()).toBe('Done')
   expect(cardByRef('W1').textContent).not.toContain('Report saved.')
+})
+
+describe('a report whose notice the Bot Chat refused', () => {
+  const row = { ref: 'W1', kind: 'workstream', title: 'Flights', session_id: 'worker', status: 'waiting', assignment_state: 'blocked', report_delivery_unconfirmed: true }
+  const denied = { ...row, actions: ['send', 'retry_notification'], notification: { state: 'refused', id: 'n1' } }
+  const read = (...work: object[]) => parseWork({ policy: 'on', work })
+  const show = (props: object, work: object) =>
+    act(async () => root.render(createElement(WorkPanelOf as never, { ...props, snapshot: read(work) } as never)))
+  const button = () => [...cardByRef('W1').querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Retry notification')
+
+  it('sends only the notice it showed, once, and keeps the keyboard on the card', async () => {
+    const props = await renderPanel({ snapshot: read(denied) })
+    expect(cardByRef('W1').textContent).toContain('The work won’t run again.')
+    let answer!: (value: unknown) => void
+    httpMock.mockReturnValueOnce(new Promise(done => (answer = done)))
+    button()!.focus()
+    await act(async () => button()!.click())
+    await act(async () => button()!.click())
+    expect(httpMock.mock.calls).toEqual([['POST', expect.stringContaining('/workstreams/W1/retry_notification'), { notification_id: 'n1' }]])
+    await act(async () => answer({ ok: true }))
+    expect(props.onReload).toHaveBeenCalled()
+    // Sent, with the list not read again yet: another press sends nothing.
+    await act(async () => button()!.click())
+    expect(httpMock).toHaveBeenCalledTimes(1)
+    await show(props, { ...row, report_delivery_unconfirmed: false, actions: ['send'] })
+    expect(button()).toBeUndefined()
+    expect(document.activeElement).toBe(cardByRef('W1').querySelector('.work-card-head'))
+  })
+
+  it('keeps the keyboard and the reason when a refusal leaves nothing to send', async () => {
+    const props = await renderPanel({ snapshot: read(denied) })
+    httpMock.mockRejectedValueOnce(new Error('Not confirmed.'))
+    button()!.focus()
+    await act(async () => button()!.click())
+    expect(document.activeElement).toBe(button())
+    await show(props, { ...row, actions: ['send'] })
+    expect(button()).toBeUndefined()
+    expect(document.activeElement).toBe(cardByRef('W1').querySelector('.work-card-head'))
+    expect(cardByRef('W1').querySelector('[role="alert"]')!.textContent).toContain('Not confirmed.')
+  })
+
+  it('leaves the keyboard alone when it was elsewhere', async () => {
+    const props = await renderPanel({ snapshot: read(denied) })
+    const more = cardByRef('W1').querySelector<HTMLButtonElement>('.work-card-more')!
+    more.focus()
+    await show(props, { ...row, actions: ['send'] })
+    expect(document.activeElement).toBe(more)
+  })
+
+  it('reads the next notice after a refusal, says why, and names that one next', async () => {
+    const props = await renderPanel({ snapshot: read(denied) })
+    httpMock.mockRejectedValueOnce(new Error('Nothing was sent.'))
+    await act(async () => button()!.click())
+    expect(cardByRef('W1').querySelector('[role="alert"]')!.textContent).toContain('Nothing was sent.')
+    expect(props.onReload).toHaveBeenCalledTimes(1)
+    await show(props, { ...denied, notification: { state: 'refused', id: 'n2' } })
+    await act(async () => button()!.click())
+    expect(httpMock.mock.calls[1]![2]).toEqual({ notification_id: 'n2' })
+  })
+
+  it.each([
+    ['an older plugin', { ...row, actions: ['send'] }],
+    ['a notice with no id', { ...denied, notification: { state: 'refused' } }],
+    ['a notice the plugin no longer offers', { ...denied, actions: ['send'] }],
+    ['work put away', { ...denied, closed: true }]
+  ])('offers nothing for %s', async (_, work) => {
+    await renderPanel({ snapshot: read(work) })
+    expect(button()).toBeUndefined()
+  })
+
+  it('stays out of the right-click menu, which has no notice to name', () => {
+    const item = read(denied).items[0]!
+    expect(item.actions).toEqual(['send'])
+    expect(workMenuItems(item, 'Test').some(entry => entry.kind === 'action')).toBe(false)
+  })
 })

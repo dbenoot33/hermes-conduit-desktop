@@ -29234,6 +29234,36 @@
     "zh-Hans": "报告已保存。打开此聊天即可查看。",
     "zh-Hant": "報告已儲存。開啟此對話即可查看。"
   },
+  "Retry notification": {
+    "de": "Benachrichtigung erneut senden",
+    "es": "Reenviar notificación",
+    "fr": "Renvoyer la notification",
+    "id": "Kirim ulang notifikasi",
+    "it": "Reinvia notifica",
+    "ja": "通知を再送",
+    "ko": "알림 다시 보내기",
+    "pl": "Wyślij powiadomienie ponownie",
+    "pt-BR": "Reenviar notificação",
+    "ru": "Отправить уведомление ещё раз",
+    "tr": "Bildirimi yeniden gönder",
+    "zh-Hans": "重新发送通知",
+    "zh-Hant": "重新傳送通知"
+  },
+  "Access to the Bot Chat was denied. Once it’s back, send the notice again. The work won’t run again.": {
+    "de": "Der Zugriff auf den Bot-Chat wurde verweigert. Sobald er wieder möglich ist, sende den Hinweis erneut. Die Arbeit läuft nicht noch einmal.",
+    "es": "Se denegó el acceso al chat del bot. Cuando se recupere, vuelve a enviar el aviso. El trabajo no se repetirá.",
+    "fr": "L’accès à la discussion du bot a été refusé. Une fois rétabli, renvoyez l’avis. Le travail ne sera pas relancé.",
+    "id": "Akses ke Obrolan Bot ditolak. Setelah pulih, kirim lagi pemberitahuannya. Pekerjaannya tidak akan dijalankan lagi.",
+    "it": "L’accesso alla chat del bot è stato negato. Quando torna disponibile, invia di nuovo l’avviso. Il lavoro non verrà rieseguito.",
+    "ja": "ボットチャットへのアクセスが拒否されました。アクセスが戻ったら、もう一度知らせてください。作業は再実行されません。",
+    "ko": "봇 채팅에 대한 접근이 거부되었습니다. 접근이 복구되면 알림을 다시 보내세요. 작업은 다시 실행되지 않습니다.",
+    "pl": "Odmówiono dostępu do czatu bota. Gdy dostęp wróci, wyślij powiadomienie ponownie. Praca nie zostanie uruchomiona drugi raz.",
+    "pt-BR": "O acesso ao chat do bot foi negado. Quando voltar, envie o aviso novamente. O trabalho não será refeito.",
+    "ru": "Доступ к чату бота был запрещён. Когда он вернётся, отправьте уведомление ещё раз. Работа не запустится заново.",
+    "tr": "Bot sohbetine erişim reddedildi. Erişim geri geldiğinde bildirimi yeniden gönder. İş yeniden çalıştırılmaz.",
+    "zh-Hans": "对机器人聊天的访问被拒绝。恢复访问后，请重新发送通知。工作不会再次运行。",
+    "zh-Hant": "對機器人聊天的存取遭拒。恢復存取後，請重新傳送通知。工作不會再次執行。"
+  },
   "Report sent. Thank you!": {
     "de": "Bericht gesendet. Danke!",
     "es": "Informe enviado. ¡Gracias!",

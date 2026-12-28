@@ -75,10 +75,10 @@ interface Props {
 }
 
 /** What a card just did for the user, shown on it for a moment. */
-type WorkDone = 'sent' | 'copied'
+type WorkDone = 'sent' | 'copied' | 'notified'
 const DONE_MS = 2500
 
-type WorkCardAction = WorkAction | WorkManage | 'approve' | 'deny'
+type WorkCardAction = WorkAction | WorkManage | 'approve' | 'deny' | 'retry_notification'
 const nativeMenuTarget = 'input, textarea, a[href]'
 
 /** A link, a field or text selected in the card keeps the system's own menu, by mouse or keyboard. */
@@ -99,6 +99,33 @@ function WorkingMark({ profile }: { profile?: string }) {
   const shown = useStore($petsShown)
   const pet = usePet(profile ?? 'default', undefined, shown)
   return pet ? <PetSprite info={pet} state="run" height={22} /> : <Orb state="working" />
+}
+
+/** Tells the Bot Chat again of a saved report whose notice it refused. */
+function RetryNotice({ name, notice, busy, onRetry }: { name: string; notice: string; busy: boolean; onRetry: (id: string) => Promise<boolean> }) {
+  // The one that went out: until the list is read again its button is still here, and does nothing.
+  const [sent, setSent] = useState('')
+  const box = useRef<HTMLDivElement>(null)
+  // It goes when no notice is left to send, after a refusal too: the keyboard stays on its card.
+  useLayoutEffect(() => {
+    const here = box.current
+    return () => {
+      if (here?.contains(document.activeElement)) here.closest('.work-card')?.querySelector<HTMLElement>('.work-card-head')?.focus()
+    }
+  }, [])
+  return (
+    <div className="work-notice" ref={box}>
+      <span className="meta">{t('Access to the Bot Chat was denied. Once it’s back, send the notice again. The work won’t run again.')}</span>
+      <HeldButton
+        className="secondary"
+        held={busy || sent === notice}
+        aria-label={`${t('Retry notification')}, ${name}`}
+        onClick={() => void onRetry(notice).then(ok => ok && setSent(notice))}
+      >
+        {t('Retry notification')}
+      </HeldButton>
+    </div>
+  )
 }
 
 function WorkCard({
@@ -276,6 +303,9 @@ function WorkCard({
           </div>
         </div>
       ) : null}
+      {item.retryNotice && !item.closed ? (
+        <RetryNotice name={`${item.ref} ${shownTitle(item)}`} busy={busy} notice={item.retryNotice} onRetry={id => onAct(item.ref, 'retry_notification', { notification_id: id })} />
+      ) : null}
       <Unfold open={expanded} gap={10}>
         <div id={`work-details-${item.ref}`} className="work-details">
           {detailActivity ? (
@@ -368,7 +398,7 @@ function WorkCard({
         </div>
       </Unfold>
       <span className="sr-only" role="status">
-        {done === 'sent' ? t('Sent') : done === 'copied' ? t('Copied') : ''}
+        {done === 'sent' || done === 'notified' ? t('Sent') : done === 'copied' ? t('Copied') : ''}
       </span>
       {file ? (
         <HeldButton className="secondary work-file" held={busy} onClick={() => void act(file)}>
@@ -676,11 +706,14 @@ export function WorkPanel({ profile, hidden, botName, snapshot, error, onReload,
       await gateway.http('POST', workPath(`${WORK}/${encodeURIComponent(ref)}/${action}`, profile), body)
       changed()
       if (action === 'send') showDone(ref, 'sent')
+      if (action === 'retry_notification') showDone(ref, 'notified')
       // One that needed the user isn't waiting on them any more, or is again.
       if (action === 'resolve' || action === 'reopen') onAnswered?.()
       return true
     } catch (e) {
       refuse(ref, e, stamp)
+      // Each try spends the notice's id, sent or not: the card needs the next one, or no button.
+      if (action === 'retry_notification') changed()
       return false
     } finally {
       busyRefs.current.delete(ref)

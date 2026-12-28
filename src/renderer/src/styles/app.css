@@ -10027,6 +10027,13 @@ a.code-link code {
   background: color-mix(in srgb, var(--warning) 10%, transparent);
 }
 
+.work-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
 .work-approval-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

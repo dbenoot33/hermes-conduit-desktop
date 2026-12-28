@@ -40,6 +40,8 @@ export interface WorkItem {
   status: string
   assignmentState?: string
   reportDeliveryUnconfirmed?: boolean
+  /** The refused notice of its saved report, which the user can send again once (notifier issue 2081): the id its tap names. */
+  retryNotice?: string
   coordinatorRows?: import('./transcript').CoordinatorReceipt[]
   title: string
   goal: string
@@ -194,6 +196,7 @@ export function parseItem(row: Row): WorkItem | null {
     status: str(row.status),
     ...(row.kind === 'workstream' && str(row.assignment_state) ? { assignmentState: str(row.assignment_state) } : {}),
     ...(row.kind === 'workstream' && row.report_delivery_unconfirmed === true ? { reportDeliveryUnconfirmed: true } : {}),
+    ...retryNotice(row),
     title: str(row.title).trim(),
     goal: str(row.goal).trim(),
     sessionId: str(row.session_id),
@@ -229,6 +232,13 @@ export function parseItem(row: Row): WorkItem | null {
     updatedAt: num(row.updated_at) * 1000,
     ...(['phone', 'watch'].includes(str(row.from_call)) ? { fromCall: true } : {})
   }
+}
+
+/** Apart from `actions`: it needs the id of the notice shown, so the card's menu can't offer it without one. */
+function retryNotice(row: Record<string, unknown>): { retryNotice?: string } {
+  const id = str((row.notification as { id?: unknown } | null | undefined)?.id)
+  const offered = row.kind === 'workstream' && Array.isArray(row.actions) && row.actions.includes('retry_notification')
+  return offered && id ? { retryNotice: id } : {}
 }
 
 const QUESTION_ACTIONS = ['approve', 'decline', 'answer', 'words', 'dismiss'] as const
