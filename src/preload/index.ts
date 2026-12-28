@@ -258,6 +258,7 @@ const api: ConduitApi = {
   hostPageKey: () => ipcRenderer.invoke(IPC.hostPageKey),
   pageServed: url => ipcRenderer.invoke(IPC.pageServed, url),
   screenshot: () => ipcRenderer.invoke(IPC.screenshot),
+  pickScreenshot: () => ipcRenderer.invoke(IPC.pickScreenshot),
   liveSend: (id, data) => ipcRenderer.send(IPC.liveSend, id, data),
   screenOpen: (path, ticket) => ipcRenderer.invoke(IPC.screenOpen, path, ticket),
   liveClose: (id, code) => ipcRenderer.send(IPC.liveClose, id, code),

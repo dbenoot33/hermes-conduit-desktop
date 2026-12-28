@@ -107,6 +107,7 @@ import { readOpenChatWindows, writeOpenChatWindows } from './reopenChatWindows'
 import { dueNow, forNextLaunch, keptChat, type ReopenEntry } from '../shared/reopenChatWindows'
 import type { WindowPlace } from '../shared/windowPlaces'
 import { parseScreenKey, releaseScreen } from '../shared/screenWindows'
+import { pickScreenshot, pixelsOf, withWindowAside } from './screenshotPick'
 import { ConduitTray } from './tray'
 import { DockPresence } from './dockPresence'
 import { CallNotices, callNoticeFrom } from './callNotice'
@@ -2619,6 +2620,7 @@ function registerIpc(): void {
   ipcMain.handle(IPC.pageServed, (_event, url: unknown) => pageServed(url))
   // From the window that asks: a call's screenshot steps the main window aside, Quick ask's steps itself aside.
   ipcMain.handle(IPC.screenshot, event => captureScreen(BrowserWindow.fromWebContents(event.sender) ?? mainWindow))
+  ipcMain.handle(IPC.pickScreenshot, event => pickScreenshot(BrowserWindow.fromWebContents(event.sender) ?? mainWindow, dockPresence))
   ipcMain.handle(IPC.liveOpenMinted, async (event, path: unknown) => {
     if (typeof path !== 'string' || !LIVE_TOKEN_PATHS.some(allowed => path === allowed || path.startsWith(`${allowed}?`)))
       return { ok: false, error: 'Not a live token route.' }
@@ -2939,28 +2941,13 @@ function macMenu(): Menu {
  */
 async function captureScreen(win: BrowserWindow | null): Promise<string | null> {
   const display = win ? screen.getDisplayMatching(win.getBounds()) : screen.getPrimaryDisplay()
-  const size = { width: Math.round(display.size.width * display.scaleFactor), height: Math.round(display.size.height * display.scaleFactor) }
-  const shown = !!win && win.isVisible() && !win.isMinimized()
   try {
-    if (shown) {
-      dockPresence?.hold()
-      win!.hide()
-      await new Promise(resolve => setTimeout(resolve, 300))
-    }
-    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: size })
-    const source = sources.find(s => s.display_id === String(display.id)) ?? sources[0]
-    if (!source || source.thumbnail.isEmpty()) return null
-    return source.thumbnail.toDataURL()
+    return await withWindowAside(win, dockPresence, async () => {
+      const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: pixelsOf(display) })
+      const source = sources.find(s => s.display_id === String(display.id)) ?? sources[0]
+      return !source || source.thumbnail.isEmpty() ? null : source.thumbnail.toDataURL()
+    })
   } catch {
     return null
-  } finally {
-    if (shown) {
-      // A chat or screen window closed during the capture is gone; the hold goes back either way.
-      if (!win!.isDestroyed()) {
-        win!.show()
-        win!.focus()
-      }
-      dockPresence?.release()
-    }
   }
 }

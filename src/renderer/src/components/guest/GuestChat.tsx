@@ -24,6 +24,7 @@ import { useGuestTurns } from '../../state/guestApp'
 import { ask } from '../../state/dialogs'
 import { Markdown, StreamingMarkdown } from '../Markdown'
 import { Icon } from '../icons'
+import { ScreenshotButton } from '../ScreenshotButton'
 
 
 type SeenMessage = GuestMessageRow & { firstSeenAt: number; returnedAt: number }
@@ -722,6 +723,7 @@ export function GuestChat({ owner, bot, chat: openedChat, shared: openedShared, 
               void addFiles(files)
             }} />
             <button type="button" className="icon-button" onClick={() => picker.current?.click()} aria-label={t('Attach files')} title={t('Attach files')}><Icon name="paperclip" /></button>
+            <ScreenshotButton className="icon-button" onStart={() => picture => void addFiles([picture])} onFailed={setNotice} />
           </>
         ) : null}
         <textarea ref={box} rows={1} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={onKey} onPaste={onPaste}

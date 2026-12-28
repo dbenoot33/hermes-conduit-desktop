@@ -115,6 +115,8 @@ export function createDemoBridge(): ConduitApi {
     keptHttp: () => Promise.resolve({ ok: false, error: 'Not in the demo', code: 404 }),
     // A file attached in the message box opens from its chip, from its own bytes.
     viewStagedFile: async (_name, mime, base64) => ({ url: `data:${mime};base64,${base64}` }),
+    // A web page can't step aside and capture the screen, so the message box has no Screenshot.
+    pickScreenshot: undefined,
     copyText: text => void navigator.clipboard?.writeText(text).catch(() => {})
   }
 

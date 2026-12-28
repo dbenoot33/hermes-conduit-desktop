@@ -16,6 +16,7 @@ phone does.
 
 Your chats, bots, group chats and Needs you (approvals and questions), in a
 window of their own. Send pictures and files (attach, paste or drop them,
+or take a screenshot of part of the screen or a window from the message box,
 and click one to preview it before it goes); several pictures in a message
 show as one mosaic, and open full screen with arrows, a strip of thumbnails
 and a grid of all of them,

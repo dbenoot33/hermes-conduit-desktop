@@ -344,6 +344,9 @@ export interface HotkeyState {
   registered: boolean
 }
 
+/** What the composer's Screenshot came to: a PNG data URL, called off, or a screen that can't be captured (no permission). */
+export type ScreenshotPick = { kind: 'taken'; url: string } | { kind: 'cancelled' } | { kind: 'failed' }
+
 export interface ConduitApi {
   platform: Platform
   /** The OS's own version ("27.0.0" on macOS 27): its window buttons' size follows it. */
@@ -667,6 +670,8 @@ export interface ConduitApi {
   pageServed(url: string): Promise<boolean>
   /** The screen Conduit's window is on, as a PNG data URL, with the window out of the way; null when it can't be captured (no permission). */
   screenshot(): Promise<string | null>
+  /** The composer's Screenshot: Conduit's window steps aside while the user takes part of the screen or a window. */
+  pickScreenshot(): Promise<ScreenshotPick>
   liveOpenMinted(path: string): Promise<{ ok: true; id: string; model: string | null; voice: string | null; tokenPlan?: boolean } | { ok: false; error: string; code?: number }>
   liveSend(id: string, data: string | Uint8Array): void
   /** A bot's screen stream (`/api/display/ws`) on this sign-in, admitted by its `display.observe` ticket; its frames come binary on `onLive`. */
@@ -1275,6 +1280,7 @@ export const IPC = {
   hostPageKey: 'conduit:host-page-key',
   pageServed: 'conduit:page-served',
   screenshot: 'conduit:screenshot',
+  pickScreenshot: 'conduit:pickScreenshot',
   liveSend: 'conduit:live-send',
   screenOpen: 'conduit:screen-open',
   liveClose: 'conduit:live-close',
