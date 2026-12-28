@@ -295,4 +295,17 @@ describe('a request Hermes refused (hermes-conduit #3337)', () => {
     words.giveBack(['Older', '  '])
     expect(words.pending()).toEqual(['Older', 'Newer'])
   })
+
+  it("puts a drop's words after what was said before it and ahead of what was said since", async () => {
+    const words = new RequestWords(() => 0)
+    words.heard('Book a table for two')
+    words.dropped()
+    words.heard('Goodbye')
+    words.heardInDrop('Actually, make it four')
+    expect(words.pending()).toEqual(['Book a table for two', 'Actually, make it four', 'Goodbye'])
+    await words.take(0)
+    words.heard('Thanks')
+    words.heardInDrop('And a cab')
+    expect(words.pending()).toEqual(['And a cab', 'Thanks'])
+  })
 })

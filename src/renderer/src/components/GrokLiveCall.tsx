@@ -38,7 +38,7 @@ import {
   type ServerEvent
 } from '../state/grokLive'
 import { MEMORY_RECALL_PATH, RECALL_MEMORY, SHOW_ON_SCREEN, canRecall, recallAnswer, screenCard, withCard, type ScreenCard } from '../state/liveCall'
-import { asksToEndCall, LeaveTaking } from '../state/endCall'
+import { asksToEndCall, LeaveTaking, NOT_ENDED } from '../state/endCall'
 import { ASK_THREAD_CLAIM_NOTE, LiveWorkClaim } from '../state/liveWorkClaim'
 import { newCallId, saveCall, type CallResume, type CallTurn } from '../state/voiceSave'
 import type { PendingRequest } from '@shared/ipc'
@@ -308,25 +308,30 @@ export function GrokLiveCall({
 
   // What the user says while the call reconnects reaches the model once it's back, as on the phone (issue 3874).
   const gap = useRef(new CallGap(profile))
-  /** They said goodbye after a request, in a later drop: the call ends once the model is done with the request. */
+  /** They said goodbye after a request made in a drop: the call ends once the model is done with the request. */
   const leaving = useRef(new LeaveTaking(() => !ended.current && endCall(), () => claim.current.isWaiting))
   const deliverGap = () => {
     if (!gap.current.pending) return leaving.current.resume()
+    leaving.current.written()
     void gap.current.finish().then(words => {
       if (ended.current || ending.current) return
-      if (!words) return void (ready.current && leaving.current.resume())
+      if (!words) return ready.current ? leaving.current.nothing() : leaving.current.dropped()
       // Dropped again while Hermes transcribed: the words go once the call is back.
-      if (!ready.current) return gap.current.carry(words)
+      if (!ready.current) {
+        leaving.current.dropped()
+        return gap.current.carry(words)
+      }
       keep('user', words)
       userLine(null, words, true)
       // They asked to hang up while it was down.
-      if (asksToEndCall(words)) return endCall()
-      // After a request from an earlier drop: the model answers that first.
-      if (asksToEndCall(gap.current.last ?? '')) leaving.current.start()
-      else leaving.current.cancel()
+      if (asksToEndCall(words)) return leaving.current.goodbyeInDrop() ? undefined : endCall()
+      // A goodbye after a request, in a later drop or out loud since: the model answers the request first.
+      leaving.current.came(gap.current.last, asksToEndCall(gap.current.last ?? ''))
+      askFirst.current.heardInDrop(words)
       claim.current.heard(words)
       send(textTurn(gapNote(words)))
       respond()
+      leaving.current.gave()
     })
   }
 
@@ -413,6 +418,11 @@ export function GrokLiveCall({
       window.setTimeout(check, 250)
     }
     window.setTimeout(check, reply)
+  }
+
+  /** Said goodbye: at once, or once the model is done with what they asked for in a drop (hermes-conduit#5552). */
+  const sayGoodbye = (reply?: number) => {
+    if (!leaving.current.goodbye()) endCall(reply)
   }
 
   const userLine = (item: string | null, text: string, final: boolean) =>
@@ -572,7 +582,8 @@ export function GrokLiveCall({
         return
       }
       case END_CONVERSATION:
-        // Left unanswered: the call closes once the goodbye has played.
+        // Left unanswered: the call closes once the goodbye has played. Not before the words of a drop.
+        if (leaving.current.modelEnds(event.id)) return answer(event.id, NOT_ENDED)
         return endCall()
       default: {
         // One of the phone's reads the user lets Grok Live make.
@@ -639,7 +650,7 @@ export function GrokLiveCall({
         return
       case 'input':
         userSpokeAt.current = Date.now()
-        leaving.current.cancel()
+        leaving.current.heard()
         askFirst.current.heard(event.text, true)
         userLine(event.itemId, event.text, event.final)
         if (event.final) {
@@ -647,7 +658,7 @@ export function GrokLiveCall({
           // The transcript can come after the call it asked for.
           claim.current.heard(event.text, { saidAt: userStoppedAt.current || undefined })
           // The model may not call end_conversation, or hand the words over instead.
-          if (asksToEndCall(event.text)) endCall(END_REPLY_MS)
+          if (asksToEndCall(event.text)) sayGoodbye(END_REPLY_MS)
         }
         return
       case 'audio':
@@ -771,6 +782,7 @@ export function GrokLiveCall({
         gate.current.replyEnded()
         setPhase('reconnecting')
         leaving.current.pause()
+        askFirst.current.dropped()
         if (gap.current.begin(mic.current)) playDropCue()
         trace.current?.step('Connection lost: opening a new session')
       }

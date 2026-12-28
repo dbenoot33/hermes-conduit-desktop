@@ -117,19 +117,35 @@ export class HandedOverWords {
 }
 
 /**
- * They asked for something and then said goodbye, in two drops of the connection: the call ends once the model is
- * done with the request. Its first finished turn may only be "Sure.", said before it hands the request over, so the
- * call waits for quiet, and for the answer to what was handed over, but never long: Hermes' later answer is in the chat.
+ * They asked for something in a drop of the connection and then said goodbye, in a later drop or out loud once it was
+ * back: the call ends once the model is done with the request. Its first finished turn may only be "Sure.", said before
+ * it hands the request over, so the call waits for quiet, and for the answer to what was handed over, but never long:
+ * Hermes' later answer is in the chat.
  */
 export class LeaveTaking {
   static readonly QUIET_MS = 3000
+  static readonly TAIL_MS = 2000
   static readonly ANSWER_MS = 15_000
   private timer = 0
+  private dueAt = 0
+  // When the call would have ended, had they not begun to talk again: a goodbye said twice doesn't start the wait over.
+  private takenBackDue = 0
   private leaving = false
   // The handoffs whose answer is still to come: one answered, or cancelled, says nothing of the others.
   private owed = new Set<string>()
 
   private paused = false
+  // Recordings of a drop still being written: the model has none of those words yet.
+  private writing = 0
+  // The model was given what they said in a drop. `doneAt`: when it last finished a turn since.
+  private given = false
+  private doneAt = 0
+  // Another drop came before it had been quiet long enough: not settled, however long the call is down.
+  private cutOff = false
+  // The goodbye was said out loud since the last drop, so after everything the recording holds.
+  private outLoud = false
+  // When the model closed the call itself, while the call stays.
+  private modelEndedAt = 0
 
   /**
    * `held`: their request is still being put right (the model spoke of work it never handed over), which gets a while
@@ -140,20 +156,120 @@ export class LeaveTaking {
   start(): void {
     this.leaving = true
     this.paused = false
-    this.owed.clear()
+    // The model answered already: only quiet is waited for.
+    const ms = this.given && this.doneAt && !this.writing && !this.owed.size ? LeaveTaking.QUIET_MS : LeaveTaking.ANSWER_MS
+    this.wait(this.takenBackDue ? Math.min(ms, Math.max(0, this.takenBackDue - Date.now())) : ms)
+    this.takenBackDue = 0
+  }
+
+  /** What they said in a drop is being written, for the model to get. */
+  written(): void {
+    this.writing += 1
+  }
+
+  /**
+   * The words of a drop are here. `last`: what they said in the newest one, if anything; `ends`: it was a goodbye.
+   * Whether a goodbye stands is then known: said out loud since, or in that drop, or before one they said nothing in.
+   */
+  came(last: string | null, ends: boolean): void {
+    this.writing -= 1
+    if (last && ends) this.start()
+    else if (last && !this.outLoud) this.cancel()
+    else this.resume()
+  }
+
+  /** Dropped again before the model could have them: they go with the next drop's. */
+  dropped(): void {
+    this.writing -= 1
+  }
+
+  /** The model is given the words of a drop now. */
+  gave(): void {
+    this.settle()
+    // What was handed over for an earlier drop's request is still owed; other work never holds the call.
+    if (!this.given) this.owed.clear()
+    this.given = true
+    this.doneAt = 0
+    this.cutOff = false
     this.wait(LeaveTaking.ANSWER_MS)
+  }
+
+  /** No words came of the drop: with nothing asked, a goodbye said out loud since ends the call now. */
+  nothing(): void {
+    this.writing -= 1
+    if (this.leaving && this.outLoud && !this.unsettled) this.end()
+    else this.resume()
+  }
+
+  /** How long the model has to be quiet to be done with the request: longer while something it handed over has no answer. */
+  private get stillness(): number {
+    return this.owed.size ? LeaveTaking.ANSWER_MS : LeaveTaking.QUIET_MS
+  }
+
+  /** The model is done with what it was given once it has been quiet since. */
+  private settle(): void {
+    if (this.doneAt && !this.cutOff && Date.now() - this.doneAt > this.stillness) this.given = false
+  }
+
+  /** Something they asked for in a drop is still to reach the model, or it isn't done with it. */
+  private get unsettled(): boolean {
+    return this.writing > 0 || (this.given && (this.cutOff || !(this.doneAt && Date.now() - this.doneAt > this.stillness)))
+  }
+
+  /**
+   * They said goodbye out loud. True: the call stays for what they asked for in a drop, and ends by itself. Said again
+   * meanwhile, or heard twice, it changes nothing.
+   */
+  goodbye(): boolean {
+    if (this.leaving) return (this.outLoud = true)
+    if (!this.unsettled) return false
+    this.start()
+    this.outLoud = true
+    return true
+  }
+
+  /** A drop held nothing but a goodbye. False: nothing they asked for before it is still open, so the call ends now. */
+  goodbyeInDrop(): boolean {
+    this.writing -= 1
+    if (!this.unsettled) return false
+    this.start()
+    return true
+  }
+
+  /** A goodbye was said, and the call stays for what they asked for. */
+  get stays(): boolean {
+    return this.leaving
+  }
+
+  /** The model closes the call itself: not before it was given what they said in a drop. */
+  modelEnds(call: string): boolean {
+    if (!this.writing) return false
+    this.goodbye()
+    this.modelEndedAt = Date.now()
+    this.told(call)
+    return true
+  }
+
+  /** Words of theirs: they go on talking. Right after the model closed the call they're the goodbye it heard, written late. */
+  heard(): void {
+    if (Date.now() - this.modelEndedAt > LeaveTaking.TAIL_MS) this.cancel()
   }
 
   /** They said something else, or the call is ending already. */
   cancel(): void {
-    this.leaving = this.paused = false
-    this.owed.clear()
+    if (this.leaving) this.takenBackDue = this.paused ? 0 : this.dueAt
+    this.leaving = this.paused = this.outLoud = false
+    this.modelEndedAt = 0
     window.clearTimeout(this.timer)
   }
 
   /** The connection dropped again: they may say something else meanwhile. */
   pause(): void {
     this.paused = this.leaving
+    this.takenBackDue = 0
+    this.outLoud = false
+    this.settle()
+    this.cutOff = this.given
     window.clearTimeout(this.timer)
   }
 
@@ -165,6 +281,9 @@ export class LeaveTaking {
   }
 
   modelSpeaks(): void {
+    // Going on before it was quiet for long: that turn wasn't its last about the request.
+    this.settle()
+    this.doneAt = 0
     this.wait(LeaveTaking.ANSWER_MS)
   }
 
@@ -176,17 +295,25 @@ export class LeaveTaking {
 
   /** The model was given that one's answer. */
   told(id: string): void {
+    this.settle()
     this.owed.delete(id)
+    // It has yet to say that answer.
+    if (this.given && this.doneAt) this.doneAt = Date.now()
     this.wait(LeaveTaking.ANSWER_MS)
   }
 
   modelFinished(): void {
-    this.wait(this.owed.size ? LeaveTaking.ANSWER_MS : LeaveTaking.QUIET_MS)
+    this.settle()
+    if (this.given) this.doneAt = Date.now()
+    this.cutOff = false
+    this.wait(this.owed.size || this.writing ? LeaveTaking.ANSWER_MS : LeaveTaking.QUIET_MS)
   }
 
   private wait(ms: number): void {
+    if (!this.leaving) this.takenBackDue = 0
     if (!this.leaving || this.paused) return
     window.clearTimeout(this.timer)
+    this.dueAt = Date.now() + ms
     const latest = Date.now() + ms + LeaveTaking.ANSWER_MS
     const due = () => {
       if (this.held() && Date.now() < latest) {
@@ -198,6 +325,13 @@ export class LeaveTaking {
     }
     this.timer = window.setTimeout(due, ms)
   }
+}
+
+/** Answers the model's end_conversation while what they said in a drop is still being written. Not UI copy. */
+export const NOT_ENDED = {
+  status: 'not_ended',
+  message:
+    "The call isn't closed yet: what the user said while the connection was down is still to reach you, and comes next. Say nothing about this. Take care of it when it comes; the call then closes by itself."
 }
 
 /**

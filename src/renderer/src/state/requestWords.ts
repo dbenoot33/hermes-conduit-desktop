@@ -107,6 +107,8 @@ export class RequestWords {
   /** Where the answer just read ended: lines before it were that request's, later ones are not. */
   private boundary = 0
   private markedLine = ''
+  /** How many of `done` were said before the connection last dropped. */
+  private beforeDrop = 0
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -142,6 +144,19 @@ export class RequestWords {
     this.open = false
   }
 
+  /** The connection dropped: the words of the drop come later, and belong after what was said until now. */
+  dropped(): void {
+    this.close()
+    this.open = false
+    this.beforeDrop = this.done.length
+  }
+
+  /** The words of a drop, after what was said before it and ahead of what was said since. */
+  heardInDrop(words: string): void {
+    this.done.splice(this.beforeDrop, 0, words)
+    this.beforeDrop += 1
+  }
+
   private close(): void {
     const rest = this.line.slice(this.taken).trim()
     if (rest) this.done.push(rest)
@@ -159,6 +174,7 @@ export class RequestWords {
   skip(keepLine = false): void {
     // `keepLine`: only clear up to the answer; later lines are the next request's.
     this.done = keepLine ? this.done.slice(this.boundary) : []
+    this.beforeDrop = keepLine ? Math.max(0, this.beforeDrop - this.boundary) : 0
     // The answer boundary belongs to this request only: a later request can start with
     // the same word ("Yes") and must not have its prefix consumed again (issue 529 review).
     this.markedLine = ''
@@ -180,7 +196,9 @@ export class RequestWords {
    */
   giveBack(said: string[]): void {
     const back = said.map(line => line.trim()).filter(Boolean)
-    if (back.length) this.done = [...back, ...this.done]
+    if (!back.length) return
+    this.done = [...back, ...this.done]
+    this.beforeDrop += back.length
   }
 
   /** What the user said for the request being made, given `waitMs` to arrive and to stop growing. */

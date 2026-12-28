@@ -29,7 +29,7 @@ import {
   joinSpoken,
   type ScreenCard
 } from '../state/liveCall'
-import { asksToEndCall, LastUtterance, LeaveTaking } from '../state/endCall'
+import { asksToEndCall, LastUtterance, LeaveTaking, NOT_ENDED } from '../state/endCall'
 import { ASK_THREAD_CLAIM_NOTE, LiveWorkClaim } from '../state/liveWorkClaim'
 import {
   DEFAULT_MODEL,
@@ -374,29 +374,35 @@ export function GeminiLiveCall({
 
   // What the user says while the call reconnects reaches the model once it's back, as on the phone (issue 3874).
   const gap = useRef(new CallGap(profile))
-  /** They said goodbye after a request, in a later drop: the call ends once the model is done with the request. */
+  /** They said goodbye after a request made in a drop: the call ends once the model is done with the request. */
   const leaving = useRef(new LeaveTaking(() => !ended.current && endCall(), () => claim.current.isWaiting))
   const dropped = () => {
     leaving.current.pause()
+    askFirst.current.dropped()
     if (gap.current.begin(mic.current)) playDropCue()
   }
   const deliverGap = () => {
     if (!gap.current.pending) return leaving.current.resume()
+    leaving.current.written()
     void gap.current.finish().then(words => {
       if (ended.current || ending.current) return
-      if (!words) return void (ready.current && leaving.current.resume())
+      if (!words) return ready.current ? leaving.current.nothing() : leaving.current.dropped()
       // Dropped again while Hermes transcribed: the words go once the call is back.
-      if (!ready.current || !socket.current) return gap.current.carry(words)
+      if (!ready.current || !socket.current) {
+        leaving.current.dropped()
+        return gap.current.carry(words)
+      }
       keep('user', words)
       addLine('user', words)
       closeLines()
       // They asked to hang up while it was down.
-      if (asksToEndCall(words)) return endCall()
-      // After a request from an earlier drop: the model answers that first.
-      if (asksToEndCall(gap.current.last ?? '')) leaving.current.start()
-      else leaving.current.cancel()
+      if (asksToEndCall(words)) return leaving.current.goodbyeInDrop() ? undefined : endCall()
+      // A goodbye after a request, in a later drop or out loud since: the model answers the request first.
+      leaving.current.came(gap.current.last, asksToEndCall(gap.current.last ?? ''))
+      askFirst.current.heardInDrop(words)
       claim.current.heard(words)
       send(textTurn(gapNote(words)))
+      leaving.current.gave()
     })
   }
 
@@ -498,6 +504,11 @@ export function GeminiLiveCall({
     window.setTimeout(check, 400)
   }
 
+  /** Said goodbye: at once, or once the model is done with what they asked for in a drop (hermes-conduit#5552). */
+  const sayGoodbye = () => {
+    if (!leaving.current.goodbye()) endCall()
+  }
+
   const addLine = (who: Line['who'], text: string) =>
     setLines(current => {
       const last = current.at(-1)
@@ -534,12 +545,22 @@ export function GeminiLiveCall({
     pump()
   }
 
+  /** The model isn't done: what they said in a drop comes first. */
+  const holdEnd = (id: string, name: string) => {
+    leaving.current.told(id)
+    send(toolResponse(id, name, NOT_ENDED, 'WHEN_IDLE'))
+  }
+
   const toolCall = (event: Extract<ServerEvent, { type: 'toolCall' }>) => {
     if (answered.current.has(event.id)) return
     answered.current.add(event.id)
     // The call is closing: nothing more goes to Hermes. Nor do words that end it.
     if (ending.current) return
-    if (event.name === ASK_THREAD && lastWords.current.ends) return endCall()
+    if (event.name === ASK_THREAD && lastWords.current.ends) {
+      if (!leaving.current.goodbye()) return endCall()
+      // What they asked for in a drop still goes, never the goodbye itself.
+      if (asksToEndCall(event.args.request ?? '')) return holdEnd(event.id, event.name)
+    }
     trace.current?.step(`Tool call: ${event.name}`)
     claim.current.acted(event.name)
     leaving.current.handedOver(event.id)
@@ -648,8 +669,8 @@ export function GeminiLiveCall({
         return
       }
       case END_CONVERSATION:
-        // Left unanswered: the call closes once the goodbye has played.
-        return endCall()
+        // Left unanswered: the call closes once the goodbye has played. Not before the words of a drop.
+        return leaving.current.modelEnds(event.id) ? holdEnd(event.id, event.name) : endCall()
       default: {
         // One of Conduit's own: the phone's reads the user lets this mode make, and the browser beside the chat.
         const tool = phoneTool(phoneRef.current, event.name)
@@ -694,7 +715,7 @@ export function GeminiLiveCall({
         return
       case 'input':
         userSpokeAt.current = Date.now()
-        leaving.current.cancel()
+        leaving.current.heard()
         askFirst.current.heard(event.text)
         heard.current += event.text
         lastWords.current.heard(event.text)
@@ -736,8 +757,8 @@ export function GeminiLiveCall({
         spoken.current = ''
         judged.current = 0
         closeLines()
-        if (lastWords.current.answered()) endCall()
-        else leaving.current.modelFinished()
+        if (lastWords.current.answered()) sayGoodbye()
+        leaving.current.modelFinished()
         return
       case 'toolCall':
         // A function call before the fresh session took over: it wasn't a stall, so the call stays on this session.
@@ -774,7 +795,7 @@ export function GeminiLiveCall({
       if (!ending.current) setPhase(current => (current === 'failed' ? current : speaking ? 'speaking' : 'listening'))
       const quiet = !modelTurn.current && !working.current && !speaking && Date.now() - userSpokeAt.current > USER_QUIET_MS
       // Its transcript came after the reply, or no reply came.
-      if (quiet && lastWords.current.ends) endCall()
+      if (quiet && lastWords.current.ends) sayGoodbye()
       if (quiet && !ending.current && !updates.current.length && claim.current.take()) {
         trace.current?.step('The model spoke of work it never handed over: told nothing ran')
         updates.current.push(ASK_THREAD_CLAIM_NOTE)
