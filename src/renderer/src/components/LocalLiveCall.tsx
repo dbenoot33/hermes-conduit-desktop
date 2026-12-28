@@ -46,6 +46,7 @@ import {
   RESPONSE_CANCEL,
   READY_TIMED_OUT,
   READY_ASK_GRACE_MS,
+  READY_UNMUTE_FALLBACK_MS,
   READY_TIMEOUT_MS,
   SAMPLE_RATE,
   SOCKET_PATH,
@@ -849,7 +850,11 @@ export function LocalLiveCall({
     setPhase('listening')
     deliverGap()
     // A server that never ends the check's response mustn't hide the call's own replies.
-    window.setTimeout(() => (checking.current = false), 5000)
+    // Not a later connection's: that one has a check of its own.
+    const id = connection.current
+    window.setTimeout(() => {
+      if (connection.current === id) checking.current = false
+    }, READY_UNMUTE_FALLBACK_MS)
   }
 
   // MARK: The server's frames
