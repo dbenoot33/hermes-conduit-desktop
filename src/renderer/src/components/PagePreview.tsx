@@ -264,7 +264,7 @@ export function PageFull({ live, url, name, onClose, children, storage, onOpenFi
           </button>
         </div>
         {note}
-        {url ? <PageFrame url={url} title={name} onEscape={onClose} storage={storage} onOpenFile={onOpenFile} presenting={presenting} /> : note ? null : <div className="page-frame page-frame-loading" />}
+        {url ? <PageFrame url={url} title={name} onEscape={covered ? undefined : onClose} storage={storage} onOpenFile={onOpenFile} presenting={presenting} /> : note ? null : <div className="page-frame page-frame-loading" />}
       </div>
     </OverWindow>
   )

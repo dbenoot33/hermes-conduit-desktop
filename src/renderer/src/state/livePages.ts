@@ -264,7 +264,7 @@ export const pageFilePath = (path: string, profile?: string | null): string =>
 export async function findPageFile(http: PageHttp, profile: string | undefined, path: unknown): Promise<PageFile | OpenRefusal> {
   if (typeof path !== 'string' || !path.trim()) return 'bad_request'
   try {
-    const response = await http('GET', pageFilePath(path.trim(), profile))
+    const response = await http('GET', pageFilePath(path, profile))
     if (!isRow(response) || response.ok !== true) return 'unavailable'
     if (response.file === null) return 'not_listed'
     if (!isRow(response.file) || typeof response.file.path !== 'string' || !response.file.path) return 'unavailable'

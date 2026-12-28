@@ -300,6 +300,7 @@ function usePageFiles(store: PageStore): { open: OpenPageFile; covered: boolean;
     gone.current = leaving
     busy.current = false
     setFile(null)
+    setTold(false)
     return () => leaving.abort()
   }, [host, profile])
   const open = useCallback<OpenPageFile>(

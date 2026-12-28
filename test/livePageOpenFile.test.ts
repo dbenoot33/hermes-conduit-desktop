@@ -87,7 +87,9 @@ async function openPage(file: () => unknown, far: string | null = null) {
   const viewer = () => document.querySelector('.file-viewer')
   const press = (name: string) => act(async () => [...viewer()!.querySelectorAll('button')].find(button => button.textContent === name)!.click())
   const lookups = () => asked.filter(path => path.includes('/artifacts/file')).length
-  return { call, viewer, press, lookups, closed, saveBytes, root, asked }
+  /** Escape pressed inside the page, as its frame reports it. */
+  const escapeInPage = () => act(async () => void window.dispatchEvent(new MessageEvent('message', { source: source as never, data: { conduitPageEscape: true } })))
+  return { call, escapeInPage, viewer, press, lookups, closed, saveBytes, root, asked }
 }
 
 describe('window.hermes.openFile', () => {
@@ -97,11 +99,16 @@ describe('window.hermes.openFile', () => {
     expect(page.viewer()!.textContent).toContain('The plan')
     expect(await page.call(true)).toEqual({ id: 2, ok: false, error: 'busy' })
     expect(page.lookups()).toBe(1)
+    // The page under the file can't close itself.
+    await page.escapeInPage()
+    expect(page.closed).not.toHaveBeenCalled()
     // Escape closes the file, not the page under it.
     await act(async () => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })))
     await settle()
     expect(page.viewer()).toBeNull()
     expect(page.closed).not.toHaveBeenCalled()
+    await page.escapeInPage()
+    expect(page.closed).toHaveBeenCalledTimes(1)
     expect(await page.call(true)).toEqual({ id: 3, ok: true, value: null })
     act(() => page.root.unmount())
   })
