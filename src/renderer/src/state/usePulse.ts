@@ -41,9 +41,13 @@ export function usePulse(connected: boolean, shown: boolean, whileHidden = false
   useEffect(() => {
     if (!connected) return
     void load()
+    let read = Date.now()
     const timer = setInterval(
       () => {
-        if (whileHidden || document.visibilityState === 'visible') void load()
+        // Hidden, a minute apart even on Pulse's page: nobody is looking at its cards.
+        if (document.visibilityState !== 'visible' && (!whileHidden || Date.now() - read < HIDDEN_MS - 1_000)) return
+        read = Date.now()
+        void load()
       },
       shown ? SHOWN_MS : HIDDEN_MS
     )

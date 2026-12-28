@@ -10,6 +10,7 @@
  */
 import { t } from '../../../shared/i18n'
 import { chatIdsOf, type WaitingRow } from './needsYou'
+import type { PulseFeed } from './pulse'
 
 export type BadgeMode = 'chats' | 'urgent' | 'needsYou' | 'off'
 
@@ -79,6 +80,19 @@ export function badgeWaitingIds(
     ...requestIds.flatMap(id => [id, ...chatIdsOf(id, storedOf(id), rows)]),
     ...otherRows.flatMap(row => row.sessionIds)
   ])
+}
+
+/** What one dashboard's Pulse feed says is urgent or due. */
+export type PulseDue = Pick<PulseFeed, 'due' | 'homeChatId'>
+
+/** Every dashboard's urgent and due cards; one Hermes saved at two addresses, told by Pulse's own chat, counts once. */
+export function pulseDueCount(feeds: readonly PulseDue[]): number {
+  const seen = new Set<string>()
+  return feeds.reduce((sum, feed) => {
+    if (feed.homeChatId && seen.has(feed.homeChatId)) return sum
+    if (feed.homeChatId) seen.add(feed.homeChatId)
+    return sum + feed.due
+  }, 0)
 }
 
 /** The badge's text: past 99, "99+". */

@@ -350,7 +350,7 @@ import { botSeenKey, botUnread as isBotUnread, roomUnread as isRoomUnread, seeBo
 import { loadMarks, saveMarksSoon, toggleStar, isStarred, isUnread as isRowUnread, showsUnread, projectChatUnread as projectChatUnreadIn, type ChatMarks } from './state/chatMarks'
 import { chatsOpened } from './state/chatOpens'
 import { CHAT_SYNC_CAPABILITY, useChatSync } from './state/chatSync'
-import { BADGE_MODE_EVENT, badgeCount, badgeImage, badgeWaitingIds, loadBadgeMode, type BadgeMode } from './state/appBadge'
+import { BADGE_MODE_EVENT, badgeCount, badgeImage, badgeWaitingIds, loadBadgeMode, pulseDueCount, type BadgeMode } from './state/appBadge'
 import { LIST_HIDING_EVENT, LIST_HIDING_KEYS, unreadListedIds, wantsProjectTree } from './state/listedChats'
 import { hiddenNow, projectIndex, readHiddenProjects } from './state/hiddenProjects'
 import { hiddenSourcesReader } from './state/hiddenSources'
@@ -3903,7 +3903,7 @@ function Shell({
     // listHiding: read Show in All and the filters' choices again once the list changes one.
   }, [listedRows, shownMarks, readRow, chatProfile, botNames, projectFilter, markHost, listHiding])
   // Pulse's cards that are urgent, due today or overdue, here and on the other combined dashboards (notifier issue 2086).
-  const pulseDue = (pulse.feed?.due ?? 0) + keptPulseDue
+  const pulseDue = pulseDueCount(pulse.feed ? [pulse.feed, ...keptPulseDue] : keptPulseDue)
   const badge = useMemo(() => {
     // A live request's stored id: the chat on screen's, a chat this window opened (chats), else a waiting row's.
     const storedOf = (id: string) => (id === chat.liveId ? chat.storedId : chats.current.get(id)?.storedId)
