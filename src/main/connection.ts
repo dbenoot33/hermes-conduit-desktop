@@ -1452,7 +1452,22 @@ export class Connection {
       if (generation !== this.generation) return 'Cancelled.'
     }
     const client: JsonRpcGatewayClient = new DeviceGatewayClient({
-      socketFactory: url => this.deps.createSocket(url, withProxyHeaders(headers, url, saved.url, saved.headers), certificateSocketOptions(url, saved.url, saved.certificate)),
+      socketFactory: url => {
+        const socket = this.deps.createSocket(url, withProxyHeaders(headers, url, saved.url, saved.headers),
+          certificateSocketOptions(url, saved.url, saved.certificate))
+        // On timeout the gateway client removes its error listener before closing. Node's ws
+        // emits the handshake abort on the next tick and throws without a listener (#2668).
+        // Keep one through the handshake only. The client still handles normal dial errors.
+        const handshakeDone = () => {
+          socket.removeEventListener('error', handshakeDone)
+          socket.removeEventListener('open', handshakeDone)
+          socket.removeEventListener('close', handshakeDone)
+        }
+        socket.addEventListener('error', handshakeDone)
+        socket.addEventListener('open', handshakeDone)
+        socket.addEventListener('close', handshakeDone)
+        return socket
+      },
       requestIdPrefix: 'c',
       // Hermes 1.0's client probes a socket that has gone quiet under a waiting request, and closes it
       // on the first unanswered probe unless work is in flight. This process can't see which chats are
