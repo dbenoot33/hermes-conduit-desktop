@@ -95,7 +95,7 @@ describe("the bots list's unread dots (hermes-conduit issue 4349)", () => {
     try {
       vi.setSystemTime(5000)
       const marked = () => loadBotsSeen().bots[`${host}\tatlas`]
-      const hook = renderHook((p: { shown: boolean; items: number }) => useSeesBotChat(p.shown ? host : undefined, p.shown ? 'Atlas' : undefined, [p.items]), { shown: false, items: 1 })
+      const hook = renderHook((p: { shown: boolean; items: number }) => useSeesBotChat(p.shown ? host : undefined, p.shown ? 'Atlas' : undefined, true, [p.items]), { shown: false, items: 1 })
       expect(marked()).toBeUndefined()
       hook.rerender({ shown: true, items: 1 })
       expect(marked()).toBe(5000)

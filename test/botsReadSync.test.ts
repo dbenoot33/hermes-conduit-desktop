@@ -71,7 +71,7 @@ describe('Bot Chats and group chats read on every device (hermes-conduit issue 5
   it('sends a Bot Chat read here only once the window is in front, and never one left before that', () => {
     const unsent = () => loadUnsentReads().bots[`${host}\tatlas`]
     focused = false
-    const hook = renderHook((p: { shown: boolean; items: number }) => useSeesBotChat(p.shown ? host : undefined, p.shown ? 'Atlas' : undefined, [p.items]), { shown: true, items: 1 })
+    const hook = renderHook((p: { shown: boolean; items: number }) => useSeesBotChat(p.shown ? host : undefined, p.shown ? 'Atlas' : undefined, true, [p.items]), { shown: true, items: 1 })
     expect(loadBotsSeen().bots[`${host}\tatlas`]).toBe(1_000_000)
     expect(unsent()).toBeUndefined()
     vi.setSystemTime(1_005_000)
@@ -92,11 +92,27 @@ describe('Bot Chats and group chats read on every device (hermes-conduit issue 5
     expect(unsent()).toBe(1_005_000)
   })
 
+  it("keeps a saved copy's read on this computer until the chat itself is up", () => {
+    const unsent = () => loadUnsentReads().bots[`${host}\tatlas`]
+    const hook = renderHook((p: { live: boolean }) => useSeesBotChat(host, 'Atlas', p.live, [1]), { live: false })
+    expect(loadBotsSeen().bots[`${host}\tatlas`]).toBe(1_000_000)
+    window.dispatchEvent(new Event('focus'))
+    expect(unsent()).toBeUndefined()
+    hook.rerender({ live: true })
+    expect(unsent()).toBe(1_000_000)
+    // A drop: what's read from here on may not be all of it.
+    hook.rerender({ live: false })
+    vi.setSystemTime(1_009_000)
+    window.dispatchEvent(new Event('focus'))
+    hook.unmount()
+    expect(unsent()).toBe(1_000_000)
+  })
+
   it("asks whether the main window is in front for a docked page, which gets none of its focus events", async () => {
     let watched = false
     focused = false
     const ask = async () => watched
-    const hook = renderHook(() => useSeesBotChat(far, 'Nova', [1], ask), undefined)
+    const hook = renderHook(() => useSeesBotChat(far, 'Nova', true, [1], ask), undefined)
     await settle()
     expect(loadUnsentReads().bots).toEqual({})
     watched = true

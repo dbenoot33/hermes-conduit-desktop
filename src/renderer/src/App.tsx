@@ -3352,7 +3352,7 @@ function Shell({
   // Read up to now as its replies land and when it's left, as a chat window's is: the roster's activity time comes
   // from a debounced read that can land after a switch away.
   const openBotChatItems = useTranscriptValue(transcriptStore, state => state.items.length)
-  useSeesBotChat(openBotChatSeen && seenHost ? seenHost : undefined, openBotChatSeen?.name, [openBotChatItems, running])
+  useSeesBotChat(openBotChatSeen && seenHost ? seenHost : undefined, openBotChatSeen?.name, !!shownSession, [openBotChatItems, running])
   useEffect(() => {
     if (dockedBotSeen) updateBotsSeen(current => seeBot(current, dockedBotSeen.host, dockedBotSeen.bot.name, dockedBotSeen.bot.lastActive))
   }, [dockedBotSeen?.host, dockedBotSeen?.bot.name, dockedBotSeen?.bot.lastActive, updateBotsSeen])

@@ -131,19 +131,20 @@ export function useShownBot<B extends { name: string; botChatId?: string }>(
  * While a Bot Chat shows (`host` and `profile` given), it's read up to now: when it comes up, as `activity` moves (its
  * replies landing, a turn ending) and when it goes. The roster's activity time comes from a debounced read that can
  * land after it's left, so the mark doesn't wait on it (DeepSeek, desktop#2005). The user's other devices read it too
- * once this window is in front, or, for a docked page, once `watched` says the main one is (issue 5584).
+ * once this window is in front, or, for a docked page, once `watched` says the main one is (issue 5584), and only while
+ * the chat is `live`: a saved copy, drawn while it opens or Hermes can't be reached, may lack its newest reply.
  */
-export function useSeesBotChat(host: string | undefined, profile: string | undefined, activity: readonly unknown[], watched?: () => Promise<boolean>): void {
-  const readOnceWatched = useReadOnceWatched(!!host && !!profile, watched)
+export function useSeesBotChat(host: string | undefined, profile: string | undefined, live: boolean, activity: readonly unknown[], watched?: () => Promise<boolean>): void {
+  const readOnceWatched = useReadOnceWatched(!!host && !!profile && live, watched)
   useEffect(() => {
     if (!host || !profile) return
     const see = () => {
       markBotSeen(host, profile, Date.now())
-      readOnceWatched(() => noteBotRead(host, profile, Date.now()))
+      if (live) readOnceWatched(() => noteBotRead(host, profile, Date.now()))
     }
     see()
     return see
-  }, [host, profile, ...activity])
+  }, [host, profile, live, ...activity])
 }
 
 /** Two copies as one: each bot and room at the later of the two, so no window's mark is lost. */
