@@ -85520,5 +85520,50 @@
     "tr": "Seçilecek başka pencere yok.",
     "zh-Hans": "没有其他窗口可选。",
     "zh-Hant": "沒有其他視窗可選。"
+  },
+  "Delete Report": {
+    "de": "Bericht löschen",
+    "es": "Eliminar informe",
+    "fr": "Supprimer le rapport",
+    "id": "Hapus Laporan",
+    "it": "Elimina report",
+    "ja": "レポートを削除",
+    "ko": "보고서 삭제",
+    "pl": "Usuń raport",
+    "pt-BR": "Excluir relatório",
+    "ru": "Удалить отчёт",
+    "tr": "Raporu Sil",
+    "zh-Hans": "删除报告",
+    "zh-Hant": "刪除報告"
+  },
+  "Delete this report?": {
+    "de": "Diesen Bericht löschen?",
+    "es": "¿Eliminar este informe?",
+    "fr": "Supprimer ce rapport ?",
+    "id": "Hapus laporan ini?",
+    "it": "Eliminare questo report?",
+    "ja": "このレポートを削除しますか？",
+    "ko": "이 보고서를 삭제할까요?",
+    "pl": "Usunąć ten raport?",
+    "pt-BR": "Excluir este relatório?",
+    "ru": "Удалить этот отчёт?",
+    "tr": "Bu rapor silinsin mi?",
+    "zh-Hans": "删除这份报告？",
+    "zh-Hant": "要刪除這份報告嗎？"
+  },
+  "This permanently deletes the conversation from this run, with any replies in it. The scheduled job and its other reports stay.": {
+    "de": "Das löscht die Unterhaltung dieses Laufs samt allen Antworten darin endgültig. Der geplante Job und seine anderen Berichte bleiben.",
+    "es": "Esto elimina de forma permanente la conversación de esta ejecución, con todas sus respuestas. La tarea programada y sus demás informes se conservan.",
+    "fr": "La conversation de cette exécution et toutes ses réponses seront supprimées définitivement. La tâche planifiée et ses autres rapports sont conservés.",
+    "id": "Ini menghapus permanen percakapan dari eksekusi ini, beserta semua balasannya. Tugas terjadwal dan laporan lainnya tetap ada.",
+    "it": "La conversazione di questa esecuzione, con tutte le risposte, viene eliminata definitivamente. Il lavoro pianificato e gli altri report restano.",
+    "ja": "この実行の会話と、その中の返信が完全に削除されます。スケジュールされたジョブとほかのレポートは残ります。",
+    "ko": "이 실행의 대화와 그 안의 답장이 영구적으로 삭제됩니다. 예약 작업과 다른 보고서는 그대로 남습니다.",
+    "pl": "To trwale usuwa rozmowę z tego uruchomienia wraz z odpowiedziami. Zaplanowane zadanie i jego pozostałe raporty zostają.",
+    "pt-BR": "Isso exclui permanentemente a conversa desta execução, com todas as respostas. A tarefa agendada e os outros relatórios dela continuam.",
+    "ru": "Разговор этого запуска и все ответы в нём будут удалены навсегда. Запланированная задача и другие её отчёты останутся.",
+    "tr": "Bu çalıştırmanın sohbeti, içindeki yanıtlarla birlikte kalıcı olarak silinir. Zamanlanmış iş ve diğer raporları kalır.",
+    "zh-Hans": "这会永久删除此次运行的对话及其中的所有回复。定时任务和它的其他报告会保留。",
+    "zh-Hant": "這會永久刪除此次執行的對話及其中的所有回覆。排程工作和它的其他報告會保留。"
   }
 }

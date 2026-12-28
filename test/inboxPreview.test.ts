@@ -63,6 +63,7 @@ describe("a scheduled job's preview (hermes-conduit issue 5309)", () => {
           onRefresh: nothing,
           onOpenItem: nothing,
           onToggleRead: nothing,
+          deleting: () => async () => false,
           feeds,
           dashboardUrl: null,
           onAskFeed: nothing

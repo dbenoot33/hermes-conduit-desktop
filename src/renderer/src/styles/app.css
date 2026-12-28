@@ -1323,7 +1323,9 @@ main[tabindex='-1']:focus-visible,
   outline: none;
   font-size: 15px;
   line-height: 21px;
-  max-height: 240px;
+  /* What's typed is the size of what's sent (desktop#2528); the field takes no more of the window for it. */
+  zoom: var(--chat-scale, 1);
+  max-height: calc(240px / var(--chat-scale, 1));
   min-height: 24px;
   padding: 2px 0;
   user-select: text;
@@ -4028,6 +4030,7 @@ html[data-window='quick'] body {
   justify-content: center;
   padding: 48px;
   cursor: zoom-out;
+  overflow: hidden;
 }
 
 /* The picture itself, in the room the controls leave around it. */
@@ -4052,6 +4055,19 @@ html[data-window='quick'] body {
   border-radius: 8px;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
   pointer-events: auto;
+}
+
+/* Zoomed in (desktop#2549), it runs under the controls and a drag moves it. */
+.picture-viewer-stage img.zoomed {
+  border-radius: 0;
+  box-shadow: none;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.picture-viewer-stage img.zoomed:active {
+  cursor: grabbing;
 }
 
 .picture-viewer-note {
@@ -14175,6 +14191,10 @@ a.ask-btn[aria-disabled='true'] {
   white-space: pre-wrap;
   margin: 0;
 }
+.queue-text,
+.queue-row.editing textarea {
+  zoom: var(--chat-scale, 1);
+}
 .queue-lost p {
   margin: 4px 0;
 }
@@ -21527,21 +21547,48 @@ button.rail-brand-button:hover {
 .inbox-row-title {
   font-size: 13.5px;
   font-weight: 500;
-  color: var(--text-3);
+  /* Up to two lines, so long names that start alike can be told apart (hermes-conduit issue 5309). */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .inbox-row.unread .inbox-row-title {
   font-weight: 650;
-  color: var(--text, var(--fg));
+}
+
+/* A day's runs (hermes-conduit issue 5309). */
+.inbox-day {
+  margin: 0;
+  padding: 14px 12px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+.inbox-day:first-child {
+  padding-top: 0;
+}
+
+/* A run's ⋯, beside its read toggle. */
+.inbox-row .row-more {
+  position: static;
+  flex-shrink: 0;
+  margin: 6px 6px 0 0;
+}
+
+.inbox-row:hover .row-more,
+.inbox-row:focus-within .row-more {
+  opacity: 1;
 }
 
 /* A run's profile while the list reads All's (hermes-conduit issue 4615). */
 .inbox-row-profile {
-  flex-shrink: 1;
-  min-width: 0;
+  /* The job's name wraps before this gives up room. */
+  flex-shrink: 0;
+  max-width: 40%;
   font-size: 11.5px;
   color: var(--text-3);
   overflow: hidden;

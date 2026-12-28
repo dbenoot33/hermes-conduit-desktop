@@ -13,7 +13,9 @@ describe('text size and pane width', () => {
   // the font size (a reader on Reddit, 2026-11-25). Text size follows the Chat text size setting alone.
   it('zooms only by the Chat text size setting', () => {
     const zooms = [...css.matchAll(/(?:^|[;{\s])zoom\s*:\s*([^;}]+)/g)].map(m => m[1].trim())
-    expect(zooms).toEqual(['var(--chat-scale, 1)'])
+    // The transcript's rows, the message box and its queued messages (desktop#2528).
+    expect(zooms.length).toBeGreaterThan(0)
+    expect([...new Set(zooms)]).toEqual(['var(--chat-scale, 1)'])
   })
 
   it('sets no font size from a width', () => {

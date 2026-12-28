@@ -1,7 +1,8 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import { keptPicture, keptSentPicture, pictureHost, readGatewayPicture, readSentPicture, type PicturePlace } from '../state/gatewayPictures'
 import { namedFromChatFolder, sentFileWithoutFolder } from '../state/linkOpener'
 import { t } from '@shared/i18n'
+import { FITTED, ZOOM_STEP, placed, wheelFactor, zoomedAt, type PictureRoom, type PictureView } from '../state/pictureZoom'
 import { copyPicture, pictureFileName, saveFromUrl } from '../state/saveMedia'
 import { HeldButton } from './HeldButton'
 import { inSelectMenu } from './Select'
@@ -199,6 +200,8 @@ export function PictureViewerHost({ children }: { children: ReactNode }) {
     grid: (pictures, index) =>
       pictures.length && setShown({ pictures, index: Math.max(0, Math.min(index, pictures.length - 1)), grid: true, gridAlone: true })
   }))
+  // The zoom's keys, from the picture on show.
+  const zoomKey = useRef<((key: string) => boolean) | null>(null)
   useEffect(() => {
     if (!shown) return
     const many = shown.pictures.length > 1
@@ -207,7 +210,10 @@ export function PictureViewerHost({ children }: { children: ReactNode }) {
         setShown(now => (now && now.grid && !now.gridAlone ? { ...now, grid: false } : null))
         return true
       }
-      if (shown.grid || !many || typing(event) || event.altKey || event.metaKey || event.ctrlKey) return false
+      if (shown.grid || typing(event) || event.altKey || event.metaKey || event.ctrlKey) return false
+      // Zoomed in, the arrows move the picture; fitted, they page.
+      if (zoomKey.current?.(event.key)) return true
+      if (!many) return false
       const step = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0
       if (!step) return false
       setShown(now => (now ? { ...now, index: Math.max(0, Math.min(now.index + step, now.pictures.length - 1)) } : now))
@@ -225,6 +231,7 @@ export function PictureViewerHost({ children }: { children: ReactNode }) {
       {shown && !shown.gridAlone ? (
         <PictureViewer
           shown={shown}
+          zoomKey={zoomKey}
           onPick={index => setShown({ ...shown, index })}
           onGrid={() => setShown({ ...shown, grid: true })}
           onClose={close}
@@ -242,31 +249,49 @@ export function PictureViewerHost({ children }: { children: ReactNode }) {
   )
 }
 
+/** A pinch over the pictures, one still loading included, never changes the chat's text size behind them. */
+function usePinchKept(over: RefObject<HTMLElement | null>): void {
+  useEffect(() => {
+    const element = over.current
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) return
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    element?.addEventListener('wheel', onWheel, { passive: false })
+    return () => element?.removeEventListener('wheel', onWheel)
+  }, [over])
+}
+
 /**
  * The picture large over the window: its name and "2 of 6", the arrows and a
  * strip of the group's pictures to move between them, Copy, Download and All
- * (the grid), and close. A click outside the controls closes it, as before.
+ * (the grid), and close. A click outside the controls closes it, as before,
+ * but on a picture zoomed in, which a drag moves (ZoomedPicture).
  * Under the grid it's inert, so a screen reader finds one sheet, not two.
  */
-function PictureViewer({ shown, onPick, onGrid, onClose }: { shown: Shown; onPick: (index: number) => void; onGrid: () => void; onClose: () => void }) {
+function PictureViewer({ shown, zoomKey, onPick, onGrid, onClose }: { shown: Shown; zoomKey: ZoomKey; onPick: (index: number) => void; onGrid: () => void; onClose: () => void }) {
   const { pictures, index } = shown
   const picture = pictures[index]!
   const src = usePicture(picture)
   const count = pictures.length
   const many = count > 1
+  const viewer = useRef<HTMLDivElement>(null)
+  usePinchKept(viewer)
   const keep = (act: () => void) => (event: React.MouseEvent) => {
     event.stopPropagation()
     act()
   }
   return (
-    <div className="picture-viewer" role="dialog" aria-modal="true" aria-label={picture.name} tabIndex={-1} inert={shown.grid || undefined} onClick={onClose}>
-      <div className="picture-viewer-stage">
-        {src ? (
-          <img src={src} alt={picture.name} />
-        ) : (
+    <div ref={viewer} className="picture-viewer" role="dialog" aria-modal="true" aria-label={picture.name} tabIndex={-1} inert={shown.grid || undefined} onClick={onClose}>
+      {src ? (
+        // Another picture starts fitted.
+        <ZoomedPicture key={`${index}\0${picture.key}`} src={src} name={picture.name} zoomKey={zoomKey} />
+      ) : (
+        <div className="picture-viewer-stage">
           <span className="picture-viewer-note">{src === null ? t("Couldn't load this picture") : t('Loading…')}</span>
-        )}
-      </div>
+        </div>
+      )}
       {many ? (
         <>
           <span className="picture-viewer-caption">
@@ -306,6 +331,108 @@ function PictureViewer({ shown, onPick, onGrid, onClose }: { shown: Shown; onPic
   )
 }
 
+type ZoomKey = MutableRefObject<((key: string) => boolean) | null>
+
+const ARROWS: Record<string, [number, number]> = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }
+
+/**
+ * The picture in the viewer's room (desktop#2549). The wheel or a pinch anywhere over the viewer zooms toward the
+ * pointer, a drag moves a picture zoomed in, and a double-click on it goes back to the fitted size; + − 0 and the
+ * arrows do the same from the keyboard. The turns stop here, so a pinch never changes the chat's text size behind it.
+ */
+function ZoomedPicture({ src, name, zoomKey }: { src: string; name: string; zoomKey: ZoomKey }) {
+  const stage = useRef<HTMLDivElement>(null)
+  const image = useRef<HTMLImageElement>(null)
+  const [view, setView] = useState<PictureView>(FITTED)
+  const zoomed = view.scale > 1
+  // Where the pointer last was in a drag, and whether it moved: the click that ends a drag closes nothing.
+  const drag = useRef<{ x: number; y: number } | null>(null)
+  const dragged = useRef(false)
+  const room = (): PictureRoom => ({
+    // The layout's sizes, which the zoom doesn't change.
+    width: image.current?.offsetWidth ?? 0,
+    height: image.current?.offsetHeight ?? 0,
+    stageWidth: stage.current?.clientWidth ?? 0,
+    stageHeight: stage.current?.clientHeight ?? 0,
+    naturalWidth: image.current?.naturalWidth
+  })
+  useEffect(() => {
+    const viewer = stage.current?.closest<HTMLElement>('.picture-viewer')
+    if (!viewer) return
+    const onWheel = (event: WheelEvent) => {
+      // The strip scrolls its own pictures.
+      if (!event.ctrlKey && event.target instanceof Element && event.target.closest('.picture-viewer-strip')) return
+      const factor = wheelFactor(event)
+      if (factor === null) return
+      event.preventDefault()
+      event.stopPropagation()
+      const box = stage.current!.getBoundingClientRect()
+      const at = { x: event.clientX - box.left - box.width / 2, y: event.clientY - box.top - box.height / 2 }
+      setView(now => zoomedAt(now, factor, at, room()))
+    }
+    const onResize = () => setView(now => placed(now, room()))
+    viewer.addEventListener('wheel', onWheel, { passive: false })
+    window.addEventListener('resize', onResize)
+    return () => {
+      viewer.removeEventListener('wheel', onWheel)
+      window.removeEventListener('resize', onResize)
+    }
+  }, [])
+  useEffect(() => {
+    const onKey = (key: string) => {
+      if (key === '+' || key === '=') setView(now => zoomedAt(now, ZOOM_STEP, { x: 0, y: 0 }, room()))
+      else if (key === '-') setView(now => zoomedAt(now, 1 / ZOOM_STEP, { x: 0, y: 0 }, room()))
+      else if (key === '0') setView(FITTED)
+      else if (zoomed && ARROWS[key]) {
+        const [x, y] = ARROWS[key]
+        setView(now => placed({ ...now, x: now.x + x * 80, y: now.y + y * 80 }, room()))
+      } else return false
+      return true
+    }
+    zoomKey.current = onKey
+    return () => {
+      if (zoomKey.current === onKey) zoomKey.current = null
+    }
+  }, [zoomKey, zoomed])
+  return (
+    <div className="picture-viewer-stage" ref={stage}>
+      <img
+        ref={image}
+        className={zoomed ? 'zoomed' : undefined}
+        src={src}
+        alt={name}
+        // Fitted, a drag still takes the picture out of the window.
+        draggable={!zoomed}
+        style={zoomed ? { transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` } : undefined}
+        onPointerDown={event => {
+          dragged.current = false
+          if (!zoomed || event.button !== 0) return
+          drag.current = { x: event.clientX, y: event.clientY }
+          event.currentTarget.setPointerCapture?.(event.pointerId)
+        }}
+        onPointerMove={event => {
+          const from = drag.current
+          if (!from) return
+          const x = event.clientX - from.x
+          const y = event.clientY - from.y
+          // A click's own tremble isn't a drag.
+          if (!dragged.current && Math.hypot(x, y) < 4) return
+          dragged.current = true
+          drag.current = { x: event.clientX, y: event.clientY }
+          setView(now => placed({ ...now, x: now.x + x, y: now.y + y }, room()))
+        }}
+        onPointerUp={() => (drag.current = null)}
+        onPointerCancel={() => (drag.current = null)}
+        onClick={event => {
+          // Zoomed in, a click is the start of a double-click or the end of a drag; Esc and the close button close.
+          if (zoomed || dragged.current) event.stopPropagation()
+        }}
+        onDoubleClick={() => setView(FITTED)}
+      />
+    </div>
+  )
+}
+
 /** The group's pictures small along the bottom, the one shown ringed; a click shows it. */
 function ViewerStrip({ pictures, index, onPick }: { pictures: readonly PictureSource[]; index: number; onPick: (index: number) => void }) {
   const strip = useRef<HTMLDivElement>(null)
@@ -336,12 +463,14 @@ function ViewerThumb({ picture, current, onClick }: { picture: PictureSource; cu
 function PictureGrid({ pictures, current, onPick, onClose }: { pictures: readonly PictureSource[]; current: number; onPick: (index: number) => void; onClose: () => void }) {
   const title = t('{count} pictures', { count: String(pictures.length) })
   const first = useRef<HTMLButtonElement>(null)
+  const backdrop = useRef<HTMLDivElement>(null)
+  usePinchKept(backdrop)
   useEffect(() => {
     first.current?.focus()
     first.current?.scrollIntoView?.({ block: 'nearest' })
   }, [])
   return (
-    <div className="picture-grid-backdrop" onClick={onClose}>
+    <div className="picture-grid-backdrop" ref={backdrop} onClick={onClose}>
       <div className="picture-grid" role="dialog" aria-modal="true" aria-label={title} onClick={event => event.stopPropagation()}>
         <div className="picture-grid-head">
           <Icon name="grid" />

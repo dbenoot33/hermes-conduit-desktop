@@ -5,10 +5,12 @@
  * each feed down the side (pinned first, then each folder, muted last, searched past eight),
  * the one picked beside it.
  */
-import { useEffect, useMemo, useState } from 'react'
-import { t } from '@shared/i18n'
-import type { InboxItem } from '../state/inbox'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { formatDate, t } from '@shared/i18n'
+import { ask } from '../state/dialogs'
+import { inboxDays, type InboxItem } from '../state/inbox'
 import { inboxPreview } from '../state/inboxPreview'
+import { useFittedMenu } from '../state/menuFit'
 import { feedRowKey, feedSections, folderKey, matchingFeeds, orderedFeeds, type FeedFolder, type FeedRow, type FeedStore } from '../state/feeds'
 import { FeedReports, FeedSettingsSheet, NewFeedSheet, type FeedScope, type FeedsHandle } from './Feeds'
 import { Icon } from './icons'
@@ -30,6 +32,11 @@ interface InboxProps {
   onRefresh: () => void
   onOpenItem: (item: InboxItem) => void
   onToggleRead: (item: InboxItem) => void
+  /**
+   * Called as the question opens, for the list it's asked over; what it returns deletes the finished run's
+   * conversation, true once Hermes has.
+   */
+  deleting: (item: InboxItem) => () => Promise<boolean>
   feeds: FeedsHandle
   /** This dashboard's address, for a feed's address. */
   dashboardUrl: string | null
@@ -38,18 +45,6 @@ interface InboxProps {
 }
 
 type Picked = { kind: 'all' } | { kind: 'jobs' } | { kind: 'feed'; key: string }
-
-const relativeTimeFormatter = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' })
-
-function formatRelativeTime(unixSeconds: number, nowMs: number): string {
-  if (!unixSeconds || unixSeconds <= 0) return ''
-  const diffSec = Math.round((unixSeconds * 1000 - nowMs) / 1000)
-  const abs = Math.abs(diffSec)
-  if (abs < 60) return relativeTimeFormatter.format(0, 'minute')
-  if (abs < 3600) return relativeTimeFormatter.format(Math.round(diffSec / 60), 'minute')
-  if (abs < 86400) return relativeTimeFormatter.format(Math.round(diffSec / 3600), 'hour')
-  return relativeTimeFormatter.format(Math.round(diffSec / 86400), 'day')
-}
 
 export function Inbox({
   connected,
@@ -63,6 +58,7 @@ export function Inbox({
   onRefresh,
   onOpenItem,
   onToggleRead,
+  deleting,
   feeds,
   dashboardUrl,
   onAskFeed
@@ -79,6 +75,50 @@ export function Inbox({
     const timer = window.setInterval(() => setNow(Date.now()), 60_000)
     return () => window.clearInterval(timer)
   }, [])
+
+  // A run's menu (its ⋯ or a right-click). Leaving the page takes the delete question with it (state/dialogs.ts).
+  const [menu, setMenu] = useState<{ item: InboxItem; x: number; y: number } | null>(null)
+  const menuFit = useFittedMenu(menu)
+  const runs = useRef<HTMLDivElement>(null)
+  const left = useRef(new AbortController())
+  useEffect(() => {
+    const page = new AbortController()
+    left.current = page
+    return () => page.abort()
+  }, [])
+  useEffect(() => {
+    if (!menu) return
+    const close = () => setMenu(null)
+    const onKey = (event: KeyboardEvent) => event.key === 'Escape' && close()
+    window.addEventListener('click', close)
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('blur', close)
+    return () => {
+      window.removeEventListener('click', close)
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('blur', close)
+    }
+  }, [menu])
+  // The list as it is now: a newer report can come in while the question is open.
+  const latest = useRef(items)
+  useEffect(() => void (latest.current = items), [items])
+  const remove = async (item: InboxItem) => {
+    const erase = deleting(item)
+    const sure = await ask(
+      `${t('Delete this report?')}\n\n${item.jobName}\n\n${t('This permanently deletes the conversation from this run, with any replies in it. The scheduled job and its other reports stay.')}`,
+      { confirm: t('Delete Report'), destructive: true, signal: left.current.signal }
+    )
+    if (!sure) return
+    const at = latest.current.findIndex(other => other.sessionId === item.sessionId)
+    if (!(await erase())) return
+    // Its row goes with the keyboard in it: the next run's has it, or Refresh's place in the page's head.
+    requestAnimationFrame(() => {
+      if (left.current.signal.aborted || (document.activeElement && document.activeElement !== document.body)) return
+      const rows = runs.current?.querySelectorAll<HTMLElement>('.inbox-row-main')
+      const next = rows?.[Math.min(at, rows.length - 1)] ?? document.querySelector<HTMLElement>('.inbox-section .pulse-head button:last-of-type')
+      next?.focus()
+    })
+  }
 
   const ordered = useMemo(() => orderedFeeds(matchingFeeds(feeds.rows, query)), [feeds.rows, query])
   const mailbox = feeds.offered
@@ -105,6 +145,51 @@ export function Inbox({
     feeds.reload()
   }
 
+  const run = (item: InboxItem) => (
+    <li
+      key={item.sessionId}
+      className={item.unread ? 'inbox-row unread' : 'inbox-row'}
+      onContextMenu={event => {
+        event.preventDefault()
+        setMenu({ item, x: event.clientX, y: event.clientY })
+      }}
+    >
+      <button className="inbox-row-main" onClick={() => onOpenItem(item)}>
+        <span className="inbox-dot" aria-hidden="true" />
+        <span className="inbox-row-body">
+          <span className="inbox-row-top">
+            <span className="inbox-row-title">{item.jobName}</span>
+            {profileLabel && item.profile ? <span className="inbox-row-profile">{profileLabel(item.profile)}</span> : null}
+            {item.running ? <span className="inbox-running-badge">{t('Running')}</span> : null}
+            {item.deliveredAt > 0 ? <span className="inbox-row-time">{formatDate(item.deliveredAt * 1000, { timeStyle: 'short' })}</span> : null}
+          </span>
+          <span className="inbox-row-preview">{inboxPreview(item.preview) || t('No preview')}</span>
+        </span>
+      </button>
+      <button
+        className="staged-remove inbox-read-toggle"
+        aria-label={item.unread ? t('Mark as Read') : t('Mark as Unread')}
+        title={item.unread ? t('Mark as Read') : t('Mark as Unread')}
+        onClick={() => onToggleRead(item)}
+      >
+        {item.unread ? <Icon name="check" /> : <span className="inbox-unread-glyph" aria-hidden="true" />}
+      </button>
+      <button
+        className="row-more"
+        aria-label={`${t('More')}, ${item.jobName}`}
+        title={t('More')}
+        aria-haspopup="menu"
+        onClick={event => {
+          event.stopPropagation()
+          const box = event.currentTarget.getBoundingClientRect()
+          setMenu(was => (was?.item.sessionId === item.sessionId ? null : { item, x: box.right, y: box.bottom }))
+        }}
+      >
+        <Icon name="more" />
+      </button>
+    </li>
+  )
+
   const jobs = (
     <>
         {!connected && !loaded ? (
@@ -128,35 +213,32 @@ export function Inbox({
             <p className="meta">{t('Scheduled jobs that deliver to Inbox appear here so you can catch up without cluttering Bot Chat.')}</p>
           </div>
         ) : (
-          <ul className="inbox-list" role="list">
-            {items.map(item => (
-              <li key={item.sessionId} className={item.unread ? 'inbox-row unread' : 'inbox-row'}>
-                <button className="inbox-row-main" onClick={() => onOpenItem(item)}>
-                  <span className="inbox-dot" aria-hidden="true" />
-                  <span className="inbox-row-body">
-                    <span className="inbox-row-top">
-                      <span className="inbox-row-title">{item.jobName}</span>
-                      {profileLabel && item.profile ? <span className="inbox-row-profile">{profileLabel(item.profile)}</span> : null}
-                      {item.running ? <span className="inbox-running-badge">{t('Running')}</span> : null}
-                      <span className="inbox-row-time">{formatRelativeTime(item.deliveredAt, now)}</span>
-                    </span>
-                    <span className="inbox-row-preview">{inboxPreview(item.preview) || t('No preview')}</span>
-                  </span>
-                </button>
-                <button
-                  className="staged-remove inbox-read-toggle"
-                  aria-label={item.unread ? t('Mark as Read') : t('Mark as Unread')}
-                  title={item.unread ? t('Mark as Read') : t('Mark as Unread')}
-                  onClick={e => {
-                    e.stopPropagation()
-                    onToggleRead(item)
-                  }}
-                >
-                  {item.unread ? <Icon name="check" /> : <span className="inbox-unread-glyph" aria-hidden="true" />}
-                </button>
-              </li>
+          <div ref={runs}>
+            {inboxDays(items, now).map(({ key, day, items: runsOfDay }) => (
+              <section key={key} aria-label={day ?? undefined}>
+                {day ? <h3 className="inbox-day">{day}</h3> : null}
+                <ul className="inbox-list" role="list">
+                  {runsOfDay.map(run)}
+                </ul>
+              </section>
             ))}
-          </ul>
+            {menu ? (
+              <div ref={menuFit.ref} className="host-menu row-menu" role="menu" aria-label={menu.item.jobName} style={menuFit.style}>
+                <button role="menuitem" onClick={() => onOpenItem(menu.item)}>
+                  {t('Open')}
+                </button>
+                <button role="menuitem" onClick={() => onToggleRead(menu.item)}>
+                  {menu.item.unread ? t('Mark as Read') : t('Mark as Unread')}
+                </button>
+                {/* Hermes is still writing one that runs. */}
+                {menu.item.running ? null : (
+                  <button role="menuitem" className="danger" disabled={!connected} onClick={() => void remove(menu.item)}>
+                    {t('Delete Report')}
+                  </button>
+                )}
+              </div>
+            ) : null}
+          </div>
         )}
     </>
   )
