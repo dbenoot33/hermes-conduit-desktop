@@ -9,9 +9,13 @@ import { RoomFaces } from './BotsHome'
 import { HostBadgeMark } from './CombinedDashboards'
 import { Icon } from './icons'
 
-/** The group chats the chat list heads with, and how one opens beside it. */
-export interface ChatsGroupsSource {
+/** The group chats the chat list heads with. */
+export interface ChatsGroupsSource extends ChatsGroupsRows {
   groups: readonly ListedGroup[]
+}
+
+/** What the rows are drawn from, and how one opens beside the list. */
+export interface ChatsGroupsRows {
   /** The one on screen. */
   openKey: string | null
   otherBots?: readonly OtherBot[]
@@ -38,7 +42,7 @@ export function ChatsGroups({
   showsAll,
   onShowAll
 }: {
-  source: ChatsGroupsSource
+  source: ChatsGroupsRows
   /** The ones the list as it stands shows (state/chatsGroups groupsInView). */
   groups: readonly ListedGroup[]
   bots: Bot[]

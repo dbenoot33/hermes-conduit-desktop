@@ -4368,7 +4368,8 @@ function Shell({
     chooseProfile(bot.name)
     setSection(stay ? 'settings' : 'chats')
   }, [connected, listReady, statusUrl, roster.bots, chooseProfile, section])
-  const openOtherRoom = useCallback(async (other: OtherRoom) => {
+  /** Whether it opens: a switch to its dashboard that a call keeps from happening doesn't. */
+  const openOtherRoom = useCallback(async (other: OtherRoom): Promise<boolean> => {
     // A kept dashboard's group chat opens in place, in the room pane on its kept connection, with no switch.
     if (keptHosts.some(h => h.url === other.host)) {
       const room = other.kind === 'room' ? other.room : copyRoom(other.copy)
@@ -4376,11 +4377,12 @@ function Shell({
       setOpenCopy(null)
       setDockedRoom({ host: other.host, kind: other.kind, id: other.kind === 'room' ? other.room.roomId : other.copy.id, roomId: room.roomId, title: room.name })
       setSection('room')
-      return
+      return true
     }
-    if (!(await switchEndingCall(hostName(other.host)))) return
+    if (!(await switchEndingCall(hostName(other.host)))) return false
     openRoomAfterSwitch(other)
     switchCarrying(other.host)
+    return true
   }, [keptHosts])
   // A near group chat opened closes the docked one; so does its dashboard no longer kept, or the room leaving its list.
   useEffect(() => {
@@ -4968,7 +4970,8 @@ function Shell({
       setGroupFromChats(true)
       if (from.kind === 'room') showRoom(from.room)
       else if (from.kind === 'copy') showCopy(from.copy)
-      else void openOtherRoom(from.other)
+      // The switch to its dashboard called off: the next group chat opened from Bots has the bots beside it.
+      else void openOtherRoom(from.other).then(opens => opens || setGroupFromChats(false))
     }
   }
   const botsHomeProps: Omit<ComponentProps<typeof BotsHome>, 'side'> = {
@@ -6157,7 +6160,7 @@ function Shell({
               onAskReport={(store, text) => void askAboutFeedReport(store, text)}
             />
           </ReportVoice.Provider>
-        ) : !groupInChats && groupPane ? (
+        ) : groupPane ? (
           groupPane
         ) : section === 'needs' ? (
           <NeedsYou

@@ -35,11 +35,13 @@ describe('which group chats Chats lists (desktop#2649)', () => {
     expect(names(groupsInView(all(), { ...view, otherHost: FAR }))).toEqual(['far'])
   })
 
-  it('narrows with Unread and Dashboards, and leaves the other filters to the chats', () => {
+  it('narrows with Unread, Needs approval and Dashboards, and leaves the other filters to the chats', () => {
     expect(names(groupsInView(all(['two']), { ...view, filters: ['unread'] }))).toEqual(['two'])
     expect(names(groupsInView(all(), { ...view, filters: [`host:${FAR}`] }))).toEqual(['far'])
     expect(names(groupsInView(all(['two']), { ...view, filters: ['unread', 'running'] }))).toEqual(['two'])
     expect(groupsInView(all(['two']), { ...view, filters: ['running'] })).toEqual([])
+    expect(names(groupsInView(all(['two'], ['linked']), { ...view, filters: ['waiting'] }))).toEqual(['linked'])
+    expect(names(groupsInView(all(['two'], ['linked']), { ...view, filters: ['unread', 'waiting'] }))).toEqual(['linked', 'two'])
     expect(groupsInView(all(['two']), { ...view, filters: ['starred'] })).toEqual([])
     expect(groupsInView(all(['two']), { ...view, filters: ['unread', 'source:cli'] })).toEqual([])
   })

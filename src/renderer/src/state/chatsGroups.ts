@@ -56,8 +56,9 @@ export function listedGroups(
 
 /**
  * The group chats the list as it stands is about. A room belongs to its dashboard, not to one profile, so every face
- * of this dashboard lists them; another dashboard's show in All, or on that dashboard's own faces. Unread narrows
- * them as it does chats, beside another status too, and any other filter is about chats alone. A search finds them by name.
+ * of this dashboard lists them; another dashboard's show in All, or on that dashboard's own faces. Unread and
+ * Needs approval list any of theirs, as they do chats, and any other filter is about chats alone. A search finds them
+ * by name.
  */
 export function groupsInView(
   groups: readonly ListedGroup[],
@@ -65,13 +66,13 @@ export function groupsInView(
 ): ListedGroup[] {
   const hosts = new Set(view.filters.filter(isHostKey).map(key => key.slice(5)))
   const narrowing = view.filters.filter(key => !isHostKey(key))
-  if (narrowing.length && !(narrowing.includes('unread') && narrowing.every(key => STATUS_KEYS.includes(key)))) return []
+  if (!narrowing.every(key => STATUS_KEYS.includes(key))) return []
   const words = searchFold(view.query.trim())
   return groups.filter(
     group =>
       (view.otherHost ? group.host === view.otherHost : group.host === view.here || !view.profile) &&
       (!hosts.size || hosts.has(group.host)) &&
-      (!narrowing.length || (group.unread && group.key !== view.openKey)) &&
+      (!narrowing.length || (narrowing.includes('unread') && group.unread && group.key !== view.openKey) || (narrowing.includes('waiting') && group.waiting)) &&
       (!words || searchFold(group.room.name).includes(words))
   )
 }

@@ -899,7 +899,7 @@ export function ChatList({
     // This dashboard's chats count only while Filter › Dashboards lists them.
     count:
       (filterOpen && filterContext && (!chosenHosts.size || chosenHosts.has(searchScope)) ? selectRows(inShown, facetOf(active, key), filterContext).length : 0) +
-      (filterOpen && key === 'unread' ? groupsUnder(facetOf(active, key), '').length : 0)
+      (filterOpen ? groupsUnder(facetOf(active, key), '').length : 0)
   })
   // Filter › Dashboards' counts: this one's chats under the other filters; another's while nothing else narrows, as
   // only then does the list show them. Its group chats too.
