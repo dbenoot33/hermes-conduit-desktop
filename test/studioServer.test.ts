@@ -857,7 +857,41 @@ describe('the person adds what they made elsewhere', () => {
   })
 })
 
+describe('a Cut whose sources change while it is built', () => {
+  it('runs the build asked for meanwhile when the one under way fails, and stops at a failure nothing followed', async () => {
+    const { p } = production()
+    let builds = 0
+    ;(p as any).rebuildOnce = async () => {
+      builds++
+      await Promise.resolve()
+      if (builds > 1) return
+      void p.rebuild('working') // the changed sound was seen while this build ran
+      throw new Error('Sound sources changed while they were read. Try again.')
+    }
+    await p.rebuild('working')
+    expect(builds).toBe(2)
+    ;(p as any).rebuildOnce = async () => (builds++, Promise.reject(new Error('no sound')))
+    await expect(p.rebuild('working')).rejects.toThrow('no sound')
+    expect(builds).toBe(3)
+  })
+})
+
 describe('shelf clips show a still, not a player', () => {
+  it.skipIf(!hasFfmpeg)('is waited for when the film closes, and one still queued then is never made', async () => {
+    const folder = tmp()
+    const { p } = production(folder, { tools: true })
+    for (const [name, color] of [['a', 'red'], ['b', 'blue']]) execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `color=c=${color}:s=320x180:r=24`, '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-y', join(folder, name + '.mp4')])
+    const rel = (f: string) => f.slice(p.data.length + 1).replace(/\\/g, '/')
+    const made = ['a', 'b'].map(n => p.publish('Nahida', join(folder, n + '.mp4'), { title: n })).map(e => p.shelfStill(rel(e.file)))
+    const ended: (string | null)[] = []
+    made.forEach(m => void m.then(x => ended.push(x)))
+    await new Promise(r => setTimeout(r, 5))
+    p.close()
+    await p.settled()
+    expect(ended).toHaveLength(2)
+    expect(ended[1]).toBeNull()
+  })
+
   it.skipIf(!hasFfmpeg)('makes one still per clip version, serves it with the key, and none for a still, a stranger or a shorter clip it can\'t seek', async () => {
     const folder = tmp()
     const { p } = production(folder, { tools: true })
@@ -2466,6 +2500,15 @@ describe('Stage observability and Start here', () => {
     )
     await p.framesFor({ scene: 'full', at_s: 0.5 })
     expect(asked.at(-1)).toEqual([1.5])
+  })
+
+  it('gives a trimmed scene its own length, the one its frames are held to, not its render\'s', async () => {
+    const { p } = production()
+    ;(p as any).shots = async (_id: string, times: number[]) => times.map(() => PNG)
+    p.setPlanFrom({ rate: 24, scenes: [{ id: 't', in_s: 1, out_s: 3, render: { cmd: 'sh', args: ['{out}'] } }] }, { files: true, by: 'Codex' })
+    ;(p as any).s.scenes.t = { id: 't', hash: 'h', version: 1, approved: null, error: null, renders: [{ hash: 'h', version: 1, file: '/nonexistent/t.mp4', frames: 240, at: 1, fps: 24 }] }
+    expect((await p.framesFor({ scene: 't', at_s: 1.9 })).seconds).toBe(2)
+    await expect(p.framesFor({ scene: 't', at_s: 2 })).rejects.toThrow(/scene t is 2 s long/)
   })
 
   it('ignores a stale render for the scene length and a non-positive length', async () => {

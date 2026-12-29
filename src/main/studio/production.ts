@@ -1876,12 +1876,12 @@ export class Production extends EventEmitter {
   }
 
   /**
-   * Resolves once the background work under way has ended (a render, a Cut build, a probe, a strip, the poster, an export), at most `ms`
+   * Resolves once the background work under way has ended (a render, a Cut build, a probe, a strip, a still, the poster, an export), at most `ms`
    * later: after close() nothing new starts, so then the production's folder can go without FFmpeg still writing in it.
    */
   async settled(ms = 15_000): Promise<void> {
     const end = Date.now() + ms
-    const busy = () => this.job || this.probing || this.probingRenders || this.stripping || this.posterRun || this.exportBusy() || Object.values(this.building).some(b => b.run)
+    const busy = () => this.job || this.probing || this.probingRenders || this.stripping || this.stills.size || this.posterRun || this.exportBusy() || Object.values(this.building).some(b => b.run)
     while (busy() && Date.now() < end) await new Promise(r => setTimeout(r, 20))
   }
 
@@ -2603,6 +2603,9 @@ export class Production extends EventEmitter {
               retried = true
               b.again = true
               this.log(`${kind === 'working' ? 'Working' : 'Approved'} Cut retrying with the new encoder`)
+            } else if (b.again && !this.closed) {
+              // what it was made from changed under it, and that change asked for this next build: it is the one that counts
+              this.log(`${kind === 'working' ? 'Working' : 'Approved'} Cut started again: ${(e as Error).message.slice(0, 160)}`)
             } else throw e
           }
         } while (b.again)
@@ -3405,7 +3408,8 @@ export class Production extends EventEmitter {
       scene: id,
       version,
       fps,
-      ...(renderDur !== undefined ? { seconds: +renderDur.toFixed(4) } : {}),
+      // the scene's own length, which at_s and frame are held to: a trimmed scene is shorter than its render
+      ...(renderDur !== undefined ? { seconds: +(length !== undefined && length > 0 ? length : renderDur).toFixed(4) } : {}),
       frames: reqs.map(x => ({ scene: id, version, frame: x.frame, time_s: +x.t.toFixed(4) })),
       images: shots.map((buf, i) => ({
         caption: `scene ${id} v${version} at ${reqs[i].t.toFixed(2)} s (frame ${reqs[i].frame} at ${+fps.toFixed(3)} fps)`,
@@ -4981,6 +4985,7 @@ export class Production extends EventEmitter {
     if (running) return running
     const made = this.stillRun
       .then(async () => {
+        if (this.closed) return null
         mkdirSync(join(this.data, STILLS_DIR), { recursive: true })
         await poster(tools, f, 15, out, 30).catch(() => poster(tools, f, 0, out, 30))
         return out
