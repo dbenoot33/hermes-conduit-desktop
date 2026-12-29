@@ -180,9 +180,9 @@ describe('a goodbye said after a request, once the call is back', () => {
     expect(after(leave => leave.heard('Okay, goodbye then.', true))).toBe(true)
     expect(after(leave => leave.finished('I have to go.'))).toBe(true)
     // Whole, with no pieces before it: one that asks to stay keeps the call.
-    for (const turn of ["Wait, don't hang up.", 'Goodbye. No, wait!', "Please don't say goodbye yet.", 'Hold on a second.', 'Hang on just a second.'])
+    for (const turn of ["Wait, don't hang up.", 'Goodbye. No, wait!', "Please don't say goodbye yet.", 'Hold on a second.', 'Hang on just a second.', 'Wait a while.'])
       expect(after(leave => leave.finished(turn))).toBe(false)
-    for (const turn of ['Goodbye.', 'Wait, never mind. Goodbye.', "No, I don't. Hang up.", "I don't, bye!"])
+    for (const turn of ['Goodbye.', 'Wait, never mind. Goodbye.', 'Wait a second goodbye.', "No, I don't. Hang up.", "I don't, bye!"])
       expect(after(leave => leave.finished(turn))).toBe(true)
     expect(after(leave => leave.heard("Wait, don't hang up."))).toBe(false)
     expect(after(leave => ['Goodbye.', " Wait, don't hang up."].forEach(piece => leave.heard(piece)))).toBe(false)

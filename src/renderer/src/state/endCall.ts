@@ -74,7 +74,7 @@ export function saysGoodbye(words: string): boolean {
 
 /** One clause that asks for the call to go on: "No wait", "Hold on a second", "Please don't hang up yet". */
 const STAY = new RegExp(
-  `^(?:(?:no|oh|okay|ok|please|actually) )*(?:wait|hold on|hang on)(?: (?:just )?(?:a|one)(?: \\w+){1,3})?$|\\b(?:don't|dont|do not|not|never) (?:(?:say|saying) (?:goodbye|bye)|(?:${HANG_UP_PHRASES.join('|')}))\\b`
+  `^(?:(?:no|oh|okay|ok|please|actually) )*(?:wait|hold on|hang on)(?: (?:just )?(?:(?:a|one) (?:second|sec|moment|minute|bit|while)|one more thing))?$|\\b(?:don't|dont|do not|not|never) (?:(?:say|saying) (?:goodbye|bye)|(?:${HANG_UP_PHRASES.join('|')}))\\b`
 )
 
 /** "Wait, don't hang up", "Don't say goodbye yet": they ask for the call to go on (English), and say no goodbye after it. */
