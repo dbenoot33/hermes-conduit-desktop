@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { t } from '@shared/i18n'
-import { releaseUrl, type UpdateState } from '@shared/updates'
+import { macImageUrl, releaseUrl, type UpdateState } from '@shared/updates'
 
 /**
  * Conduit's own update, as the main process reports it: read once, then kept
@@ -39,7 +39,7 @@ export function UpdatesNotice({ text, onOpen }: { text: string; onOpen: () => vo
  * Settings > Updates > Conduit for desktop: this copy's version and the one
  * available, Check for Updates, Restart to Update once one is downloaded, and
  * Install updates automatically. The Store's copy and a Linux package only say
- * who updates them.
+ * who updates them, and a Mac copy on another drive links the disk image.
  */
 export function UpdatesSetting() {
   const [state, setState] = useAppUpdate()
@@ -85,6 +85,10 @@ export function UpdatesSetting() {
                 <button className="primary" onClick={() => window.conduit.updates.install()}>
                   {t('Restart to Update')}
                 </button>
+              ) : state.byHand && state.phase === 'available' ? (
+                <button className="primary" onClick={() => window.open(macImageUrl(version), '_blank', 'noopener')}>
+                  {t('Download')}
+                </button>
               ) : state.phase === 'available' || state.phase === 'download-failed' ? (
                 <button className="primary" onClick={() => void window.conduit.updates.download()}>
                   {state.phase === 'download-failed' ? t('Try Again') : t('Download')}
@@ -100,15 +104,23 @@ export function UpdatesSetting() {
                 </a>
               ) : null}
             </div>
-            <label className="toggle">
-              <input type="checkbox" role="switch" checked={state.auto} onChange={e => void window.conduit.updates.setAuto(e.target.checked).then(setState, () => undefined)} />
-              {t('Install updates automatically')}
-            </label>
-            <p className="meta">
-              {state.auto
-                ? t('Conduit checks for a new version when it opens and every few hours, then installs it the next time you quit.')
-                : t('Conduit checks for a new version when it opens and every few hours. Download it here, and it installs the next time you quit.')}
-            </p>
+            {state.byHand ? (
+              <p className="meta">
+                {t('This copy is on a different drive from macOS, where an update could remove Conduit instead of replacing it, so it doesn’t install updates by itself. When there’s a new version, download it here, quit Conduit and drag the new copy over this one.')}
+              </p>
+            ) : (
+              <>
+                <label className="toggle">
+                  <input type="checkbox" role="switch" checked={state.auto} onChange={e => void window.conduit.updates.setAuto(e.target.checked).then(setState, () => undefined)} />
+                  {t('Install updates automatically')}
+                </label>
+                <p className="meta">
+                  {state.auto
+                    ? t('Conduit checks for a new version when it opens and every few hours, then installs it the next time you quit.')
+                    : t('Conduit checks for a new version when it opens and every few hours. Download it here, and it installs the next time you quit.')}
+                </p>
+              </>
+            )}
           </>
         )}
       </dd>

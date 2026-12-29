@@ -431,6 +431,7 @@ import { DockedPulseFrame } from './components/DockedPulse'
 import { keepsBotChatPlace } from './state/chatPlaces'
 import { botSideScroll, ScrollPane, useBackScroll, useShownAgain } from './state/keptScroll'
 import { dashboardWindowHost } from '@shared/dashboardWindows'
+import { updateWaits } from '@shared/updates'
 import { useQuoteDesk } from './state/quoteDesk'
 
 /** A dashboard window's Hermes (the whole app on it, beside the main window); null in the main window. */
@@ -5301,7 +5302,7 @@ function Shell({
           onSelect={selectRailSection}
           onSettings={() => setSection('settings')}
           browserLine={section !== 'chats' && awayBrowsers.length ? awayBrowsers.map(awayLine).join(' · ') : undefined}
-          settingsDot={appUpdate?.phase === 'ready'}
+          settingsDot={updateWaits(appUpdate)}
           onChangeLayout={changeRailLayout}
           pluginPages={pluginPages}
           activePluginPath={section === 'plugin' ? pluginPath : null}

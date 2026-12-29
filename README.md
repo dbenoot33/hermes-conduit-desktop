@@ -286,6 +286,12 @@ the version you have and the one available, for Conduit and for Hermes, and
 has **Check for Updates**; turn off **Install updates automatically** to
 download each update yourself.
 
+On a Mac, a copy kept on another drive than macOS (an external one, say)
+checks for updates but doesn't install them: there macOS's updater deletes
+the app before it copies the new one, and could leave you with none.
+Settings > Updates links the new version to download; quit Conduit and drag
+it over the old copy.
+
 The Microsoft Store's copy is updated by the Store.
 
 ## Run it from source

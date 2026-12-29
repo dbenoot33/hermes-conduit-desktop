@@ -49124,6 +49124,21 @@
     "zh-Hans": "自动安装更新",
     "zh-Hant": "自動安裝更新"
   },
+  "This copy is on a different drive from macOS, where an update could remove Conduit instead of replacing it, so it doesn’t install updates by itself. When there’s a new version, download it here, quit Conduit and drag the new copy over this one.": {
+    "de": "Diese Kopie liegt auf einem anderen Laufwerk als macOS. Dort könnte ein Update Conduit entfernen, statt es zu ersetzen, deshalb installiert sie Updates nicht selbst. Wenn es eine neue Version gibt, lade sie hier herunter, beende Conduit und ziehe die neue Kopie über diese.",
+    "es": "Esta copia está en una unidad distinta de la de macOS, donde una actualización podría eliminar Conduit en lugar de reemplazarlo, así que no instala actualizaciones por sí sola. Cuando haya una versión nueva, descárgala aquí, sal de Conduit y arrastra la copia nueva sobre esta.",
+    "fr": "Cette copie se trouve sur un autre disque que macOS, où une mise à jour pourrait supprimer Conduit au lieu de le remplacer : elle n’installe donc pas les mises à jour elle-même. Quand une nouvelle version existe, téléchargez-la ici, quittez Conduit et faites glisser la nouvelle copie sur celle-ci.",
+    "id": "Salinan ini berada di drive yang berbeda dari macOS. Di sana pembaruan bisa menghapus Conduit alih-alih menggantinya, jadi salinan ini tidak memasang pembaruan sendiri. Saat ada versi baru, unduh di sini, keluar dari Conduit, lalu seret salinan baru ke atas salinan ini.",
+    "it": "Questa copia si trova su un disco diverso da quello di macOS, dove un aggiornamento potrebbe rimuovere Conduit invece di sostituirlo, quindi non installa gli aggiornamenti da sola. Quando c’è una nuova versione, scaricala qui, esci da Conduit e trascina la nuova copia su questa.",
+    "ja": "このコピーは macOS とは別のドライブにあり、アップデートで Conduit が置き換えられずに削除されるおそれがあるため、自動ではアップデートをインストールしません。新しいバージョンがあるときは、ここでダウンロードし、Conduit を終了してから、新しいコピーをこのコピーの上にドラッグしてください。",
+    "ko": "이 사본은 macOS와 다른 드라이브에 있어 업데이트가 Conduit을 교체하지 않고 삭제할 수 있으므로 업데이트를 스스로 설치하지 않습니다. 새 버전이 나오면 여기서 다운로드하고 Conduit을 종료한 다음 새 사본을 이 사본 위로 드래그하세요.",
+    "pl": "Ta kopia jest na innym dysku niż macOS, gdzie aktualizacja mogłaby usunąć Conduit zamiast go zastąpić, dlatego nie instaluje aktualizacji sama. Gdy pojawi się nowa wersja, pobierz ją tutaj, zamknij Conduit i przeciągnij nową kopię na tę.",
+    "pt-BR": "Esta cópia está em uma unidade diferente da do macOS, onde uma atualização poderia remover o Conduit em vez de substituí-lo, por isso ela não instala atualizações sozinha. Quando houver uma nova versão, baixe-a aqui, encerre o Conduit e arraste a nova cópia sobre esta.",
+    "ru": "Эта копия находится не на том диске, где macOS. Там обновление может удалить Conduit вместо замены, поэтому она не устанавливает обновления сама. Когда появится новая версия, загрузите её здесь, завершите Conduit и перетащите новую копию поверх этой.",
+    "tr": "Bu kopya macOS’ten farklı bir sürücüde. Orada bir güncelleme Conduit’i değiştirmek yerine silebileceği için güncellemeleri kendisi yüklemez. Yeni bir sürüm çıktığında buradan indirin, Conduit’ten çıkın ve yeni kopyayı bunun üzerine sürükleyin.",
+    "zh-Hans": "此副本与 macOS 不在同一个驱动器上，更新可能会删除 Conduit 而不是替换它，因此它不会自行安装更新。有新版本时，请在这里下载，退出 Conduit，然后将新副本拖到此副本上替换它。",
+    "zh-Hant": "此副本與 macOS 不在同一個磁碟上，更新可能會刪除 Conduit 而不是取代它，因此它不會自行安裝更新。有新版本時，請在這裡下載，結束 Conduit，然後將新副本拖到此副本上取代它。"
+  },
   "The Microsoft Store keeps this copy up to date.": {
     "de": "Der Microsoft Store hält diese Kopie aktuell.",
     "es": "Microsoft Store mantiene esta copia actualizada.",

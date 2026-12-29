@@ -95,6 +95,15 @@ describe('Settings > Updates: Conduit for desktop', () => {
     expect(calls).toEqual(['install'])
   })
 
+  it('links the disk image on a Mac copy that is updated by hand, with no automatic installs to turn on', async () => {
+    const host = await show({ ...copy, byHand: true, phase: 'available', version: '1.1.11' })
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent === 'Download')!.click())
+    expect(open.mock.calls[0][0]).toBe('https://github.com/kaishi00/hermes-conduit-desktop/releases/download/v1.1.11/Conduit-mac.dmg')
+    expect(host.querySelector('[role="switch"]')).toBeNull()
+    expect(host.textContent).toContain('This copy is on a different drive from macOS')
+  })
+
   it('does not call a copy that something else updates up to date', async () => {
     const host = await show({ ...copy, off: 'store' })
     expect(rows(host)).toEqual({ Installed: '1.1.10', Available: '—' })
@@ -215,7 +224,7 @@ describe('the dot on the rail’s Settings button', () => {
 
   const app = readFileSync(join(__dirname, '../src/renderer/src/App.tsx'), 'utf8').replace(/\s+/g, ' ')
   it('is lit by Conduit’s own update being ready, and by nothing else', () => {
-    expect(app).toContain("settingsDot={appUpdate?.phase === 'ready'}")
+    expect(app).toContain("settingsDot={updateWaits(appUpdate)}")
     expect(app).toContain('const [appUpdate] = useAppUpdate()')
   })
 })
