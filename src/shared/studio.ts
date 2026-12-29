@@ -266,6 +266,8 @@ export interface Render {
   /** For a scene Studio makes from its picture: that picture's version, and its frames. */
   base?: string
   baseFrames?: number
+  /** The encoder that picture's file was made with, when known: a plain shot of the same clip may share it. */
+  baseEncoder?: VideoEncoder
   /** Its filmstrip (`stripOf(file)`): every `every`th frame from the first, `count` tiles of STRIP_W×STRIP_H in one row. */
   strip?: { every: number; count: number }
 }

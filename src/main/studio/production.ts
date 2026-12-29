@@ -99,7 +99,7 @@ import { t } from '../../shared/i18n'
 import { EditError, applySet, planSound, sceneOps, type FileOf } from './edits'
 import { BEAT_SR, findBeats, nearest, type Beats } from './beats'
 import { FOLDER_GONE, PLAN_DIR, Pages } from './pages'
-import { assemble, clipFrames, conform, conformVideo, contactSheet, decodeMono, drawOver, encoderChanged, fallBackToCpu, filmstrip, frameOf, layout, musicStamp, peaks, poster, probeFrames, probeRate, probeSeconds, videoEncoder, type Mix, type SoundClip, type Tools } from './media'
+import { assemble, clipFrames, conform, conformVideo, contactSheet, decodeMono, drawOver, encoderChanged, fallBackToCpu, filmstrip, frameOf, layout, musicStamp, peaks, poster, probeFrames, probeRate, probeSeconds, sameFile, videoEncoder, type Mix, type SoundClip, type Tools } from './media'
 import { cutDestination, saveCutCopy } from './saveCutCopy'
 import { cleanRender, commandKey, commandLine, fill, logTail, renderHash, rendersRange, runCommand, type Run, type Vars } from './commands'
 import { AUDIO_FILE as SOURCE_AUDIO, FOLDS_CASE, VIDEO_FILE, absOf, hasTranscript, listSources, planPath, readCopies, readTranscript, samePath, writeCopies, writeTranscript } from './sources'
@@ -286,6 +286,12 @@ export interface CommandAnswer {
 export function memoryTrust(): CommandTrust {
   const m = new Map<string, CommandAnswer>()
   return { get: (f, k) => m.get(`${f}\n${k}`), set: (f, k, a) => void m.set(`${f}\n${k}`, a) }
+}
+
+/** What an export's shots share: each clip's last frame any of them uses (by its version), and those made at full size so far. */
+interface ExportClips {
+  until: Map<string, number>
+  made: Map<string, { file: string; frames: number; stamp: string }>
 }
 
 export class Production extends EventEmitter {
@@ -2234,6 +2240,8 @@ export class Production extends EventEmitter {
     // while it runs must not make the record name an encoder that did not make the file
     const enc = videoEncoder(tools)
     let used = enc
+    let baseEncoder: VideoEncoder | undefined
+    let strip: Render['strip']
     this.push()
     try {
       const had = sc.renders.find(r => r.hash === hash)
@@ -2273,13 +2281,20 @@ export class Production extends EventEmitter {
           }
         }
         const raw = spec ? this.rawFile(id, base, spec) : null
+        let shared: Awaited<ReturnType<Production['sharedClip']>> = null
         let r: { frames: number } | { size: { w: number; h: number } } | { stale: true }
         if (still) r = { frames: 1 }
-        else if (existsSync(baseOut)) r = { frames: await probeFrames(tools, baseOut) }
-        else if (clip || raw) {
+        else if (existsSync(baseOut)) {
+          r = { frames: await probeFrames(tools, baseOut) }
+          baseEncoder = sc.renders.find(x => x.base === base)?.baseEncoder
+        } else if (clip && (shared = await this.sharedClip(base, baseOut, fps, made ? null : enc))) {
+          r = { frames: shared.frames }
+          baseEncoder = shared.encoder
+          strip = shared.strip
+        } else if (clip || raw) {
           // the base is conformed with this render's encoder; a hardware run that fell back says it is on x264 now
           const base0 = await conformVideo(tools, (clip ?? raw)!, baseOut, this.s.stage, fps, false, enc)
-          used = base0.encoder
+          used = baseEncoder = base0.encoder
           r = { frames: base0.frames }
         } else {
           r = await this.deps.renderer.render(url, baseOut, {
@@ -2324,9 +2339,9 @@ export class Production extends EventEmitter {
             this.enqueue(id)
           } else {
             // the render this replaces is the same content in another encoder: one file, one record
-            sc.renders = [...sc.renders.filter(r => r.hash !== hash), { hash, version: sc.version, file: out, frames, fps, at: this.now(), encoder: used, ...(made ? { base, baseFrames } : {}) }]
+            sc.renders = [...sc.renders.filter(r => r.hash !== hash), { hash, version: sc.version, file: out, frames, fps, at: this.now(), encoder: used, ...(made ? { base, baseFrames, ...(baseEncoder ? { baseEncoder } : {}) } : strip ? { strip } : {}) }]
             sc.error = null
-            this.log(`${id} v${sc.version} ${made ? 'made' : clip ? 'prepared' : spec ? 'rendered by its command' : 'rendered'} in ${((this.now() - t0) / 1000).toFixed(1)} s`)
+            this.log(`${id} v${sc.version} ${made ? 'made' : shared ? 'shares a clip already prepared' : clip ? 'prepared' : spec ? 'rendered by its command' : 'rendered'} in ${((this.now() - t0) / 1000).toFixed(1)} s`)
             this.prune(sc)
             void this.stripRenders()
           }
@@ -2356,6 +2371,44 @@ export class Production extends EventEmitter {
     // so a production of many clips isn't held up by a growing Cut being assembled after each one
     void this.kick()
     void this.rebuild('working').catch(e => this.log('Working Cut failed: ' + (e as Error).message))
+  }
+
+  /**
+   * A clip conformed once serves every scene that shows it: `version` is its content at this frame size and rate, so
+   * another scene's file of it is this one's too, put at `out` (#2680). A plain shot takes only a file made with
+   * `enc`, since a Cut copies its bytes; a picture Studio makes a scene from (`enc` null) is decoded, so any does.
+   * Null when no scene has it, or its file can't be read.
+   */
+  private async sharedClip(version: string, out: string, fps: number, enc: VideoEncoder | null): Promise<{ frames: number; encoder?: VideoEncoder; strip?: Render['strip'] } | null> {
+    for (const sc of Object.values(this.s.scenes)) {
+      for (const r of sc.renders) {
+        if (r.fps !== fps) continue
+        const plain = !r.base && r.hash === version
+        if (!plain && r.base !== version) continue
+        const file = plain ? r.file : join(this.data, 'renders', `base-${sc.id}-${version}.mp4`)
+        const frames = plain ? r.frames : r.baseFrames
+        const encoder = plain ? (r.encoder ?? 'libx264') : r.baseEncoder
+        if (!frames || (enc && encoder !== enc) || !existsSync(file)) continue
+        try {
+          await sameFile(file, out)
+        } catch {
+          continue
+        }
+        // its filmstrip too, for a plain shot; one that can't be shared is drawn again
+        let strip: Render['strip']
+        if (enc && plain && r.strip) {
+          try {
+            this.remove(stripOf(out))
+            await sameFile(stripOf(file), stripOf(out))
+            strip = r.strip
+          } catch {
+            /* drawn again */
+          }
+        }
+        return { frames, encoder, strip }
+      }
+    }
+    return null
   }
 
   /** Keeps the last four renders of a scene, its approved one and any a saved pass uses. */
@@ -2715,6 +2768,12 @@ export class Production extends EventEmitter {
         if (status === 'changed') throw changed()
       }
       const full: (CutItem & { file: string; encoded?: VideoEncoder; render: Render })[] = []
+      const clips: ExportClips = { until: new Map(), made: new Map() }
+      for (const { hash, out: end, render } of out) {
+        // a picture Studio makes a shot from is needed whole: its operations may reach any of its frames
+        const v = render.base ?? hash
+        clips.until.set(v, render.base ? Infinity : Math.max(end, clips.until.get(v) ?? 0))
+      }
       for (let i = 0; i < out.length; i++) {
         if (stopped()) throw new Error('stopped')
         const item = out[i]
@@ -2724,7 +2783,7 @@ export class Production extends EventEmitter {
         }
         const file = join(dir, 'renders', `${item.id}-${item.hash}.mp4`)
         step(0)
-        const make = () => this.fullShot(tools, item, item.render, file, fps, step, stopped, enc).catch(() => false as const)
+        const make = () => this.fullShot(tools, item, item.render, file, fps, step, stopped, enc, clips).catch(() => false as const)
         let made = await make()
         // one more go, its files read and checked anew; a file still changing after that leaves the shot to its preview
         if (made === 'touched' && !stopped()) made = await make()
@@ -2841,7 +2900,7 @@ export class Production extends EventEmitter {
    * (a chmod, a backup's hard link), so it's worth making once more. Comparing the bytes afterwards isn't enough:
    * a file swapped and put back would pass, with the other picture already in the shot.
    */
-  private async fullShot(tools: Tools, item: CutItem, r: Render, out: string, fps: number, step: (x: number) => void, stopped: () => boolean, enc: VideoEncoder): Promise<boolean | 'touched'> {
+  private async fullShot(tools: Tools, item: CutItem, r: Render, out: string, fps: number, step: (x: number) => void, stopped: () => boolean, enc: VideoEncoder, clips: ExportClips): Promise<boolean | 'touched'> {
     const sc = this.s.scenes[item.id]
     const plan = this.plan()
     const p = plan.scenes.find(x => x.id === item.id)
@@ -2868,11 +2927,23 @@ export class Production extends EventEmitter {
     const spec = this.renderOf(item.id)
     const raw = spec ? this.rawFile(item.id, base, spec) : null
     if (spec && (!raw || !existsSync(raw))) return false
-    const baseOut = made ? out.replace(/\.mp4$/, '.base.mp4') : out
+    let baseOut = made ? out.replace(/\.mp4$/, '.base.mp4') : out
+    // the last frame of it any shot of the Cut uses, when that isn't its last: nothing after it is encoded
+    const end = clips.until.get(base) ?? Infinity
+    const until = !made && end < r.frames ? end : undefined
     let frames: number
+    let fresh: number | undefined
+    const ready = clip ? clips.made.get(base) : undefined
     if (still) frames = 1
-    else if (clip || raw) frames = await conform(tools, (clip ?? raw)!, baseOut, this.s.stage, fps, true, enc)
-    else {
+    else if (ready && ready.stamp === clipStamp) {
+      // made for an earlier shot of this export, from the same untouched file
+      if (made) baseOut = ready.file
+      else await sameFile(ready.file, out)
+      frames = ready.frames
+    } else if (clip || raw) {
+      frames = await conform(tools, (clip ?? raw)!, baseOut, this.s.stage, fps, true, enc, until)
+      fresh = frames
+    } else {
       const res = await this.deps.renderer.render(this.sceneUrl(item.id), baseOut, {
         tools,
         size: this.s.stage,
@@ -2925,8 +2996,10 @@ export class Production extends EventEmitter {
     }
     // The source may have changed while FFmpeg was reading it.
     if (clip && this.sourceVersion(clip)?.stamp !== clipStamp) return 'touched'
+    // the export's next shot of this clip takes the file made here, now that its source is known to have stayed put
+    if (clip && clipStamp && fresh !== undefined) clips.made.set(base, { file: baseOut, frames: fresh, stamp: clipStamp })
     // the Cut's timing is the render's: a shot that came out another length can't stand in for it
-    return frames === r.frames
+    return frames === (until ?? r.frames)
   }
 
   /**
