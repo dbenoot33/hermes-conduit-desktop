@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LANGUAGES, setLanguage } from '../src/shared/i18n'
-import { asksToEndCall, LastUtterance, LeaveTaking, mayGoOnToHangUp, tailEndsCall } from '../src/renderer/src/state/endCall'
+import { asksToEndCall, LastUtterance, LeaveTaking, mayBeGoodbye, mayGoOnToHangUp, saysGoodbye, tailEndsCall, withoutGoodbye } from '../src/renderer/src/state/endCall'
 
 // The phone's lists: ConduitTests/VoiceSpokenControlTests.swift (matchesSpokenCommand, asksToEndCall).
 
@@ -139,6 +139,72 @@ describe('a goodbye said after a request, once the call is back', () => {
     expect(ends()).toBe(1)
   })
 
+  it("leaves the wait as it is for an answer to other work", () => {
+    const { leave, ends, wait } = start()
+    leave.cancel()
+    leave.handedOver('ordinary')
+    leave.gave()
+    leave.start()
+    leave.modelFinished()
+    wait(2500)
+    leave.told('ordinary')
+    wait(500)
+    expect(ends()).toBe(1)
+  })
+
+  it('gives a goodbye its whole wait once words that were none came before it', () => {
+    const { leave, ends, wait } = start()
+    leave.gave()
+    wait(10_000)
+    leave.heard('One more')
+    leave.finished('One more thing.')
+    wait(4000)
+    leave.start()
+    wait(14_900)
+    expect(ends()).toBe(0)
+    wait(100)
+    expect(ends()).toBe(1)
+  })
+
+  it("takes only a goodbye for the late words of the one the model closed the call on", () => {
+    const after = (say: (leave: LeaveTaking) => void, open = '') => {
+      const { leave } = start()
+      leave.cancel()
+      leave.written()
+      leave.modelEnds('end', open)
+      vi.advanceTimersByTime(1000)
+      say(leave)
+      return leave.stays
+    }
+    expect(after(leave => ['Okay,', ' good', 'bye', ' then, talk to you soon.'].forEach(piece => leave.heard(piece)))).toBe(true)
+    expect(after(leave => leave.heard('Okay, goodbye then.', true))).toBe(true)
+    expect(after(leave => leave.finished('I have to go.'))).toBe(true)
+    // Whole, with no pieces before it: one that asks to stay keeps the call.
+    for (const turn of ["Wait, don't hang up.", 'Goodbye. No, wait!', "Please don't say goodbye yet.", 'Hold on a second.', 'Hang on just a second.'])
+      expect(after(leave => leave.finished(turn))).toBe(false)
+    for (const turn of ['Goodbye.', 'Wait, never mind. Goodbye.', "No, I don't. Hang up.", "I don't, bye!"])
+      expect(after(leave => leave.finished(turn))).toBe(true)
+    expect(after(leave => leave.heard("Wait, don't hang up."))).toBe(false)
+    expect(after(leave => ['Goodbye.', " Wait, don't hang up."].forEach(piece => leave.heard(piece)))).toBe(false)
+    expect(after(leave => (leave.heard('Goodbye.'), leave.finished('Goodbye.'), leave.heard('Wait, one more thing.')))).toBe(false)
+    // A word cut in two by the model's end is read whole; one that was all there isn't joined to the next.
+    expect(after(leave => leave.heard('ye then, talk to you soon.'), 'Okay, Goodb')).toBe(true)
+    expect(after(leave => leave.heard(" Wait, don't hang up."), 'Okay, goodbye')).toBe(false)
+    expect(after(leave => leave.heard('ye then, talk to you soon.'))).toBe(false)
+    expect(after(leave => (leave.heard('Goo'), leave.finished('Goo')))).toBe(false)
+    expect(after(leave => (vi.advanceTimersByTime(1500), leave.heard('Goodbye')))).toBe(false)
+    for (const words of ['Good', 'Okay', 'Thank', 'All', 'Hang', "That's"]) expect(mayBeGoodbye(words)).toBe(true)
+    expect(saysGoodbye('She said "goodbye"')).toBe(false)
+    for (const words of ["Don't say goodbye yet", 'Good idea', 'Hang the coat', 'Byers']) expect(mayBeGoodbye(words)).toBe(false)
+  })
+
+  it('leaves the goodbye a drop ended on out of what they asked for', () => {
+    expect(withoutGoodbye('Book a table. Goodbye.', 'Goodbye.')).toBe('Book a table.')
+    expect(withoutGoodbye('Say goodbye to Ann for me.', 'Say goodbye to Ann for me.')).toBe('Say goodbye to Ann for me.')
+    expect(withoutGoodbye('Goodbye. Wait, book a table.', 'Wait, book a table.')).toBe('Goodbye. Wait, book a table.')
+    expect(withoutGoodbye('Book a table.', null)).toBe('Book a table.')
+  })
+
   it('waits a while longer while the request is still being put right', () => {
     vi.useFakeTimers()
     let ends = 0
@@ -225,8 +291,8 @@ describe('a goodbye said after a request, once the call is back', () => {
     leave.goodbye()
     for (const ms of [5000, 5000, 4500]) {
       wait(ms)
-      leave.heard()
-      leave.heard()
+      leave.heard('One more thing.')
+      leave.heard('One more thing.')
       expect(leave.goodbye()).toBe(true)
     }
     wait(400)
@@ -236,7 +302,7 @@ describe('a goodbye said after a request, once the call is back', () => {
     leave.gave()
     leave.goodbye()
     wait(14_000)
-    leave.heard()
+    leave.heard('One more thing.')
     leave.modelSpeaks()
     leave.goodbye()
     wait(14_900)

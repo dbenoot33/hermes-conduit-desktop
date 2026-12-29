@@ -569,6 +569,21 @@ describe('a Gemini Live call told goodbye while the words from a drop are still 
     })
   })
 
+  it('says the goodbye is held when the model hands it over with the request in hand', async () => {
+    await withRecorder(async () => {
+      const root = await back()
+      await wrote('Book a table.')
+      await says('Goodbye.')
+      await hear(frame({ toolCall: { functionCalls: [{ id: 'a1', name: 'ask_thread', args: { request: 'Goodbye.' } }] } }, 'live-2'))
+      expect(muted).toBe(false)
+      expect(sentTo('live-2')).toContain('the user said goodbye. The call closes by itself')
+      await modelDone()
+      await quiet()
+      expect(muted).toBe(true)
+      act(() => root.unmount())
+    })
+  })
+
   it("ends after the model's own end_conversation when the goodbye is written behind it", async () => {
     await withRecorder(async () => {
       const root = await back()

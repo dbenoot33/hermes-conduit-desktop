@@ -24,28 +24,41 @@ export function GuestReminderCall() {
   useEffect(() => {
     if (!missed || (!document.hidden && document.hasFocus()) || typeof Notification === 'undefined') return
     const notice = showSpec({ title: missed.botName, body: plainLine(missed.text), tag: `guest-reminder:${missed.owner}:${missed.id}` })
-    notice.onclick = () => window.conduit.window.show()
+    notice.onclick = () => {
+      window.conduit.window.show()
+      focusBanner()
+    }
   }, [missed?.id]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!view) return null
   return <Banner key={view.ring.id} view={view} />
 }
 
+/** The way in was the system's notification: the keyboard goes to the banner, or the page once that's gone, unless it's in use. */
+const focusBanner = () => focusIfNowhere(() => document.querySelector<HTMLElement>('.guest-ring button') ?? sectionStart())
+
 function Banner({ view: { ring, phase, why } }: { view: GuestRingView }) {
   const heading = t('Reminder from {bot}', { bot: ring.botName })
   const status = phase === 'answering' ? t('Connecting…') : phase === 'speaking' ? t('Speaking') : why
   const banner = useRef<HTMLDivElement>(null)
-  // The button pressed goes with the press: the keyboard stays on the banner, and leaves it for the page once it closes.
+  // Its buttons change as it's answered, here or elsewhere, runs out or closes, and its words go when it's taken back: a keyboard that was on it stays on it, and
+  // goes to the page once it's gone.
+  const focused = useRef(false)
+  useEffect(() => {
+    const kept = banner
+    return () => { if (focused.current) focusIfNowhere(() => kept.current?.querySelector('button') ?? sectionStart()) }
+  }, [phase, ring.text])
   const press = (act: () => void) => () => {
+    focused.current = true
     act()
-    focusIfNowhere(() => banner.current?.querySelector('button') ?? sectionStart())
   }
   return (
-    <div ref={banner} className="incoming-call guest-ring" role="alertdialog" aria-label={heading}>
+    <div ref={banner} className="incoming-call guest-ring" role="alertdialog" aria-label={heading}
+      onFocus={() => { focused.current = true }} onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) focused.current = false }}>
       {phase === 'ringing' ? <Ringing id={ring.id} heading={heading} owner={ownerLabel(ring.ownerName)} text={ring.text} /> : null}
       <div className="incoming-call-text">
         <strong>{heading}</strong>
         <span className="incoming-call-chat">{ownerLabel(ring.ownerName)}</span>
-        {ring.text ? <span className="guest-ring-words">{ring.text}</span> : null}
+        {ring.text ? <span className="guest-ring-words" role="group" aria-label={heading} tabIndex={0}>{ring.text}</span> : null}
         <span className="meta" role="status">{status}</span>
       </div>
       {phase === 'ringing' ? <>
@@ -61,7 +74,7 @@ function Banner({ view: { ring, phase, why } }: { view: GuestRingView }) {
 /** The sound and the notification, while it rings. */
 function Ringing({ id, heading, owner, text }: { id: string; heading: string; owner: string; text: string }) {
   useCallNotice({ id: `guest-ring:${id}`, heading, about: text }, owner, {
-    answer: () => { window.conduit.window.show(); void guestRings.answer() },
+    answer: () => { window.conduit.window.show(); void guestRings.answer(); focusBanner() },
     decline: () => guestRings.decline(),
   })
   useEffect(() => startTone(), [id])

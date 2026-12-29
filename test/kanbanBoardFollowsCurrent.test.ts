@@ -109,6 +109,9 @@ beforeEach(() => {
 
 afterEach(() => vi.useRealTimers())
 
+/** Time goes by, its updates drawn: outside `act` React draws them on its own clock, late on a busy machine. */
+const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
 const currentSlug = (hook: { result: () => ReturnType<typeof useKanban> }) =>
   hook.result().lists[0]?.boards.find(row => row.current)?.slug ?? null
 
@@ -134,11 +137,11 @@ describe('a task blocked on another board (hermes-conduit issue 5543)', () => {
     const before = boardsReads
     // A change that leaves Blocked alone asks for nothing.
     current = 'other'
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(boardsReads).toBe(before)
     blockedTasks = [{ id: 'z', title: 'Task z' }]
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(boardsReads).toBe(before + 1)
     hook.unmount()
@@ -157,7 +160,7 @@ describe('the board another client makes current (desktop#1135)', () => {
     expect(boardsReads).toBe(1)
     // Another client makes Other current: the poll's next read brings Other's lanes.
     current = 'other'
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(hook.result().board?.columns[0]?.tasks.map(t => t.id)).toEqual(['b'])
     expect(currentSlug(hook)).toBe('other')
@@ -173,13 +176,13 @@ describe('the board another client makes current (desktop#1135)', () => {
     expect(currentSlug(hook)).toBe('seabag')
     current = 'other'
     boardsFails = 1
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     // The board moved but the boards read was a blip: the list still names SeaBag.
     expect(hook.result().board?.columns[0]?.tasks.map(t => t.id)).toEqual(['b'])
     expect(currentSlug(hook)).toBe('seabag')
     // The next tick asks again, so the view does not keep the old board's filter for the session.
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(currentSlug(hook)).toBe('other')
     hook.unmount()
@@ -194,7 +197,7 @@ describe('the board another client makes current (desktop#1135)', () => {
     expect(boardsReads).toBe(1)
     // The pinned board reads change (a task moved); its board is the one picked, so the boards list is not asked.
     current = 'other'
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(boardsReads).toBe(1)
     hook.unmount()
@@ -207,7 +210,7 @@ describe('the board another client makes current (desktop#1135)', () => {
     await settle()
     expect(currentSlug(hook)).toBe('seabag')
     // Past the throttle, so the follow this read owes asks at once.
-    await vi.advanceTimersByTimeAsync(6_000)
+    await pass(6_000)
     current = 'other'
     await act(async () => {
       await hook.result().patch({ id: 'a' } as never, { status: 'todo' })
@@ -227,10 +230,10 @@ describe('the board another client makes current (desktop#1135)', () => {
     expect(currentSlug(hook)).toBe('seabag')
     expect(boardsReads).toBe(1)
     // Past the follow throttle, so the batch's follow asks at once.
-    await vi.advanceTimersByTimeAsync(6_000)
+    await pass(6_000)
     current = 'other'
     act(() => deliver(['b'], 1))
-    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    await pass(COALESCE_MS)
     await settle()
     expect(hook.result().board?.columns[0]?.tasks.map(t => t.id)).toEqual(['b'])
     expect(currentSlug(hook)).toBe('other')
@@ -245,15 +248,15 @@ describe('the board another client makes current (desktop#1135)', () => {
     await settle()
     expect(boardsReads).toBe(1)
     // The first switch's boards read goes out, and is held.
-    await vi.advanceTimersByTimeAsync(6_000)
+    await pass(6_000)
     heldBoards = []
     current = 'other'
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(boardsReads).toBe(2)
     // The second switch, past the throttle, sends a second read.
     current = 'third'
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(boardsReads).toBe(3)
     const [older, newer] = heldBoards!
@@ -277,18 +280,18 @@ describe('the board another client makes current (desktop#1135)', () => {
     act(() => heard?.({ id: 'live-1', type: 'open' }))
     expect(currentSlug(hook)).toBe('seabag')
     // Past the throttle: the first switch's boards read goes out, and is held.
-    await vi.advanceTimersByTimeAsync(6_000)
+    await pass(6_000)
     heldBoards = []
     current = 'other'
     act(() => deliver(['b'], 1))
-    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    await pass(COALESCE_MS)
     await settle()
     expect(boardsReads).toBe(2)
     expect(currentSlug(hook)).toBe('seabag')
     // A second switch lands while that answer is still out: within the throttle, its follow is owed, not sent.
     current = 'third'
     act(() => deliver(['c'], 2))
-    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    await pass(COALESCE_MS)
     await settle()
     expect(hook.result().board?.columns[0]?.tasks.map(t => t.id)).toEqual(['c'])
     expect(boardsReads).toBe(2)
@@ -300,10 +303,10 @@ describe('the board another client makes current (desktop#1135)', () => {
     await settle()
     // The read that went out before the second switch still throttles the tick at the poll's pace; with the stream up,
     // the tick after it comes at the 60 s backstop and asks again.
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(boardsReads).toBe(2)
-    await vi.advanceTimersByTimeAsync(LIVE_BOARD_POLL_MS)
+    await pass(LIVE_BOARD_POLL_MS)
     await settle()
     expect(currentSlug(hook)).toBe('third')
     expect(boardsReads).toBe(3)
@@ -318,11 +321,11 @@ describe('the board another client makes current (desktop#1135)', () => {
     await settle()
     expect(currentSlug(hook)).toBe('seabag')
     // Past the throttle: a switch's boards read goes out, and is held.
-    await vi.advanceTimersByTimeAsync(6_000)
+    await pass(6_000)
     heldBoards = []
     current = 'other'
     act(() => deliver(['b'], 1))
-    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    await pass(COALESCE_MS)
     await settle()
     expect(boardsReads).toBe(2)
     expect(currentSlug(hook)).toBe('seabag')
@@ -344,7 +347,7 @@ describe('the board another client makes current (desktop#1135)', () => {
     await settle()
     expect(currentSlug(hook)).toBe('seabag')
     // The next tick asks the boards again, so the old board's filter does not stay for the session.
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(currentSlug(hook)).toBe('other')
     expect(boardsReads).toBe(4)
@@ -359,11 +362,11 @@ describe('the board another client makes current (desktop#1135)', () => {
     await settle()
     expect(currentSlug(hook)).toBe('seabag')
     // Past the throttle: a switch's boards read goes out, and is held.
-    await vi.advanceTimersByTimeAsync(6_000)
+    await pass(6_000)
     heldBoards = []
     current = 'other'
     act(() => deliver(['b'], 1))
-    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    await pass(COALESCE_MS)
     await settle()
     expect(boardsReads).toBe(2)
     expect(currentSlug(hook)).toBe('seabag')
@@ -387,7 +390,7 @@ describe('the board another client makes current (desktop#1135)', () => {
     await act(async () => releases.forEach(release => release()))
     await settle()
     // Nothing is owed, so the next tick does not ask the boards again.
-    await vi.advanceTimersByTimeAsync(LIVE_BOARD_POLL_MS)
+    await pass(LIVE_BOARD_POLL_MS)
     await settle()
     expect(currentSlug(hook)).toBe('other')
     expect(boardsReads).toBe(3)
@@ -429,18 +432,18 @@ describe('the board another client makes current, drawn (desktop#1135)', () => {
     const { element, root } = await draw()
     // Assigned to: work, whose only task is on SeaBag. Done is empty, so it folds out of the board.
     act(() => (element.querySelector('.board-who') as HTMLElement).click())
-    await vi.advanceTimersByTimeAsync(100)
+    await pass(100)
     await settle()
     const option = [...document.querySelectorAll('[role="option"]')].find(row => row.textContent === 'Work') as HTMLElement | undefined
     expect(option).toBeDefined()
     act(() => option!.click())
-    await vi.advanceTimersByTimeAsync(100)
+    await pass(100)
     await settle()
     expect(who(element)).toContain('Work')
     expect(laneNames(element)).toEqual(['To Do'])
     // Another client makes Other current: its task is atlas's, so the old filter would empty every lane.
     current = 'other'
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(who(element)).toContain('Anyone')
     expect(laneNames(element)).toEqual(['To Do'])

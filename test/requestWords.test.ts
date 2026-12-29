@@ -308,4 +308,17 @@ describe('a request Hermes refused (hermes-conduit #3337)', () => {
     words.heardInDrop('And a cab')
     expect(words.pending()).toEqual(['And a cab', 'Thanks'])
   })
+
+  it("keeps an answer apart from the next request when a drop's words land before it", () => {
+    const words = new RequestWords(() => 0)
+    words.heard('Book a table')
+    words.dropped()
+    words.heard('Yes', true)
+    words.mark()
+    words.modelSpoke()
+    words.heardInDrop('For four')
+    words.heard('Now the weather', true)
+    words.skip(true)
+    expect(words.pending()).toEqual(['Now the weather'])
+  })
 })

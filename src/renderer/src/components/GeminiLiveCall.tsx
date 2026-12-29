@@ -29,7 +29,7 @@ import {
   joinSpoken,
   type ScreenCard
 } from '../state/liveCall'
-import { asksToEndCall, LastUtterance, LeaveTaking, NOT_ENDED } from '../state/endCall'
+import { asksToEndCall, GOODBYE_HELD, LastUtterance, LeaveTaking, mayBeGoodbye, NOT_ENDED, withoutGoodbye } from '../state/endCall'
 import { ASK_THREAD_CLAIM_NOTE, LiveWorkClaim } from '../state/liveWorkClaim'
 import {
   DEFAULT_MODEL,
@@ -399,7 +399,7 @@ export function GeminiLiveCall({
       if (asksToEndCall(words)) return leaving.current.goodbyeInDrop() ? undefined : endCall()
       // A goodbye after a request, in a later drop or out loud since: the model answers the request first.
       leaving.current.came(gap.current.last, asksToEndCall(gap.current.last ?? ''))
-      askFirst.current.heardInDrop(words)
+      askFirst.current.heardInDrop(withoutGoodbye(words, gap.current.last))
       claim.current.heard(words)
       send(textTurn(gapNote(words)))
       leaving.current.gave()
@@ -548,7 +548,7 @@ export function GeminiLiveCall({
   /** The model isn't done: what they said in a drop comes first. */
   const holdEnd = (id: string, name: string) => {
     leaving.current.told(id)
-    send(toolResponse(id, name, NOT_ENDED, 'WHEN_IDLE'))
+    send(toolResponse(id, name, leaving.current.isWriting ? NOT_ENDED : GOODBYE_HELD, 'WHEN_IDLE'))
   }
 
   const toolCall = (event: Extract<ServerEvent, { type: 'toolCall' }>) => {
@@ -670,7 +670,7 @@ export function GeminiLiveCall({
       }
       case END_CONVERSATION:
         // Left unanswered: the call closes once the goodbye has played. Not before the words of a drop.
-        return leaving.current.modelEnds(event.id) ? holdEnd(event.id, event.name) : endCall()
+        return leaving.current.modelEnds(event.id, heard.current) ? holdEnd(event.id, event.name) : endCall()
       default: {
         // One of Conduit's own: the phone's reads the user lets this mode make, and the browser beside the chat.
         const tool = phoneTool(phoneRef.current, event.name)
@@ -715,9 +715,10 @@ export function GeminiLiveCall({
         return
       case 'input':
         userSpokeAt.current = Date.now()
-        leaving.current.heard()
+        leaving.current.heard(event.text)
         askFirst.current.heard(event.text)
         heard.current += event.text
+        if (!mayBeGoodbye(heard.current)) leaving.current.wentOn()
         lastWords.current.heard(event.text)
         claim.current.heard(heard.current, { more: heard.current !== event.text })
         addLine('user', event.text)

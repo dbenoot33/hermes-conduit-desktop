@@ -13,7 +13,8 @@ export function useWindowChatScale(): void {
     drawChatScale(scale)
     const step = (by: -1 | 0 | 1 | null) => {
       // Docked in the main window too: keys pressed in the pane never reach that window's page, and the
-      // size it writes reaches every window.
+      // size it writes reaches every window. The View menu's commands come only to a window's own page: the
+      // main window takes one, and a docked page follows what it wrote.
       if (by === null) return false
       scale = nextScale(scale, by)
       applyScale(scale)

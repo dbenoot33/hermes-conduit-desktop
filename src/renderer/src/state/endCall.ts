@@ -59,6 +59,55 @@ export function asksToEndCall(utterance: string): boolean {
   return inSequence(said, phrases.map(spoken))
 }
 
+const endPhrases = (): string[] => [...END_PHRASES.en.split('|'), ...END_PHRASES[language()].split('|')]
+const plain = (text: string): string => text.toLowerCase().replaceAll('’', "'").split(/(?:(?!')[\p{P}\s])+/u).filter(Boolean).join(' ')
+
+/** Whether words say goodbye, also inside a longer sentence ("Okay, goodbye then, talk to you soon."). Asking to hang up
+ * has to be all they say: "Goodbye. Wait, don't hang up" is no goodbye. */
+export function saysGoodbye(words: string): boolean {
+  if (QUOTED.test(words)) return false
+  if (asksToEndCall(words)) return true
+  const text = plain(words)
+  if (HANG_UP_PHRASES.some(phrase => ` ${text} `.includes(` ${plain(phrase)} `)) || asksToStay(words)) return false
+  return hasGoodbye(text)
+}
+
+/** One clause that asks for the call to go on: "No wait", "Hold on a second", "Please don't hang up yet". */
+const STAY = new RegExp(
+  `^(?:(?:no|oh|okay|ok|please|actually) )*(?:wait|hold on|hang on)(?: (?:just )?(?:a|one)(?: \\w+){1,3})?$|\\b(?:don't|dont|do not|not|never) (?:(?:say|saying) (?:goodbye|bye)|(?:${HANG_UP_PHRASES.join('|')}))\\b`
+)
+
+/** "Wait, don't hang up", "Don't say goodbye yet": they ask for the call to go on (English), and say no goodbye after it. */
+export function asksToStay(words: string): boolean {
+  for (const clause of words.split(/[.!?,;:…—。！？，、]/).reverse()) {
+    const said = plain(clause)
+    if (STAY.test(said)) return true
+    if (asksToEndCall(clause) || hasGoodbye(said)) return false
+  }
+  return false
+}
+
+/** A goodbye anywhere in `text`, words parted by one space. */
+function hasGoodbye(text: string): boolean {
+  return endPhrases().some(phrase => {
+    const key = plain(phrase)
+    // Chinese and Japanese are written without spaces.
+    return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(key) ? text.includes(key) : ` ${text} `.includes(` ${key} `)
+  })
+}
+
+/** Whether words still being written say goodbye, or may go on to: "Good", "Okay,", "Hang". */
+export function mayBeGoodbye(open: string): boolean {
+  if (saysGoodbye(open) || startsAHangUp(open)) return true
+  const key = spoken(open)
+  return !key || BEFORE.some(each => each.join('').startsWith(key)) || endPhrases().some(phrase => spoken(phrase).startsWith(key))
+}
+
+/** The words of several drops, without the goodbye the `last` of them was: no part of what they asked for. */
+export function withoutGoodbye(words: string, last: string | null): string {
+  return last && asksToEndCall(last) && words.endsWith(last) ? words.slice(0, -last.length).trim() : words
+}
+
 const SENTENCE_END = /[.!?。！？؟…]\s*$/
 
 /** "Hang", "End the": the start of asking to hang up, before the rest is written. */
@@ -146,6 +195,9 @@ export class LeaveTaking {
   private outLoud = false
   // When the model closed the call itself, while the call stays.
   private modelEndedAt = 0
+  // What they said since, and the word it may have cut in two.
+  private late = ''
+  private begun = ''
 
   /**
    * `held`: their request is still being put right (the model spoke of work it never handed over), which gets a while
@@ -241,18 +293,52 @@ export class LeaveTaking {
     return this.leaving
   }
 
-  /** The model closes the call itself: not before it was given what they said in a drop. */
-  modelEnds(call: string): boolean {
+  /** The model closes the call itself: not before it was given what they said in a drop.
+   * `open` is what they're saying so far, when it comes in pieces: a word cut in two ("Goodb" … "ye") is read whole. */
+  modelEnds(call: string, open = ''): boolean {
     if (!this.writing) return false
     this.goodbye()
     this.modelEndedAt = Date.now()
+    this.late = ''
+    this.begun = /\p{L}*$/u.exec(open)![0]
     this.told(call)
     return true
   }
 
-  /** Words of theirs: they go on talking. Right after the model closed the call they're the goodbye it heard, written late. */
-  heard(): void {
-    if (Date.now() - this.modelEndedAt > LeaveTaking.TAIL_MS) this.cancel()
+  /** Words from a drop are still being written: the model has none of them yet. */
+  get isWriting(): boolean {
+    return this.writing > 0
+  }
+
+  private get isTail(): boolean {
+    return Date.now() - this.modelEndedAt <= LeaveTaking.TAIL_MS
+  }
+
+  /**
+   * They go on talking: a piece of what they say, or (`line`) all of it so far. Right after the model closed the call it
+   * may be the goodbye it heard, written late; anything else ("Wait, don't hang up") keeps the call.
+   */
+  heard(words: string, line = false): void {
+    if (this.isTail) {
+      if (!line && !this.late && /^\p{L}/u.test(words)) this.late = this.begun
+      this.late = line ? words : this.late + words
+      if (mayBeGoodbye(this.late)) return
+    }
+    this.cancel()
+  }
+
+  /** Their turn is written out. One whose words were all there before the model closed the call is what it closed it on,
+   * and so is one that came whole, with no pieces, unless it asks to stay. */
+  finished(turn: string): void {
+    if (!this.isTail || asksToStay(turn) || (this.late && !saysGoodbye(this.late) && !saysGoodbye(turn))) this.cancel()
+    if (!asksToEndCall(turn)) this.wentOn()
+    // The next turn is read by itself.
+    this.late = this.begun = ''
+  }
+
+  /** What they went on to say was no goodbye said again: the next one starts the wait over. */
+  wentOn(): void {
+    this.takenBackDue = 0
   }
 
   /** They said something else, or the call is ending already. */
@@ -296,7 +382,8 @@ export class LeaveTaking {
   /** The model was given that one's answer. */
   told(id: string): void {
     this.settle()
-    this.owed.delete(id)
+    // Other work's answer changes nothing.
+    if (!this.owed.delete(id)) return
     // It has yet to say that answer.
     if (this.given && this.doneAt) this.doneAt = Date.now()
     this.wait(LeaveTaking.ANSWER_MS)
@@ -332,6 +419,13 @@ export const NOT_ENDED = {
   status: 'not_ended',
   message:
     "The call isn't closed yet: what the user said while the connection was down is still to reach you, and comes next. Say nothing about this. Take care of it when it comes; the call then closes by itself."
+}
+
+/** Answers a goodbye the model hands over while the call stays for what they said in a drop, which it has already. Not UI copy. */
+export const GOODBYE_HELD = {
+  status: 'not_ended',
+  message:
+    "Nothing went to Hermes for this: the user said goodbye. The call closes by itself once you're done with what they said while the connection was down. Say nothing about this."
 }
 
 /**

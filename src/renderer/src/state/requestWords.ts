@@ -154,6 +154,8 @@ export class RequestWords {
   /** The words of a drop, after what was said before it and ahead of what was said since. */
   heardInDrop(words: string): void {
     this.done.splice(this.beforeDrop, 0, words)
+    // Ahead of an answer being read, which stays that answer.
+    if (this.beforeDrop < this.boundary) this.boundary += 1
     this.beforeDrop += 1
   }
 

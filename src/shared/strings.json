@@ -85371,6 +85371,21 @@
     "zh-Hans": "未接听的提醒",
     "zh-Hant": "未接聽的提醒"
   },
+  "This reminder is over.": {
+    "de": "Diese Erinnerung ist vorbei.",
+    "es": "Este recordatorio ya terminó.",
+    "fr": "Ce rappel est terminé.",
+    "id": "Pengingat ini sudah berakhir.",
+    "it": "Questo promemoria è terminato.",
+    "ja": "このリマインダーは終了しました。",
+    "ko": "이 알림은 종료되었습니다.",
+    "pl": "To przypomnienie już się zakończyło.",
+    "pt-BR": "Este lembrete já terminou.",
+    "ru": "Это напоминание завершено.",
+    "tr": "Bu hatırlatma sona erdi.",
+    "zh-Hans": "此提醒已结束。",
+    "zh-Hant": "此提醒已結束。"
+  },
   "This reminder was taken back.": {
     "de": "Diese Erinnerung wurde zurückgenommen.",
     "es": "Este recordatorio se retiró.",

@@ -31,7 +31,7 @@ import {
   withCard,
   type ScreenCard
 } from '../state/liveCall'
-import { asksToEndCall, LeaveTaking, NOT_ENDED } from '../state/endCall'
+import { asksToEndCall, LeaveTaking, NOT_ENDED, withoutGoodbye } from '../state/endCall'
 import { ASK_THREAD_CLAIM_NOTE, LiveWorkClaim } from '../state/liveWorkClaim'
 import {
   ANSWERED_WITHOUT_HERMES,
@@ -502,7 +502,7 @@ export function LocalLiveCall({
       if (asksToEndCall(words)) return leaving.current.goodbyeInDrop() ? undefined : endCall()
       // A goodbye after a request, in a later drop or out loud since: the model answers the request first.
       leaving.current.came(gap.current.last, asksToEndCall(gap.current.last ?? ''))
-      askFirst.current.heardInDrop(words)
+      askFirst.current.heardInDrop(withoutGoodbye(words, gap.current.last))
       claim.current.heard(words)
       send(textTurn(gapNote(words)))
       respond()
@@ -961,7 +961,8 @@ export function LocalLiveCall({
         return
       case 'input':
         userSpokeAt.current = Date.now()
-        leaving.current.heard()
+        leaving.current.heard(event.text, true)
+        if (event.final && !asksToEndCall(event.text)) leaving.current.wentOn()
         askFirst.current.heard(event.text, true)
         userLine(event.itemId, event.text, event.final)
         if (event.final) {

@@ -52,5 +52,28 @@ it('keeps the keyboard on the banner from Answer to Done, then gives it to the p
   await settle()
   expect(host.innerHTML).toBe('')
   expect(document.activeElement).toBe(main)
+
+  // Over by itself, with the keyboard on Decline: it isn't left nowhere.
+  await act(async () => { guestRings.offer({ owner: 'i', ring: Date.now() / 1000 + 60, reminder: { id: 'fedcba9876543210.5', bot: 'furina', text: 'Pick up the kids', due: 5 } },
+    owner as never, true) })
+  await settle()
+  host.querySelector<HTMLElement>('.incoming-call-decline')!.focus()
+  await act(async () => guestRings.over({ owner: 'i', id: 'fedcba9876543210.5', outcome: 'answered' } as never))
+  await settle()
+  expect(document.activeElement).toBe(host.querySelector('button'))
+  expect(document.activeElement!.textContent).toBe('Done')
+
+  // Taken back while they read the words of one that couldn't be answered: the words go, the keyboard stays.
+  await act(async () => guestRings.close())
+  await act(async () => { guestRings.offer({ owner: 'i', ring: Date.now() / 1000 + 60, reminder: { id: '00dcba9876543210.5', bot: 'furina', text: 'Pick up the kids', due: 5 } },
+    owner as never, true) })
+  await act(async () => host.querySelector<HTMLElement>('.incoming-call-answer')!.click())
+  await act(async () => settled({ ok: false, code: 'unreachable' }))
+  await settle()
+  host.querySelector<HTMLElement>('.guest-ring-words')!.focus()
+  await act(async () => guestRings.over({ owner: 'i', id: '00dcba9876543210.5', outcome: 'withdrawn' } as never))
+  await settle()
+  expect(host.querySelector('.guest-ring-words')).toBeNull()
+  expect(document.activeElement).toBe(host.querySelector('button'))
   act(() => root.unmount())
 })

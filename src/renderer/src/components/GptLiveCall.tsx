@@ -69,7 +69,7 @@ import { chatFinder, delegatedRead, delegatedSearch, findChatMarker, readChatMar
 import { JOB_STARTED, VoiceJobs, asksForBackground, jobFollowUpMarker, type VoiceJob } from '../state/voiceJobs'
 import { reportPrompt, type ChatReport } from '../state/chatReports'
 import { GptLiveAnswers, playbackAvailable } from '../state/gptLiveAnswers'
-import { asksToEndCall, HandedOverWords, LeaveTaking, mayGoOnToHangUp, NOT_ENDED, startsAHangUp, tailEndsCall } from '../state/endCall'
+import { asksToEndCall, GOODBYE_HELD, HandedOverWords, LeaveTaking, mayGoOnToHangUp, NOT_ENDED, startsAHangUp, tailEndsCall } from '../state/endCall'
 import { DELEGATION_CLAIM_NOTE, isLookupDelegation, LiveWorkClaim } from '../state/liveWorkClaim'
 import type { WorkstreamSendResult } from '../state/workstreamCall'
 import { CallCards } from './CallCards'
@@ -527,7 +527,7 @@ export function GptLiveCall({
     if (!leaving.current.goodbye()) endCall()
   }
   const holdEnd = (id: string) => {
-    append(NOT_ENDED.message, 'commentary', id)
+    append((leaving.current.isWriting ? NOT_ENDED : GOODBYE_HELD).message, 'commentary', id)
     leaving.current.told(id)
   }
   const holdForWords = (id: string, text: string) => {
@@ -624,7 +624,7 @@ export function GptLiveCall({
   const delegate = (id: string, text: string, answers = true, reserved?: string, whole = false) => {
     // The call is closing, or the model closes it: neither is a request, whatever the user's words were taken by.
     if (ending.current) return
-    if (isEndCall(text)) return leaving.current.modelEnds(id) ? holdEnd(id) : endCall()
+    if (isEndCall(text)) return leaving.current.modelEnds(id, words.current.open) ? holdEnd(id) : endCall()
     // The goodbye itself, handed over while the call stays for what they asked for in a drop.
     if (leaving.current.stays && asksToEndCall(text)) return holdEnd(id)
     const open = words.current.open.trim()
@@ -924,7 +924,7 @@ export function GptLiveCall({
         return
       case 'input':
         heard.current = true
-        leaving.current.heard()
+        if (event.text.trim()) leaving.current.heard(event.text)
         handedOver.current.heard()
         // The delegated turn's late words went with it: shown and saved, never the next request's.
         if (!delegatedTurn.current.input(dialect.current)) {
@@ -949,7 +949,7 @@ export function GptLiveCall({
           closeLine('user', event.transcript)
           const final = event.transcript.trim() || words.current.open.trim()
           // A turn can come whole, with no pieces before it.
-          if (final) leaving.current.heard()
+          if (final) leaving.current.finished(final)
           const retry = delegatedTurn.current.retry(final)
           const before = handedOver.current.finish()
           if (delegatedTurn.current.userDone()) {

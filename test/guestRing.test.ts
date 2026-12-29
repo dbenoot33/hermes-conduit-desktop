@@ -54,7 +54,61 @@ describe('a reminder that calls', () => {
     expect(r.rings.snapshot()).toMatchObject({ phase: 'over', why })
     expect(!!r.rings.snapshot()?.ring.text).toBe(shown)
     expect(r.read).not.toHaveBeenCalled()
-    expect(r.api.dismissReminder).not.toHaveBeenCalled()
+    // Its card goes with its words.
+    expect(r.api.dismissReminder).toHaveBeenCalledTimes(shown ? 0 : 1)
+  })
+
+  it('drops the words of one taken back after a failed answer, or while it is on the way', async () => {
+    const over = { owner: 'i_eric', id: ID, outcome: 'withdrawn' } as never
+    const failed = rig(() => ({ ok: false, code: 'unreachable' }))
+    failed.rings.offer(event(), owner(), true)
+    await failed.rings.answer()
+    expect(failed.rings.snapshot()?.ring.text).toBe('Pick up the kids')
+    failed.rings.over(over)
+    expect(failed.rings.snapshot()).toMatchObject({ phase: 'over', why: 'This reminder was taken back.', ring: { text: '' } })
+    expect(failed.api.dismissReminder).toHaveBeenCalledTimes(1)
+    // Whatever that answer says, it isn't read.
+    for (const outcome of [{ ok: false, code: 'unreachable' }, { ok: true, value: { text: 'Pick up the kids', busy: false } }]) {
+      const asked = rig(() => outcome)
+      asked.rings.offer(event(), owner(), true)
+      const answered = asked.rings.answer()
+      asked.rings.over(over)
+      await answered
+      expect(asked.rings.snapshot()).toMatchObject({ phase: 'over', why: 'This reminder was taken back.', ring: { text: '' } })
+      expect(asked.api.dismissReminder).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('says a decline again until the owner hears it, its minute is over or the bot is taken back', async () => {
+    let tries = 0
+    const r = rig(() => (++tries < 4 ? { ok: false, code: 'unreachable' } : { ok: true, value: { text: '', busy: false } }))
+    r.rings.offer(event(), owner(), true)
+    r.rings.decline()
+    await tick(60_000)
+    expect(tries).toBe(4)
+
+    for (const stop of [(gone: typeof r) => { gone.state.now = 1061 }, (gone: typeof r) => gone.rings.syncOwners([owner({ bots: [] })])]) {
+      const gone = rig(() => ({ ok: false, code: 'unreachable' }))
+      gone.rings.offer(event(), owner(), true)
+      gone.rings.decline()
+      await tick(3100)
+      expect(gone.api.settleRing).toHaveBeenCalledTimes(2)
+      stop(gone)
+      await tick(60_000)
+      expect(gone.api.settleRing).toHaveBeenCalledTimes(2)
+    }
+    const settled = rig(() => ({ ok: false, code: 'taken' }))
+    settled.rings.offer(event(), owner(), true)
+    settled.rings.decline()
+    await tick(60_000)
+    expect(settled.api.settleRing).toHaveBeenCalledTimes(1)
+  })
+
+  it('says it is over for an end it does not know', () => {
+    const r = rig()
+    r.rings.offer(event(), owner(), true)
+    r.rings.over({ owner: 'i_eric', id: ID, outcome: 'new_one' as never })
+    expect(r.rings.snapshot()).toMatchObject({ phase: 'over', why: 'This reminder is over.' })
   })
 
   it('is missed once it rang out, and declined closes it and tells the owner', async () => {
@@ -106,6 +160,7 @@ describe('a reminder that calls', () => {
     busy.rings.offer(event(), owner(), true)
     await busy.rings.answer()
     expect(busy.read).not.toHaveBeenCalled()
+    expect(busy.hush).not.toHaveBeenCalled()
   })
 
   it.each([['taken back', owner({ bots: [] })], ['shared anew', owner({ bots: [{ id: 'furina', name: 'Furina', share: 's2' } as never] })],
