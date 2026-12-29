@@ -75,6 +75,37 @@ describe('update check', () => {
     expect(outcome).toEqual({ kind: 'updated', version: '0.24.0' })
   })
 
+  it('says it is restarting while it waits for a gateway seen on its way up, before the update is done', async () => {
+    const steps: string[] = []
+    let polls = 0
+    let statuses = 0
+    const run = fakeRunner((method, path) => {
+      if (method === 'POST') return { ok: true, name: 'hermes-update', action_id: 'id1' }
+      if (path.startsWith('/api/actions/')) {
+        return ++polls === 1 ? { running: true, lines: ['Installing'] } : { running: false, lines: ['=== hermes-update completed id1 ==='] }
+      }
+      if (path === '/api/status') {
+        // Stopped before the update, seen starting when it is done, then serving as a new process.
+        statuses++
+        if (statuses === 1) return { gateway_running: false }
+        if (statuses <= 3) return { gateway_running: true, gateway_state: 'starting' }
+        return { gateway_running: true, gateway_state: 'running', gateway_pid: 2 }
+      }
+      return { current_version: '0.24.0', update_available: false, behind: 0 }
+    })
+    let restarted = false
+    const outcome = await runUpdate(
+      run,
+      s => steps.push(s.kind === 'updating' ? `updating:${s.step}` : s.kind),
+      'fallback',
+      () => (restarted = true)
+    )
+    expect(restarted).toBe(true)
+    expect(outcome).toEqual({ kind: 'updated', version: '0.24.0' })
+    // The row says it is waiting for the gateway on its way up, not that it is still updating.
+    expect(steps).toEqual(['updating:starting', 'updating:updating', 'updating:updating', 'updating:restarting'])
+  })
+
   it('says how to update an install Hermes cannot update itself', async () => {
     const run = fakeRunner(() => ({ ok: false, message: 'Docker install', update_command: 'docker pull' }))
     expect(await runUpdate(run, () => {}, 'fallback')).toEqual({ kind: 'manual', message: 'Docker install', command: 'docker pull' })

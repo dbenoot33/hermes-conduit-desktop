@@ -16,6 +16,21 @@ export function focusIfNowhere(find: () => HTMLElement | null | undefined): void
   }, 0)
 }
 
+/**
+ * The first control inside the dialog open over the page, if one is. What had the keyboard going nowhere goes here
+ * rather than to the section behind an `aria-modal` dialog, where a screen reader in the dialog would not be.
+ */
+export function dialogStart(doc: Document = document): HTMLElement | null {
+  const dialog = [...doc.querySelectorAll<HTMLElement>('[aria-modal="true"]')].filter(onScreen).pop()
+  if (!dialog) return null
+  const control = dialog.querySelector<HTMLElement>(
+    'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+  )
+  if (control && onScreen(control)) return control
+  dialog.tabIndex = -1
+  return dialog
+}
+
 /** The chat's message box, else the section itself, whose name a screen reader then says. */
 export function sectionStart(doc: Document = document): HTMLElement | null {
   const main = [...doc.querySelectorAll<HTMLElement>('main')].find(onScreen)

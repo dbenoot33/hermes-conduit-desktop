@@ -334,6 +334,8 @@ describe('Check for Updates on Skills & tools', () => {
   })
 
   const restartButtons = () => [...document.querySelectorAll<HTMLButtonElement>('button')].filter(b => b.textContent === 'Restart Hermes')
+  /** The tab's button, not the one in the sheet over it. */
+  const tabRestart = () => restartButtons().find(b => !b.closest('.updates-sheet'))!
   /** The tab and the sheet each have a change that waits for the restart. */
   const bothAsk = async () => {
     installed = [{ name: 'notes', source: 'user', runtime_status: 'enabled', can_remove: true, path: '/h/plugins/notes' }]
@@ -372,6 +374,128 @@ describe('Check for Updates on Skills & tools', () => {
     act(() => document.querySelector<HTMLInputElement>('input[role="switch"][aria-label="notes"]')!.click())
     await settle()
     expect(restartButtons().map(held)).toEqual([false])
+  })
+
+  it('says a restart where it was asked: a failed one once, and a later success from the other place only there', async () => {
+    await bothAsk()
+    const statuses = () => [...document.querySelectorAll('.host-status')]
+    restart = () => ({ ok: false, error: 'No gateway to restart' })
+    await press('Restart Hermes', sheet())
+    // The failure is said in the sheet alone, where its button was pressed; the tab still asks.
+    expect(statuses()).toHaveLength(1)
+    expect(sheet().contains(statuses()[0]!)).toBe(true)
+    expect(statuses()[0]!.textContent).toContain('No gateway to restart')
+    expect(restartButtons()).toHaveLength(2)
+    // Now the tab's button works: the steps and the outcome are said in the tab alone, not in the sheet behind it.
+    restart = () => ok({ ok: true })
+    act(() => tabRestart().click())
+    await settle()
+    await settle()
+    expect(restartButtons().map(held)).toEqual([true, true])
+    expect(statuses()).toHaveLength(1)
+    expect(sheet().contains(statuses()[0]!)).toBe(false)
+    await restartEnds()
+    expect(statuses()).toHaveLength(1)
+    expect(statuses()[0]!.textContent).toContain('Gateway restarted')
+    expect(sheet().contains(statuses()[0]!)).toBe(false)
+    await act(() => new Promise<void>(resolve => setTimeout(resolve, 2050)))
+    expect(statuses()).toHaveLength(0)
+  })
+
+  it('says a restart back once when a newer change keeps the reminder up', async () => {
+    await bothAsk()
+    await press('Done')
+    const statuses = () => [...document.querySelectorAll('.host-status')]
+    const notesSwitch = () => document.querySelector<HTMLInputElement>('input[role="switch"][aria-label="notes"]')!
+    // A change lands while the tab's restart runs, so the reminder stays after it comes back.
+    act(() => tabRestart().click())
+    await settle()
+    act(() => notesSwitch().click())
+    await settle()
+    act(() => notesSwitch().click())
+    await settle()
+    await settle()
+    await restartEnds()
+    expect(restartButtons()).toHaveLength(1)
+    // Said beside the reminder for a moment, then only the reminder asks again.
+    expect(statuses()).toHaveLength(1)
+    expect(statuses()[0]!.textContent).toContain('Gateway restarted')
+    await act(() => new Promise<void>(resolve => setTimeout(resolve, 2050)))
+    expect(statuses()).toHaveLength(0)
+    expect(restartButtons()).toHaveLength(1)
+    // A later press says it once more.
+    act(() => tabRestart().click())
+    await restartEnds()
+    expect(statuses()).toHaveLength(1)
+    expect(statuses()[0]!.textContent).toContain('Gateway restarted')
+    await act(() => new Promise<void>(resolve => setTimeout(resolve, 2050)))
+    expect(statuses()).toHaveLength(0)
+  })
+
+  it('does not echo a restart pressed at the other place over its own outcome', async () => {
+    await bothAsk()
+    await press('Restart Hermes', sheet())
+    await restartEnds()
+    const statuses = () => [...document.querySelectorAll('.host-status')]
+    expect(statuses()).toHaveLength(1)
+    expect(sheet().contains(statuses()[0]!)).toBe(true)
+    // A new change asks on the tab; its press must not show in the sheet, which is still saying its outcome.
+    const notesSwitch = () => document.querySelector<HTMLInputElement>('input[role="switch"][aria-label="notes"]')!
+    act(() => notesSwitch().click())
+    await settle()
+    act(() => notesSwitch().click())
+    await settle()
+    expect(restartButtons()).toHaveLength(1)
+    act(() => tabRestart().click())
+    await settle()
+    // The tab says its steps; the sheet, which only said its outcome, is quiet now.
+    expect(statuses()).toHaveLength(1)
+    expect(sheet().contains(statuses()[0]!)).toBe(false)
+    await restartEnds()
+    // Only the place that pressed says it.
+    expect(statuses()).toHaveLength(1)
+    expect(sheet().contains(statuses()[0]!)).toBe(false)
+    expect(statuses()[0]!.textContent).toContain('Gateway restarted')
+  })
+
+  const answeredElsewhere = async () => {
+    // A restart asked for elsewhere (Update Hermes) answers the reminder with nothing here pressed.
+    const { startRestart } = await import('../src/renderer/src/state/hostActions')
+    const answer = async (method: string, path: string) => {
+      if (method === 'POST') return { ok: true }
+      if (path === '/api/status') return { gateway_running: true, gateway_state: 'running' }
+      return { running: false, exit_code: 0, lines: [] }
+    }
+    void startRestart(HOST_A, answer)
+    await act(() => new Promise<void>(resolve => setTimeout(resolve, 1700)))
+    await act(() => new Promise<void>(resolve => setTimeout(resolve, 5)))
+  }
+
+  it('gives the keyboard back to the section when Update Hermes answers the reminder while the tab’s button had it', async () => {
+    const main = document.createElement('main')
+    main.id = 'capabilities'
+    document.body.append(main)
+    await bothAsk()
+    await press('Done')
+    act(() => tabRestart().focus())
+    expect(document.activeElement).toBe(tabRestart())
+    await answeredElsewhere()
+    expect(restartButtons()).toHaveLength(0)
+    expect(document.activeElement).toBe(main)
+  })
+
+  it('keeps the keyboard inside the open sheet when Update Hermes answers its reminder', async () => {
+    const main = document.createElement('main')
+    main.id = 'capabilities'
+    document.body.append(main)
+    await bothAsk()
+    act(() => button('Restart Hermes', sheet()).focus())
+    expect(sheet().contains(document.activeElement)).toBe(true)
+    await answeredElsewhere()
+    expect(restartButtons()).toHaveLength(0)
+    // Its button went with the reminder: the keyboard lands inside the open dialog, not on the page behind it.
+    expect(document.activeElement).toBe(button('Done', sheet()))
+    expect(sheet().contains(document.activeElement)).toBe(true)
   })
 
   it('keeps asking, and says why, when the restart failed, and for a change that landed during one', async () => {

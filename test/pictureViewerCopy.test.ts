@@ -112,6 +112,60 @@ describe("the picture viewer's Copy", () => {
     expect(label()).toBe('Copy')
     act(() => root.unmount())
   })
+
+  async function twoPictures() {
+    const { PictureViewerHost, PictureImage } = (await import(/* @vite-ignore */ picture)) as PictureModule
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    act(() =>
+      root.render(
+        createElement(
+          PictureViewerHost,
+          null,
+          createElement(PictureImage, { src: 'data:image/png;base64,AQID', name: 'a' }),
+          createElement(PictureImage, { src: 'data:image/png;base64,BAUG', name: 'b' })
+        )
+      )
+    )
+    const [first, second] = [...host.querySelectorAll<HTMLButtonElement>('.picture-button')]
+    const label = () => [...host.querySelectorAll<HTMLButtonElement>('.picture-viewer-save')].find(b => b.textContent !== 'Download')?.textContent
+    const spoken = () => host.querySelector<HTMLElement>('.picture-viewer-actions [role="status"]')?.textContent
+    const copy = () => act(() => [...host.querySelectorAll<HTMLButtonElement>('.picture-viewer-save')].find(b => b.textContent === 'Copy')!.click())
+    return { first: first!, second: second!, label, spoken, copy, unmount: () => act(() => root.unmount()) }
+  }
+
+  it('says Copied only for the picture copied, not again when paging back to it', async () => {
+    const view = await twoPictures()
+    act(() => view.first.click())
+    view.copy()
+    await act(settle)
+    expect([view.label(), view.spoken()]).toEqual(['Copied', 'Copied'])
+    // Another picture starts at Copy; coming back to the copied one later does not say Copied again.
+    act(() => view.second.click())
+    expect([view.label(), view.spoken()]).toEqual(['Copy', ''])
+    act(() => view.first.click())
+    expect([view.label(), view.spoken()]).toEqual(['Copy', ''])
+    act(() => vi.advanceTimersByTime(1500))
+    expect([view.label(), view.spoken()]).toEqual(['Copy', ''])
+    view.unmount()
+  })
+
+  it('drops a copy that answers after the viewer moved to another picture', async () => {
+    let answer!: (copied: boolean) => void
+    copyImage.mockImplementationOnce(() => new Promise<boolean>(resolve => (answer = resolve)))
+    const view = await twoPictures()
+    act(() => view.first.click())
+    view.copy()
+    act(() => view.second.click())
+    answer(true)
+    await act(settle)
+    expect([view.label(), view.spoken()]).toEqual(['Copy', ''])
+    // Nor does it come back when the first picture is shown again.
+    act(() => view.first.click())
+    expect([view.label(), view.spoken()]).toEqual(['Copy', ''])
+    view.unmount()
+  })
 })
 
 describe('copying a picture the system reads only as the page draws it', () => {

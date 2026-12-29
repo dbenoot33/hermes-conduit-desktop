@@ -526,8 +526,10 @@ function PictureMissing({ name, loading }: { name: string; loading: boolean }) {
  * keyboard.
  */
 function ViewerCopy({ of, src }: { of: string; src?: string }) {
-  const [last, setNote] = useState<{ of: string; copied: boolean } | null>(null)
-  const note = last?.of === of ? last : null
+  const [noteState, setNote] = useState<{ of: string; copied: boolean } | null>(null)
+  // Another picture starts at Copy: the note and its moment belong to the one it was copied from.
+  if (noteState && noteState.of !== of) setNote(null)
+  const note = noteState?.of === of ? noteState : null
   useEffect(() => {
     if (!note) return
     const timer = setTimeout(() => setNote(null), 1500)
