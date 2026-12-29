@@ -31,6 +31,8 @@ const VOICE_SPEAKER_LINE = new RegExp(VOICE_SPEAKER.source, 'm')
 
 /** The user's answer to "send this?" beside the request (`ASKED_ANSWER_LEAD`), up to the quote that ends the text or a paragraph. */
 const VOICE_ASKED_LEAD = 'When asked whether to send this, the user said: "'
+/** The least of it, plain words, that a cut line's end must hold. */
+const VOICE_ASKED_OPENING = 'When asked whether'
 const VOICE_ASKED = new RegExp(`\\n\\n${VOICE_ASKED_LEAD}[\\s\\S]*?"(?=\\n\\n|$)`, 'g')
 
 /** The first words of each of those, for a line that can be cut anywhere. */
@@ -111,7 +113,7 @@ export function removeVoiceText(text: string): string {
 /** A chat list's line or a chat's title, which Hermes folds onto one line and cuts anywhere, without the same text. Empty
  *  when all of it was a job's brief. */
 export function removeVoiceTextInLine(line: string): string {
-  if (!line.includes('[') && !line.includes(VOICE_ASKED_LEAD)) return line
+  if (!line.includes('[') && !line.includes(VOICE_ASKED_OPENING)) return line
   let visible = line.replace(VOICE_JOB_PREFIX, '').replace(VOICE_JOINED_BRIEF_IN_LINE, '')
   for (const opening of [...VOICE_BLOCK_OPENINGS, VOICE_ASKED_LEAD]) {
     for (const space of [' ', '\n']) {
@@ -124,6 +126,8 @@ export function removeVoiceTextInLine(line: string): string {
     const tail = visible.slice(last).replace(/[….\s]+$/, '')
     if (tail.length >= VOICE_OPENING_MINIMUM && VOICE_OPENINGS.some(opening => opening.startsWith(tail))) visible = visible.slice(0, last)
   }
+  const asked = visible.lastIndexOf(` ${VOICE_ASKED_OPENING}`)
+  if (asked >= 0 && VOICE_ASKED_LEAD.startsWith(visible.slice(asked + 1).replace(/[….\s]+$/, ''))) visible = visible.slice(0, asked)
   return visible === line ? line : visible.trim()
 }
 

@@ -245,7 +245,8 @@ describe('what a live call adds for Hermes', () => {
     expect(cleanTitle(`${NEXT}And the NAS`)).toBe('And the NAS')
     expect(cleanTitle(`First ${NEXT.trim()} and the NAS`)).toBe('First and the NAS')
     expect(cleanTitle('First [Background job started from a Conduit voice conversation. Nob…')).toBe('First')
-    for (const title of ['see [1]', '[SILENT] The build', 'a [draft…', 'a [Rec…']) expect(cleanTitle(title)).toBe(title)
+    expect(cleanTitle('Book a table When asked whether to send this, the user sa…')).toBe('Book a table')
+    for (const title of ['He was silent When asked whether to go…', 'see [1]', '[SILENT] The build', 'a [draft…', 'a [Rec…']) expect(cleanTitle(title)).toBe(title)
   })
 
   it('shows a waiting message without it, and sends it again with it', () => {
