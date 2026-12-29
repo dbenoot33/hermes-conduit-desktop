@@ -28,6 +28,16 @@ describe('/queue words on rows that carry a bot-mention note', () => {
 
 describe('/queue edit judges the same words as the dock’s Edit does', () => {
   const roster = [{ name: 'Scout', tag: 'scout', profile: 'scout' }] as unknown as Parameters<typeof withMentionNote>[1]
+  it('reads a call’s request as the dock shows it, so its same words change nothing', async () => {
+    const edit = vi.fn(async () => {})
+    const text = '(voice) look\n\n[Recent voice conversation, for context only. Do just the request above.]\nUser: look'
+    const rows = queueFrom([{ admission_id: 'a', input_id: 'i', text, status: 'queued', sequence: 1, controls: ['steer', 'replace'] }])!
+    const plan = planQueueSlash('edit 1 (voice) look')
+    if (plan.kind === 'enqueue') throw new Error('not a queue word')
+    expect(await applyQueuePlan(plan, { rows, cancel: vi.fn(async () => {}), edit, sends: text => text })).toBe('Queue item 1 already says that.')
+    expect(edit).not.toHaveBeenCalled()
+  })
+
   it('sends the edit when the note it would add differs from the row’s', async () => {
     // Queued before the roster loaded: no note. The same words now gain one, so the dock's Edit sends them.
     const rows = queueFrom([{ admission_id: 'a', input_id: 'i', text: '@scout look', status: 'queued', sequence: 1, controls: ['steer', 'replace'] }])!

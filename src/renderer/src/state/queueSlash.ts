@@ -9,8 +9,8 @@
  * queueSlashPlan).
  */
 import { t } from '../../../shared/i18n'
-import { withoutMentionNote } from './botMentions'
-import { queueRefusal, waitingRows, type QueuedPrompt } from './chatQueue'
+import { queuedWords, queueRefusal, waitingRows, type QueuedPrompt } from './chatQueue'
+import { removeVoiceText } from './text'
 
 export type QueuePlan =
   | { kind: 'enqueue'; text: string }
@@ -82,7 +82,7 @@ export interface QueueSurface {
 
 /** A row's words as the dock shows them: without the bot-mention note, flattened, clipped. */
 const clip = (text: string) => {
-  const flat = withoutMentionNote(text).replace(/\s+/g, ' ').trim()
+  const flat = queuedWords({ text }).replace(/\s+/g, ' ').trim()
   return flat.length > 80 ? `${flat.slice(0, 80)}…` : flat
 }
 
@@ -142,8 +142,8 @@ export async function applyQueuePlan(plan: Exclude<QueuePlan, { kind: 'enqueue' 
       if (!row.canEdit) return t('Hermes can’t edit queue item {index}. Remove it and queue the new words instead.', { index: String(plan.index) })
       // The same words again change nothing; the dock's Edit sends nothing for them either.
       const unchanged = surface.sends
-        ? surface.sends(plan.text).trim() === row.text.trim()
-        : plan.text.trim() === withoutMentionNote(row.text).trim()
+        ? surface.sends(plan.text).trim() === removeVoiceText(row.text).trim()
+        : plan.text.trim() === queuedWords(row).trim()
       if (unchanged) return t('Queue item {index} already says that.', { index: String(plan.index) })
       try {
         await surface.edit(row, plan.text)

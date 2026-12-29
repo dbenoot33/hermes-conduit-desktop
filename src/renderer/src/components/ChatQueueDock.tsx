@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { t } from '@shared/i18n'
-import { withoutMentionNote } from '../state/botMentions'
 import { Icon } from './icons'
-import { groupQueue, isAutomated, lostRows, queueCounts, queueRefusal, resendWords, shownQueue, STARTING_GRACE_MS, waitingRows, type QueuedPrompt } from '../state/chatQueue'
+import { groupQueue, isAutomated, lostRows, queueCounts, queuedWords, queueRefusal, resendWords, shownQueue, STARTING_GRACE_MS, waitingRows, type QueuedPrompt } from '../state/chatQueue'
 import type { BusyMode } from '../state/busyMode'
 
 /** Past one waiting message the dock shows its rows, or only the one-line summary: remembered for every chat. */
@@ -173,7 +172,7 @@ export function ChatQueueDock({
                 {isAutomated(row) ? t('Automated') : t('Queued')}
                 {folded && group ? <span className="queue-count">×{group.length}</span> : null}
               </span>
-              <span className="queue-text">{withoutMentionNote(row.text)}</span>
+              <span className="queue-text">{queuedWords(row)}</span>
             </div>
             {group ? (
               <div className="queue-actions">
@@ -221,7 +220,7 @@ export function ChatQueueDock({
                 </button>
               ) : null}
               {row.canEdit ? (
-                <button className="link" disabled={busy} onClick={() => setEditing({ id: row.admissionId, text: withoutMentionNote(row.text) })}>
+                <button className="link" disabled={busy} onClick={() => setEditing({ id: row.admissionId, text: queuedWords(row) })}>
                   {t('Edit')}
                 </button>
               ) : null}
@@ -255,7 +254,7 @@ export function ChatQueueDock({
         return (
           <div key={row.admissionId} className="queue-lost" role="group">
             <strong>{t('Hermes restarted before it finished this.')}</strong>
-            {row.text ? <p className="queue-text">{withoutMentionNote(row.text)}</p> : null}
+            {row.text ? <p className="queue-text">{queuedWords(row)}</p> : null}
             {row.readOnly ? (
               // `hermes dashboard` can't discard it: the gateway's own apps can.
               <p className="meta">{t('Messages after it wait until it’s discarded in the Webapp or Hermes Desktop.')}</p>

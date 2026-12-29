@@ -73,7 +73,7 @@ import type { GatewayEventMessage } from '../../../shared/ipc'
 import { promptText, releaseHeldImages, titlePreview, uploadAttachments, type StagedAttachment, type UploadOutcome } from './attachments'
 import { voicePromptText, type SendExtras } from './voice'
 import { VOICE_MESSAGES_CAPABILITY, sendOnArrival, tookWordsAlone, wordsOf } from './voiceArrival'
-import type { Attachment } from './text'
+import { removeVoiceText, type Attachment } from './text'
 import { mcpReloadFailure, reloadAsked, reloadMcp, reloadSkills } from './reload'
 import { rewindChat, undoChat, undoCount, undoTarget } from './undo'
 import { catalogChanged } from './useCommands'
@@ -2251,7 +2251,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     async (row: QueuedPrompt, text: string) => {
       const words = text.trim()
       // Emptied is no edit: Remove from queue withdraws it.
-      if (!words || words === row.text.trim()) return
+      if (!words || words === removeVoiceText(row.text).trim()) return
       const receipt = await queueVerb<{ admission_id?: unknown }>('prompt.replace_queued', row, { submission_id: uuid(), text: words })
       if (typeof receipt?.admission_id === 'string' && receipt.admission_id) {
         dispatch({ type: 'edited', admission: row.admissionId, edited: receipt.admission_id, text: words })
@@ -2286,9 +2286,9 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       if (!words) return null
       const sid = liveId.current
       await cancelQueued(row, sid)
-      if (liveId.current !== sid) return words
+      if (liveId.current !== sid) return removeVoiceText(words)
       const sent = await send(words, [], undefined, { busyMode })
-      return sent === false ? words : null
+      return sent === false ? removeVoiceText(words) : null
     },
     [cancelQueued, send]
   )
@@ -2344,12 +2344,12 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       } catch (e) {
         if (!(e instanceof GatewayError) || refusalMeansSettled(e)) {
           setQueue(rows => rows.filter(r => r.admissionId !== row.admissionId))
-          return words
+          return removeVoiceText(words)
         }
         throw e
       }
       const sent = await send(words)
-      return sent === false ? words : null
+      return sent === false ? removeVoiceText(words) : null
     },
     [discardLost, send]
   )

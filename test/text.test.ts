@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { resendWords } from '../src/renderer/src/state/chatQueue'
-import { cleanUserText, previewText } from '../src/renderer/src/state/text'
+import { queuedWords, resendWords } from '../src/renderer/src/state/chatQueue'
+import { adding } from '../src/renderer/src/state/askFirst'
+import { cleanTitle, cleanUserText, previewText, removeVoiceText } from '../src/renderer/src/state/text'
+import { REQUEST_WORDS_MARKER } from '../src/renderer/src/state/requestWords'
 import { applyEvent, emptyTranscript, fromHistory } from '../src/renderer/src/state/transcript'
 
 const VOICE_BRIEF =
@@ -178,13 +180,78 @@ describe('the second Asuka round', () => {
 })
 
 describe('cleanTitle', () => {
-  it('cuts a voice delegation’s conversation from a title', async () => {
-    const { cleanTitle } = await import('../src/renderer/src/state/text')
+  it('cuts a voice delegation’s conversation from a title', () => {
     expect(cleanTitle('Where am I [Recent voice conv')).toBe('Where am I')
     expect(cleanTitle('Relay/Plugin Update')).toBe('Relay/Plugin Update')
     expect(cleanTitle("What's the weather today in Virginia Beach [Recent voice…")).toBe("What's the weather today in Virginia Beach")
     expect(cleanTitle('@url:`https://www.reddit.com/r/vibecoding/commen…')).toBe('reddit.com/r/vibecoding/commen…')
     expect(cleanTitle('@file:`.hermes/attachments/Pasted content (3.0…')).toBe('Pasted content (3.0…')
+  })
+})
+
+/** What a live call adds to a request for Hermes never shows as the user's words (the phone's VoicePromptTextTests). */
+describe('what a live call adds for Hermes', () => {
+  const RECENT = '\n\n[Recent voice conversation, for context only. Do just the request above: earlier requests marked "handled separately" were passed on before.]\n'
+  const SIDE = '\n\n[This call started in the chat "Trip [2027]", which is long, so its requests run here. Its latest messages, for context only:]\nUser: hi\nAssistant: Hello.'
+  const RUN = "\n\n[This call was placed by a scheduled job's run, whose chat takes no messages, so its requests run here. The run's latest messages, for context only:]\nAssistant: Report"
+  const NEXT = '[The next request from the same Conduit voice conversation. As before, end your final message with a plain-language summary that can be read aloud.]\n\n'
+  const lines = 'User (handled separately): อืม ตอบไปแล้ว\nAssistant: รับครับ\n\nอีกย่อหน้า\nUser: แคปเฉพาะแอปนี้นะ'
+
+  it('leaves the request alone in the bubble', () => {
+    expect(cleanUserText(`(voice) แคปเฉพาะแอปนี้นะ${RECENT}${lines}`).text).toBe('(voice) แคปเฉพาะแอปนี้นะ')
+    expect(cleanUserText(`(voice) Post them.${REQUEST_WORDS_MARKER}Brand only.\nThe new ones`).text).toBe('(voice) Post them.')
+    // Their answer to "send this?", before the blocks or alone.
+    const answered = adding('Yes, make it "four"', 'Book a table')
+    expect(cleanUserText(answered).text).toBe('Book a table')
+    expect(cleanUserText(`${answered}${REQUEST_WORDS_MARKER}a table`).text).toBe('Book a table')
+    expect(cleanUserText(`${answered}${RECENT}${lines}\n\nby the window`).text).toBe('Book a table\n\nby the window')
+    expect(cleanTitle(answered.split(/\s+/).join(' '))).toBe('Book a table')
+    expect(cleanUserText(`${VOICE_BRIEF}\n\nBook the dentist${RECENT}${lines}${SIDE}`).text).toBe('Book the dentist')
+    expect(cleanUserText(`${NEXT}And the NAS${RECENT}${lines}`).text).toBe('And the NAS')
+    expect(cleanUserText(`What failed?${RUN}`).text).toBe('What failed?')
+    // A shared screenshot's stand-in comes after the lines.
+    expect(cleanUserText(`(voice) look${RECENT}${lines}\n[screenshot]`, true).text).toBe('(voice) look')
+  })
+
+  it('keeps the words after a block', () => {
+    expect(cleanUserText(`(voice) do it${RECENT}${lines}\n\nmake it the blue one`).text).toBe('(voice) do it\n\nmake it the blue one')
+    expect(cleanUserText(`Do it.${REQUEST_WORDS_MARKER}do that\n\nand hurry${SIDE}`).text).toBe('Do it.\n\nand hurry')
+    expect(cleanUserText(`(voice) one${RECENT}${lines}\n\ntyped\n\n(voice) two${RECENT}${lines}`).text).toBe('(voice) one\n\ntyped\n\n(voice) two')
+  })
+
+  it('takes a chat’s last reply whole, its paragraphs too', () => {
+    const block = SIDE + '\n\nA second paragraph.'
+    expect(cleanUserText(`Book it${block}`).text).toBe('Book it')
+    expect(cleanUserText(`Book it${block}\n\n(voice) and hurry`).text).toBe('Book it\n\n(voice) and hurry')
+  })
+
+  it('shows no brief in requests Hermes joined', () => {
+    expect(cleanUserText(`${VOICE_BRIEF}\n\none${RECENT}${lines}\n\n${NEXT}two${RECENT}${lines}`).text).toBe('one\n\ntwo')
+  })
+
+  it('leaves ordinary messages, and a quoted first line, as written', () => {
+    for (const text of ['Hello', '  padded\n\n[a note]\nUser: x ', '', `What is this?${RECENT}It shows in my chat`, `${RECENT.trim()}\nUser: hi`, `What is this?${RECENT.trimEnd()}`, `${VOICE_BRIEF}\n\n`]) {
+      expect(removeVoiceText(text)).toBe(text)
+    }
+  })
+
+  it('leaves the list and a title whole wherever Hermes cut them', () => {
+    const folded = `(voice) look${RECENT}${lines}`.split(/\s+/).join(' ')
+    for (let length = 21; length <= folded.length; length++) {
+      expect(previewText(`${folded.slice(0, length)}...`)).toBe('(voice) look')
+      expect(cleanTitle(`${folded.slice(0, length)}…`)).toBe('(voice) look')
+    }
+    expect(cleanTitle("Post them. [The user's own words on the call since…")).toBe('Post them.')
+    expect(cleanTitle(`${NEXT}And the NAS`)).toBe('And the NAS')
+    expect(cleanTitle(`First ${NEXT.trim()} and the NAS`)).toBe('First and the NAS')
+    expect(cleanTitle('First [Background job started from a Conduit voice conversation. Nob…')).toBe('First')
+    for (const title of ['see [1]', '[SILENT] The build', 'a [draft…', 'a [Rec…']) expect(cleanTitle(title)).toBe(title)
+  })
+
+  it('shows a waiting message without it, and sends it again with it', () => {
+    const text = `(voice) Post them.${REQUEST_WORDS_MARKER}Brand only.`
+    expect(queuedWords({ text })).toBe('(voice) Post them.')
+    expect(resendWords(`@file:/tmp/a.pdf\n${text}`)).toBe(text)
   })
 })
 

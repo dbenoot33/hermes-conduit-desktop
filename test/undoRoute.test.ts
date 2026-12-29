@@ -170,6 +170,23 @@ describe('/undo on the session authority (issue 1947)', () => {
     expect(sent?.params).toMatchObject({ session_id: 'live-a', text: 'two' })
   })
 
+  it('sends a call’s request again with what it carried for Hermes, and puts back the request alone', async () => {
+    const sent = '(voice) two\n\n[Recent voice conversation, for context only. Do just the request above.]\nUser: hi\nAssistant: Hello.'
+    resumes.a = rows(1, 'one', sent)
+    authority()
+    const hook = mountAuthority({ storedId: 'a' })
+    await settle()
+    await act(async () => {
+      await hook.result().command('/retry', [])
+    })
+    expect(calls.find(call => call.method === 'prompt.submit')?.params).toMatchObject({ text: sent })
+    let outcome: unknown
+    await act(async () => {
+      outcome = await hook.result().command('/undo', [])
+    })
+    expect(outcome).toMatchObject({ kind: 'prefill', text: '(voice) two' })
+  })
+
   it('says there is nothing to undo when the snapshot holds fewer turns, without slash.exec', async () => {
     resumes.a = rows(1, 'one')
     const mutations = authority()

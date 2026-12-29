@@ -3,7 +3,7 @@
  * `session.resume`, then the live turn's events folded in as they arrive.
  * Pure functions, so the tests can play a turn's events through them.
  */
-import { cleanUserText, isContextEngineSummary, joinClipParts, liftClipHints, withoutCompaction, type Attachment } from './text'
+import { cleanUserText, sentUserText, isContextEngineSummary, joinClipParts, liftClipHints, removeVoiceText, withoutCompaction, type Attachment } from './text'
 
 export { isContextEngineSummary, withoutCompaction }
 import { isPlanTool, parsePlan, type Plan } from './plan'
@@ -524,6 +524,15 @@ export function userWords(row: HistoryRow): string | null {
   const asked = metadataOf(row.display_metadata)?.typed_ask
   if (typeof asked === 'string' && asked.trim()) return cleanUserText(asked).text
   return cleanUserText(own, true).text
+}
+
+/** The same words as they were sent, when a live call added text for Hermes to them that the chat doesn't draw: a retry
+ *  sends it again. */
+export function sentWords(row: HistoryRow): string | undefined {
+  const own = drawnUserText(row)
+  if (own === null || metadataOf(row.display_metadata)?.typed_ask) return undefined
+  const sent = sentUserText(own, true).text
+  return removeVoiceText(sent) === sent ? undefined : sent
 }
 
 /** A user row: a cron report's note, a workstream's brief or what its bot passed on after it, or a message of yours. */
