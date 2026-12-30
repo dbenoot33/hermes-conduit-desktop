@@ -103,6 +103,15 @@ describe('a call gap', () => {
     expect(gap.pending).toBe(false)
   })
 
+  it('finishes without words when the recorder fails to stop, keeping what was carried', async () => {
+    const { recorder } = fakeRecorder(new Blob(['pcm']))
+    const gap = new CallGap(undefined, () => ({ ...recorder, stop: () => Promise.reject(new Error('InvalidStateError')) }), async () => 'never')
+    gap.carry('then left')
+    gap.begin(stream)
+    expect(await gap.finish()).toBe('then left')
+    expect(gap.pending).toBe(false)
+  })
+
   it('stops recording when the call ends', () => {
     const { recorder, log } = fakeRecorder(new Blob(['pcm']))
     const gap = new CallGap(undefined, () => recorder)
