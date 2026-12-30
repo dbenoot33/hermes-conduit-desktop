@@ -360,6 +360,20 @@ describe('words a GPT-Live delegation took without Hermes getting them', () => {
     act(() => root.unmount())
   })
 
+  it('bring what the voice said too', async () => {
+    const asked: string[] = []
+    const { root } = await startCall(text => (asked.push(text), new Promise(() => {})))
+    const channel = channels[0]!
+    deliver(channel, { type: 'session.started' })
+    deliver(channel, { type: 'turn.done', turn: { role: 'user', transcript: 'What would a pond need?' } })
+    deliver(channel, { type: 'turn.done', turn: { role: 'assistant', transcript: 'A liner, a pump and two metres of depth.' } })
+    deliver(channel, { type: 'turn.done', turn: { role: 'user', transcript: 'Save a brief of that.' } })
+    delegate(channel, 'd1', 'Save a brief of that.')
+    for (let i = 0; i < 6; i++) await settle()
+    expect(asked[0]).toContain('User: What would a pond need?\nAssistant: A liner, a pump and two metres of depth.\n')
+    act(() => root.unmount())
+  })
+
   it('go with the retry of a background job that could not start', async () => {
     const { root } = await startCall()
     const channel = channels[0]!

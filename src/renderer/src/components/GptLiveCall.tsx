@@ -289,7 +289,7 @@ export function GptLiveCall({
   const lineId = useRef(0)
   // The user's words since the last delegation: finished turns, and the one still being said.
   const words = useRef({ done: '', open: '' })
-  // And those of them Hermes never got, for the next request.
+  // And what the next request brings from the conversation: what Hermes hasn't got.
   const kept = useRef(new KeptWords())
   // Requests for Hermes, one at a time in the chat.
   const queue = useRef<{ id: string; request: string; refused: () => void; leftBehind: () => void }[]>([])
@@ -798,7 +798,7 @@ export function GptLiveCall({
 
   // A request that goes to Hermes now: a background job's result, or the chat's reply, comes on its delegation.
   const go = (id: string, request: string, background: boolean) => {
-    const { text, refused, leftBehind } = kept.current.take(request)
+    const { text, refused, leftBehind } = kept.current.take(request, record.current.filter(turn => turn.role !== 'user' || !asksToEndCall(turn.text)))
     const run = () => {
       trace.current?.step(background ? 'Background job admitted' : 'Chat request queued')
       if (background) {

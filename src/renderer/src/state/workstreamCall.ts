@@ -8,6 +8,7 @@
  */
 import { t } from '../../../shared/i18n'
 import { GatewayError, gateway } from '../gateway'
+import { CALL_CONTEXT_MARKER } from './requestWords'
 import { WORK, workPath, type WorkItem, type WorkSnapshot } from './work'
 
 export interface WorkstreamSendResult {
@@ -64,6 +65,25 @@ export function workstreamSendMayHaveLanded(error: unknown): boolean {
   return true
 }
 
+/** The most a workstream's send takes, as JSON: its plugin reads 16 KB. */
+const WORKSTREAM_SEND_BYTES = 15_000
+
+/** `text` with its oldest context lines left out until a workstream takes it. */
+export function fitWorkstreamSend(text: string): string {
+  const size = (value: string) => new TextEncoder().encode(JSON.stringify(value)).length
+  const at = text.indexOf(CALL_CONTEXT_MARKER)
+  if (at < 0) return text
+  const words = text.slice(0, at)
+  let room = WORKSTREAM_SEND_BYTES - size(words + CALL_CONTEXT_MARKER)
+  const kept: string[] = []
+  for (const line of text.slice(at + CALL_CONTEXT_MARKER.length).trim().split('\n').reverse()) {
+    room -= size(line)
+    if (room < 0) break
+    kept.unshift(line)
+  }
+  return kept.length ? `${words}${CALL_CONTEXT_MARKER}${kept.join('\n')}\n` : words
+}
+
 /** Sends `text` into the workstream `ref`, after the phone's workstreamCallSent/Unknown/LeftPicture answers. */
 export async function sendWorkstreamRequest(
   profile: string | undefined,
@@ -71,7 +91,7 @@ export async function sendWorkstreamRequest(
   text: string,
   leftPicture = false
 ): Promise<WorkstreamSendResult> {
-  const words = text.trim()
+  const words = fitWorkstreamSend(text).trim()
   if (!words) return { message: WORKSTREAM_CALL_NO_WORDS, passedOn: false }
   try {
     await gateway.http('POST', workPath(`${WORK}/${encodeURIComponent(ref)}/send`, profile), { text: words }, 15_000)

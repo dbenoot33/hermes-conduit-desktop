@@ -30,7 +30,7 @@ type ClassicProps = {
   pictureControls: ReactElement<{ onPick: (file: File) => void; waiting: unknown }>
 }
 type LiveProps = {
-  onSay: (words: string) => void
+  onSay: (words: string, contextLeft?: () => void) => unknown
   sendToCallWorkstream?: (request: string) => Promise<{ message: string; passedOn: boolean; leftPicture?: boolean } | null>
   callId?: string
   keepChatId?: string | null
@@ -289,6 +289,11 @@ describe('a call kept with a workstream’s chat sends requests into that workst
     await settle()
     expect(await gptDrawn!.sendToCallWorkstream!(request)).toEqual({ message: WORKSTREAM_CALL_SENT, passedOn: true, leftContext: true })
     expect(sends()[1]).toEqual({ text: 'the second one' })
+    // The chat's queue lands in it too, and says the context stayed behind.
+    let left = 0
+    expect(await gptDrawn!.onSay(request, () => left++)).toBe(true)
+    expect(sends()[2]).toEqual({ text: 'the second one' })
+    expect(left).toBe(1)
     asking.unmount()
   })
 

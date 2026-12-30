@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { modelWords } from '../src/renderer/src/state/requestWords'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -169,7 +170,10 @@ describe('a request sent while the side chat is being decided (issue 1501)', () 
     user()
     send('four')
     await settle()
-    expect(asked).toEqual([request, request])
+    expect(asked).toHaveLength(2)
+    // What the voice said meanwhile comes along for context.
+    expect(modelWords(asked[1]!)).toBe(request)
+    expect(asked[1]).toContain('Assistant: Is there anything else?')
     act(() => root.unmount())
   })
 

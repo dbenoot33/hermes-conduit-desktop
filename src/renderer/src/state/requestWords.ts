@@ -19,7 +19,7 @@ export const ASKED_ANSWER_LEAD = '\n\nWhen asked whether to send this, the user 
 /** How long a request waits for the user's words: their transcript can trail the model's call. */
 export const REQUEST_WORDS_WAIT_MS = 1200
 
-const comparable = (text: string): string =>
+export const comparable = (text: string): string =>
   text
     .toLowerCase()
     .split(/[^\p{L}\p{M}\p{N}]+/u)
