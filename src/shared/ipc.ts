@@ -88,6 +88,8 @@ export type CloudResult =
   | { ok: false; error: string; signedIn: boolean }
 
 export interface SignInRequest {
+  /** The form's interactive attempt, so leaving it can't cancel a later sign-in. Never saved. */
+  attemptId?: string
   url: string
   method: SignInMethod
   /** With `oidc`: the Hermes Cloud agent at `url`, signed in through the Hermes Cloud sign-in instead of its own page. */
@@ -599,7 +601,7 @@ export interface ConduitApi {
   saveChatExport(id: string, profile: string | undefined, title: string): Promise<string>
   /** `movedFrom`: the saved host that signed in again in its place, its address on the other scheme before (shared/hostAddress.ts). */
   signIn(request: SignInRequest): Promise<{ ok: true; movedFrom?: string } | { ok: false; error: string }>
-  cancelSignIn(): Promise<void>
+  cancelSignIn(attemptId: string, waitingOnly: boolean): Promise<void>
   /** Hermes Cloud: whether this computer is signed in to it, and the agents it reaches (none read when `read` is false). */
   cloudStatus(read?: boolean): Promise<CloudResult>
   /** Signs in to Hermes Cloud in the browser, then lists its agents. */

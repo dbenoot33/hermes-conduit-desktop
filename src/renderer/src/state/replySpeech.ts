@@ -182,10 +182,6 @@ export class ReplySpeech {
     return !this.ended && !!this.stream && this.at === this.parts.length - 1 && this.parts[this.at]!.closed
   }
 
-  get streams(): boolean {
-    return !this.refused
-  }
-
   /** Leaves out the rest of the part being said; the reply goes on. */
   skip(): void {
     const part = this.parts[this.at]

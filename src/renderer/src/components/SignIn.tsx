@@ -38,6 +38,16 @@ const methodLabels = (): Record<SignInMethod, string> => ({
   open: t('No sign-in')
 })
 
+// An abandoned edit can still have provisional keys at its target until
+// main answers. Don't let a second form reuse a copy about to be undone.
+const staged = new Map<string, Promise<unknown>>()
+
+function trackCopies<T>(target: string, pending: Promise<T>): Promise<T> {
+  const tracked = pending.finally(() => staged.delete(target))
+  staged.set(target, tracked)
+  return tracked
+}
+
 /** Connect to a Hermes dashboard: its address first, then whatever sign-in it asks for. */
 /** `onCancel`, when adding another host, goes back to the one that's open. */
 /** `editing`: Edit Connection for the open host, its address and user name filled in; `onDone` after it signs in. */
@@ -74,8 +84,17 @@ export function SignIn({
   const busy = signingIn || probing
   /** Identifies the current address check and any Hermes Cloud lookup it starts. */
   const probeNumber = useRef(0)
-  useLayoutEffect(() => () => { probeNumber.current++ }, [])
-  const attempt = useRef(0)
+  const interactive = useRef<string | null>(null)
+  function abandon(waitingOnly: boolean) {
+    const id = interactive.current
+    if (!id) return
+    interactive.current = null
+    void window.conduit.cancelSignIn(id, waitingOnly)
+  }
+  useLayoutEffect(() => () => {
+    probeNumber.current++
+    abandon(true)
+  }, [])
   /** The dashboard the password and token on the sign-in form were typed for. */
   const typedFor = useRef<string | null>(null)
   useMouseBack(busy ? undefined : onCancel)
@@ -126,7 +145,11 @@ export function SignIn({
 
   function leaveAddress(go: () => void) {
     return () => {
-      if (probing) clearProbe()
+      if (probing || signingIn) clearProbe()
+      if (interactive.current) {
+        abandon(false)
+        setSigningIn(false)
+      }
       go()
     }
   }
@@ -185,23 +208,39 @@ export function SignIn({
 
   async function signIn(target: string, chosen: SignInMethod) {
     const viaCloud = chosen === 'oidc' && cloudAgent && target === url ? cloudAgent : undefined
-    const currentAttempt = ++attempt.current
+    const attemptId = chosen === 'browser' || chosen === 'oidc' ? crypto.randomUUID() : undefined
+    interactive.current = attemptId ?? null
     setSigningIn(true)
     setError(null)
     setSavedAs(null)
+    const check = probeNumber.current
+    while (staged.has(target)) {
+      await staged.get(target)
+      if (check !== probeNumber.current || (attemptId && attemptId !== interactive.current)) {
+        if (!attemptId) setSigningIn(false)
+        return
+      }
+    }
     const proxy = proxyHeaders()
     const headers = proxy.ok ? proxy.headers : undefined
+    const request = { url: target, method: chosen, cloudAgent: viaCloud, username, password, token, headers, ...(attemptId ? { attemptId } : {}) }
+    // The main result decides the fate of the copies even if the screen
+    // closed in the meantime. Only the live form gets UI updates.
+    function finished() {
+      if (attemptId && interactive.current !== attemptId) return false
+      interactive.current = null
+      setSigningIn(false)
+      return true
+    }
     if (editing) {
       // What this computer keeps for the host goes to its new address before that window opens.
       const copied = copyHostData(editing.url, target)
-      const result = await window.conduit.editHost(editing.url, { url: target, method: chosen, cloudAgent: viaCloud, username, password, token, headers, certificate })
-      if (currentAttempt !== attempt.current) {
-        undoHostCopy(copied)
-        return
-      }
-      setSigningIn(false)
+      const editingHost = window.conduit.editHost(editing.url, { ...request, certificate })
+      const result = await (attemptId && copied.length ? trackCopies(target, editingHost) : editingHost)
+      const current = finished()
       if (!result.ok) {
         undoHostCopy(copied)
+        if (!current) return
         if (repairing && result.savedAs) {
           setSavedAs(result.savedAs)
           setError(t("This address is your saved dashboard “{name}”. Repair won't change its sign-in; switch to it instead.", { name: hostName(result.savedAs) }))
@@ -213,22 +252,19 @@ export function SignIn({
       composerDrafts.moveHost(editing.url, result.url)
       finishHostMove(editing.url, result.url)
       moveHost(editing.url, result.url)
-      onDone?.()
+      if (current) onDone?.()
       return
     }
     // A saved host whose address this is on the other scheme signs in again in its place:
     // what this computer keeps for it goes to the new address first, as for Edit Connection.
     const moving = hostOnOtherScheme(savedHostUrls(), target)
     const copied = moving ? copyHostData(moving, target) : []
-    const result = await window.conduit.signIn({ url: target, method: chosen, cloudAgent: viaCloud, username, password, token, headers, ...(certificate ? { certificate } : {}) })
-    if (currentAttempt !== attempt.current) {
-      undoHostCopy(copied)
-      return
-    }
-    setSigningIn(false)
+    const signing = window.conduit.signIn({ ...request, ...(certificate ? { certificate } : {}) })
+    const result = await (attemptId && copied.length ? trackCopies(target, signing) : signing)
+    const current = finished()
     if (!result.ok) {
       undoHostCopy(copied)
-      setError(result.error)
+      if (current) setError(result.error)
       return
     }
     // The main process decides which host moved: its list can hold one this window's read of it
@@ -437,8 +473,7 @@ export function SignIn({
             type="button"
             onClick={() => {
               if (busy && (method === 'oidc' || method === 'browser')) {
-                attempt.current++
-                void window.conduit.cancelSignIn()
+                abandon(false)
                 setSigningIn(false)
               }
               setUrl(null)

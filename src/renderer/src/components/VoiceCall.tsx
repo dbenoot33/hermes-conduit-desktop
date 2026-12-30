@@ -42,7 +42,7 @@ interface Props {
   home?: CallTurns
   /** The side chat of it the call talks in instead, if any: its own such turns are said too. */
   side?: CallTurns
-  /** The turn's error notice when it wrote no reply: shown on the call, since a side chat's isn't drawn. */
+  /** The turn's error notice even when it left partial text: shown on the call, since a side chat's isn't drawn. */
   lastFailure?: string | null
   /** Stops the running reply. */
   onStop: () => void
@@ -420,14 +420,14 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, home,
       return
     }
     waitingFrom.current = null
+    if (chat?.turnEnd === 'cut') {
+      // Keep partial text out of both the stream and the whole recording.
+      // An incoming call may still owe its own opening, separate from the reply.
+      stopSpeech()
+      return sayReply(null, lastFailure)
+    }
     whole.current = () => sayReply(lastReply, lastFailure)
     const now = live.current
-    if (now?.speech.streams && chat?.turnEnd === 'cut') {
-      // Stopped or failed on the way: nothing more of it is said.
-      stopSpeech()
-      if (lastFailure?.trim()) setProblem(lastFailure.trim())
-      return next()
-    }
     if (now) {
       now.speech.feed(replyParts(chat?.items ?? [], now.asker), true)
       if (live.current === now) setPhase('speaking')

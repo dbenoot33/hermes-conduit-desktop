@@ -2021,7 +2021,11 @@ function registerIpc(): void {
   // Signing in, out and switching are the main window's: a dashboard window stays on its own Hermes.
   const mainOnly = { ok: false, error: t('Only Conduit’s main window can do that.') }
   ipcMain.handle(IPC.signIn, (event, request: SignInRequest) => (dashboardPages.has(event.sender.id) ? mainOnly : connection.signIn(request)))
-  ipcMain.handle(IPC.cancelSignIn, event => (dashboardPages.has(event.sender.id) ? undefined : connection.cancelSignIn()))
+  ipcMain.handle(IPC.cancelSignIn, (event, attemptId: unknown, waitingOnly: unknown) => {
+    if (!dashboardPages.has(event.sender.id) && typeof attemptId === 'string' && attemptId && typeof waitingOnly === 'boolean') {
+      connection.cancelSignIn(attemptId, waitingOnly)
+    }
+  })
   ipcMain.handle(IPC.cloudStatus, (event, read?: boolean) => (dashboardPages.has(event.sender.id) ? mainOnly : cloudResult(() => (read === false ? Promise.resolve({ signedIn: hermesCloud.signedIn }) : hermesCloud.status()))))
   ipcMain.handle(IPC.cloudSignIn, event => (dashboardPages.has(event.sender.id) ? mainOnly : cloudResult(() => hermesCloud.signIn())))
   ipcMain.handle(IPC.cloudCancelSignIn, event => (dashboardPages.has(event.sender.id) ? undefined : hermesCloud.cancelSignIn()))

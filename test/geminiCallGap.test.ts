@@ -552,6 +552,27 @@ describe('a Gemini Live call told goodbye while the words from a drop are still 
     })
   })
 
+  it('lets the model end the call after an unreadable gap recording', async () => {
+    await withRecorder(async () => {
+      const { root } = await mount()
+      await hear({ type: 'open', id: 'live-1' })
+      await setUp('live-1')
+      const read = vi.spyOn(Blob.prototype, 'arrayBuffer').mockRejectedValueOnce(new DOMException('Read failed', 'NotReadableError'))
+      try {
+        await drop('live-1', 'live-2')
+        expect(read).toHaveBeenCalledOnce()
+        expect(transcribed).toEqual([])
+        expect(muted).toBe(false)
+        await hear(frame({ toolCall: { functionCalls: [{ id: 'e1', name: 'end_conversation', args: {} }] } }, 'live-2'))
+        expect(muted).toBe(true)
+        expect(sentTo('live-2')).not.toContain('not_ended')
+      } finally {
+        read.mockRestore()
+        act(() => root.unmount())
+      }
+    })
+  })
+
   it("holds the model's own end_conversation until it has the request", async () => {
     await withRecorder(async () => {
       const root = await back()

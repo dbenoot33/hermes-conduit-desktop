@@ -355,6 +355,7 @@ export class Connection {
   private readonly asks = new Map<string, { entry: PendingRequest; settle: (result: Record<string, unknown> | null) => void }>()
   private readonly setTimer: (fn: () => void, ms: number) => unknown
   private readonly newOidc = new WeakSet<SavedConnection>()
+  private signingIn?: { id?: string; generation: number; browserOrigin?: string }
   private browserSignIn: AbortController | null = null
   /** The typed-address Hermes Cloud sign-in in flight, cancellable until it commits, as a browser one is. */
   private cloudSignIn: object | null = null
@@ -602,13 +603,27 @@ export class Connection {
     await this.dial(generation)
   }
 
-  cancelSignIn(): void {
+  private beginSignIn(request: SignInRequest) {
+    const attempt = { id: request.attemptId, generation: ++this.generation }
+    this.signingIn = attempt
+    return attempt
+  }
+
+  cancelSignIn(attemptId?: string, waitingOnly = false): void {
+    const attempt = this.signingIn
+    if (!attempt || attempt.id !== attemptId || attempt.generation !== this.generation) return
     if (!this.browserSignIn && !this.cloudSignIn) return
-    this.generation++
+    // App can remove the form on "connecting" itself. Only explicit navigation
+    // can cancel a dial. Neither kind of cancellation can undo a committed host.
+    const dialing = this.saved && (this.newOidc.has(this.saved) || this.saved === this.newBrowser)
+    if (waitingOnly && dialing) return
+    // Invalidate the pending work but let this attempt restore its old host
+    // until a newer sign-in, host switch or sign-out takes over.
+    attempt.generation = ++this.generation
     this.browserSignIn?.abort()
     // A Hermes Cloud grant being minted, or dialing, lands on a generation that moved on, and is dropped there.
     this.cloudSignIn = null
-    if (this.saved && (this.newOidc.has(this.saved) || this.saved === this.newBrowser)) {
+    if (dialing) {
       this.teardown()
       this.saved = null
       // The host that was dialing was never saved: nothing is connecting any more. A host that
@@ -639,14 +654,16 @@ export class Connection {
     // Only a store that can replace moves the host: one that cannot saves it beside the old one, and
     // the old host stays, so nothing of it is displaced (its sign-in, its window's cookies).
     const canMove = Boolean(moving) && Boolean(this.deps.store.replace)
+    const attempt = this.beginSignIn(request)
     const result: { ok: true; movedFrom?: string } | { ok: false; error: string } = await this.trySignIn(request, canMove && moving ? moving : undefined)
+    if (this.signingIn === attempt) this.signingIn = undefined
     // A move, not a host saved beside the one it came from: trySignIn only replaces where the store
     // can, and a store without `replace` saves a second host, whose old address still answers.
     if (result.ok && moving && canMove) result.movedFrom = moving
     // A failed sign-in to another host goes back to the one that was open. One cancelled while
     // its browser was out left that host saved but closed its socket; it opens again too, unless a
     // newer sign-in has taken over, whose own end decides.
-    if (!result.ok && previous && !this.browserSignIn && !this.cloudSignIn && (!this.saved || (this.saved === previous && !this.client && !this.retryTimer))) {
+    if (!result.ok && attempt.generation === this.generation && previous && !this.browserSignIn && !this.cloudSignIn && (!this.saved || (this.saved === previous && !this.client && !this.retryTimer))) {
       this.open(previous)
     }
     return result
@@ -682,20 +699,22 @@ export class Connection {
     const keepHeaders = request.headers === undefined && previous.headers && new URL(url).origin === new URL(from).origin
     // The certificate stays when none is given, at the same host (null takes it off).
     const keepCertificate = request.certificate === undefined && previous.certificate && sameHost(url, from)
+    const attempt = this.beginSignIn(request)
     const result = await this.trySignIn(
       { ...request, url, headers: keepHeaders ? previous.headers : request.headers, certificate: keepCertificate ? previous.certificate : request.certificate },
       from
     )
+    if (this.signingIn === attempt) this.signingIn = undefined
     if (!result.ok) {
-      // The sign-in tore the open connection down: open the host as it was, unless a newer Cloud sign-in is still under way.
-      if (!this.cloudSignIn && (!this.saved || this.saved.url === from)) this.open(previous)
+      // Restore only for this attempt, never over a newer login at the same address.
+      if (attempt.generation === this.generation && !this.cloudSignIn && (!this.saved || this.saved.url === from)) this.open(previous)
       return result
     }
     return { ok: true, url }
   }
 
   private async trySignIn(request: SignInRequest, replacing?: string): Promise<{ ok: true } | { ok: false; error: string }> {
-    const generation = ++this.generation
+    const generation = this.generation
     this.teardown()
     let url: string
     try {
@@ -752,6 +771,7 @@ export class Connection {
         browserAttempt = new AbortController()
         this.browserSignIn?.abort()
         this.browserSignIn = browserAttempt
+        if (this.signingIn) this.signingIn.browserOrigin = new URL(url).origin
         const fetchImpl = this.fetchFor(saved)
         // The window closes once its cookies open the dashboard: past the proxy, and past Hermes' own sign-in if it has one.
         // Cookies that don't pass yet keep the window open; a read that failed for another reason is tried again.
@@ -761,7 +781,6 @@ export class Connection {
             throw error
           })
         )
-        this.newBrowser = saved
       }
     } catch (error) {
       if (this.browserSignIn === browserAttempt) this.browserSignIn = null
@@ -773,11 +792,11 @@ export class Connection {
       if (this.browserSignIn === browserAttempt) this.browserSignIn = null
       if (cloudAttempt && this.cloudSignIn === cloudAttempt) this.cloudSignIn = null
       if (saved.oidc) void revokeOidc(url, saved.oidc, this.fetchFor(saved)).catch(() => {})
-      if (this.newBrowser === saved) this.newBrowser = null
       if (saved.method === 'browser') this.forgetBrowserSession(url, true)
       return { ok: false, error: t('Cancelled.') }
     }
     // The sign-in this one takes the place of (the same host signed in again, or Edit Connection's).
+    if (saved.method === 'browser') this.newBrowser = saved
     const displaced = this.deps.store.get?.(replacing ?? url)
     this.saved = saved
     this.setStatus({ ...this.identity(), phase: 'connecting' })
@@ -824,6 +843,8 @@ export class Connection {
    */
   private forgetBrowserSession(url: string, keepIfSaved = false): void {
     const origin = new URL(url).origin
+    // A late failure must leave a new sign-in window at the same origin alone.
+    if (keepIfSaved && this.browserSignIn && this.signingIn?.browserOrigin === origin) return
     const inUse = this.hosts().some(h => h.method === 'browser' && new URL(h.url).origin === origin && (keepIfSaved || h.url !== url))
     if (!inUse) this.deps.forgetBrowser?.(url)
   }
@@ -1905,7 +1926,9 @@ export class Connection {
   private keepCookies(saved: SavedConnection, jar: CookieJar): void {
     if (cookieHeader(jar) === cookieHeader(saved.cookies ?? {})) return
     saved.cookies = jar
-    if (this.saved !== saved) return
+    // The first browser dial may renew cookies. Only commit them with
+    // the sign-in, even if the address already has a saved login.
+    if (this.saved !== saved || saved === this.newBrowser) return
     if (this.deps.store.update) this.deps.store.update(saved)
     else if (this.deps.store.load()) this.deps.store.save(saved)
   }

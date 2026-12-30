@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'react'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { spokenBrief } from '../src/renderer/src/state/callBrief'
 import { lastFailureOf, settledReplyOf } from '../src/renderer/src/state/transcriptReads'
 import { addPendingUser, applyEvent } from '../src/renderer/src/state/transcript'
 import { ClassicCall, FakeHermes, Speaker, fakeMic, now } from './classicCallRig'
@@ -263,6 +264,75 @@ it.each(['interrupted', 'error'])('a turn that ends %s stops being said', async 
   expect(Math.max(...speaker.heard.map(piece => piece.to))).toBeLessThanOrEqual(at)
   expect(hermes.recordings).toEqual([])
   expect(call.problem).toBe(status === 'error' ? 'The provider went away.' : null)
+  expect(call.status).toBe('Listening')
+})
+
+it.each(['no route', 'fallback', 'computer', 'server'] as const)(
+  'never hands a failed partial answer to %s playback and listens for the next request',
+  async output => {
+    if (output === 'computer' || output === 'server') seam.output = output
+    else hermes.mode = output
+    await start()
+    await call.say('check my backup')
+    const partial = 'The backup has been scheduled. I still need to'
+    await call.write(partial)
+    if (output === 'fallback') {
+      // Refuse before the turn ends. A refusal after the end wouldn't exercise this path.
+      hermes.sockets[0]!.tell({ type: 'fallback', error: 'No voice.' })
+      await call.wait(100)
+    }
+    expect(speaker.heard).toEqual([])
+    call.event('message.complete', { status: 'error', error: 'Storage unavailable.' })
+    expect(call.chat.turnEnd).toBe('cut')
+    expect(settledReplyOf(call.chat.items)).toBe(partial)
+    await call.wait(5000)
+    expect({ recordings: hermes.recordings, local: seam.here, heard: speaker.words, problem: call.problem }).toEqual({
+      recordings: [], local: [], heard: '', problem: 'Storage unavailable.'
+    })
+    expect(call.status).toBe('Listening')
+    expect(mic.start).toHaveBeenCalledTimes(2)
+    expect(mic.stop).toHaveBeenCalledTimes(1)
+
+    await call.say('what time is it?')
+    const reply = 'It is noon.'
+    call.event('message.complete', { status: 'complete', text: reply })
+    await call.wait(3000)
+    expect([...seam.here, speaker.words].filter(Boolean)).toEqual([reply])
+    expect(call.problem).toBeNull()
+    expect(call.status).toBe('Listening')
+  }
+)
+
+it.each(['no route', 'computer', 'server'] as const)('Interrupt during Thinking suppresses the cut reply (%s)', async output => {
+  if (output === 'no route') hermes.mode = output
+  else seam.output = output
+  await start()
+  await call.say('check my backup')
+  await call.write('The backup started an hour ago. One file')
+  expect(call.status).toBe('Thinking…')
+  await call.press('Interrupt')
+  expect(call.stops).toBe(1)
+  call.event('message.complete', { status: 'interrupted' })
+  await call.wait(5000)
+  expect(hermes.recordings).toEqual([])
+  expect(seam.here).toEqual([])
+  expect(speaker.heard).toEqual([])
+  expect(call.problem).toBeNull()
+  expect(call.status).toBe('Listening')
+  expect(mic.start).toHaveBeenCalledTimes(2)
+})
+
+it('keeps an incoming approval brief separate from a failed reply running when the call opened', async () => {
+  const brief = { kind: 'approval', title: 'Backup', reason: 'May I start the backup?', name: 'Furina' }
+  call = new ClassicCall(VoiceCall, mic, settledReplyOf, lastFailureOf, { brief })
+  call.chat = addPendingUser(call.chat, 'typed before')
+  call.chat = applyEvent(call.chat, { type: 'message.start', payload: {} })
+  call.draw()
+  await call.write('The backup has started.')
+  call.event('message.complete', { status: 'error', error: 'Storage unavailable.' })
+  await call.wait(10_000)
+  expect(speaker.words).toBe(spokenBrief(brief))
+  expect(call.problem).toBe('Storage unavailable.')
   expect(call.status).toBe('Listening')
 })
 

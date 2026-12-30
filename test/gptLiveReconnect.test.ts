@@ -452,6 +452,32 @@ describe('a GPT-Live call that drops (issue 3874)', () => {
     act(() => root.unmount())
   })
 
+  it('rejoins and passes on a waiting question once even if the gap recording cannot be read', async () => {
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder)
+    const { root, props } = await startCall()
+    const read = vi.spyOn(Blob.prototype, 'arrayBuffer').mockRejectedValueOnce(new DOMException('Read failed', 'NotReadableError'))
+    try {
+      deliver(channels[0]!, { type: 'session.started' })
+      fail(peers[0]!)
+      const request = { id: 'r1', method: 'approval', sessionId: 's1', params: { description: 'Review the demo' }, receivedAt: 1 }
+      act(() => root.render(createElement(GptLiveCallRef.current as never, { ...props, requests: [request] })))
+      await nextSession()
+      deliver(channels[1]!, { type: 'session.started' })
+      for (let i = 0; i < 6; i++) await settle()
+      expect(read).toHaveBeenCalledOnce()
+      expect(transcribed).toEqual([])
+      const sent = said(channels[1]!).join('\n')
+      expect(sent).toContain("you're back")
+      expect(sent.split('Review the demo')).toHaveLength(2)
+      expect(sent.indexOf('Review the demo')).toBeGreaterThan(sent.indexOf("you're back"))
+      expect(sent).not.toContain('While the connection was down')
+    } finally {
+      read.mockRestore()
+      act(() => root.unmount())
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('gives the new session what came in for the model while the call was down', async () => {
     const { host, root, props } = await startCall()
     deliver(channels[0]!, { type: 'session.started' })
