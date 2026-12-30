@@ -102,8 +102,8 @@ interface Props {
   sideChatId?: string | null
   /** The chat the call's requests run in: its side chat once that is made (null before), else the chat. */
   requestChatId?: string | null
-  /** Sends a request as the chat's next message. */
-  onSay: (text: string) => Promise<boolean>
+  /** Sends a request as the chat's next message; `contextLeft` is called when the words went without the context sent with them. */
+  onSay: (text: string, contextLeft?: () => void) => Promise<boolean>
   /** A reply is running in the chat. */
   running: boolean
   /** Counts the chat's finished turns: the next one after a send is its reply. */
@@ -292,7 +292,7 @@ export function GptLiveCall({
   // And those of them Hermes never got, for the next request.
   const kept = useRef(new KeptWords())
   // Requests for Hermes, one at a time in the chat.
-  const queue = useRef<{ id: string; request: string; refused: () => void }[]>([])
+  const queue = useRef<{ id: string; request: string; refused: () => void; leftBehind: () => void }[]>([])
   const active = useRef<{ id: string; from: number; at: number; started: boolean } | null>(null)
   /** The finished-turn count while a turn the call didn't start was running: until the count moves past it, that turn's end is still to be counted. */
   const uncounted = useRef<number | null>(null)
@@ -592,7 +592,7 @@ export function GptLiveCall({
     }, SEND_STALL_MS)
     void reportGptLiveAdmission(
       async () => {
-        const sent = await live.current.onSay(next.request)
+        const sent = await live.current.onSay(next.request, next.leftBehind)
         // The chat didn't take it, however late it says so: if they ask again, their words go too.
         if (sent === false) next.refused()
         return sent
@@ -812,7 +812,7 @@ export function GptLiveCall({
         })
         return
       }
-      queue.current.push({ id, request: text, refused })
+      queue.current.push({ id, request: text, refused, leftBehind })
       if (active.current || live.current.running) append(WAITING_FOR_CHAT, 'commentary', id)
       pump()
     }

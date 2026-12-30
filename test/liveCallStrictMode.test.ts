@@ -192,7 +192,7 @@ describe('a live call in a dev build (desktop#669)', () => {
       act(() => root.render(draw(false, 0, 'The earlier answer')))
       expect(onSay).not.toHaveBeenCalled()
       act(() => root.render(draw(false, 1, 'The earlier answer')))
-      expect(onSay).toHaveBeenCalledExactlyOnceWith('Check the calendar')
+      expect(onSay).toHaveBeenCalledExactlyOnceWith('Check the calendar', expect.any(Function))
       await settle()
       const told = () => gptSent.filter(text => text.includes('The earlier answer'))
       expect(told()).toEqual([])
@@ -239,7 +239,7 @@ describe('a live call in a dev build (desktop#669)', () => {
       act(() => { vi.advanceTimersByTime(1_499) })
       expect(onSay).not.toHaveBeenCalled()
       act(() => { vi.advanceTimersByTime(1) })
-      expect(onSay).toHaveBeenCalledExactlyOnceWith('Check the weather')
+      expect(onSay).toHaveBeenCalledExactlyOnceWith('Check the weather', expect.any(Function))
     } finally {
       vi.useRealTimers()
       act(() => root.unmount())

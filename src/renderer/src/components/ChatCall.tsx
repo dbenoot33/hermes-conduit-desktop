@@ -587,14 +587,15 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
   /**
    * A call's request to Hermes: the waiting picture goes with it, once. `intoChat` sends it into the
    * chat even while a side chat is on: what an earlier call left for the chat is the chat's, and a
-   * newer call's side chat must not take it.
+   * newer call's side chat must not take it. `contextLeft`: the words went, the context with them didn't.
    */
-  const sayToChat = async (words: string, fromCall: object, intoChat = false): Promise<boolean> => {
+  const sayToChat = async (words: string, fromCall: object, intoChat = false, contextLeft?: () => void): Promise<boolean> => {
     // A classic call kept with a workstream's chat sends its request into that workstream too.
     if (workstreamForChat(workNow.current, chatId)) {
       const routed = await sendToCallWorkstream(words)
       if (callSent.current !== fromCall) return false
       if (routed) {
+        if (routed.passedOn && routed.leftContext) contextLeft?.()
         // Classic hears the outcome from callSay; after-call sends are only told when something needs saying.
         if (!routed.passedOn || routed.message.startsWith(WORKSTREAM_CALL_UNKNOWN) || routed.leftPicture)
           tell(workstreamSpokenLine(routed))
@@ -869,7 +870,7 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
     const screen = asksConsent && isLive(callMode) ? (
       <ProviderConsentSheet mode={callMode} onAllow={() => setConsentGiven(n => n + 1)} onCancel={end} />
     ) : calling && callMode === 'gpt' ? (
-      <GptLiveCall key={callMode} host={host} memoryGrant={memoryGrant.current} {...live} onSay={words => sayToChat(words, callSent.current)} />
+      <GptLiveCall key={callMode} host={host} memoryGrant={memoryGrant.current} {...live} onSay={(words, contextLeft) => sayToChat(words, callSent.current, false, contextLeft)} />
     ) : calling && (callMode === 'gemini' || callMode === 'qwen') ? (
       <GeminiLiveCall key={callMode} {...live} provider={callMode} />
     ) : calling && callMode === 'grok' ? (

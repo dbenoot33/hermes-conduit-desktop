@@ -156,12 +156,12 @@ const appends = (channel: Channel, id: string) =>
       text: typeof m.content === 'string' ? m.content : ((m.content as { text?: string }[] | undefined)?.[0]?.text ?? '')
     }))
 
-async function startCall(onSay: (text: string) => unknown = () => {}) {
+async function startCall(onSay: (text: string, contextLeft?: () => void) => unknown = () => {}, more: Record<string, unknown> = {}) {
   const path = '../src/renderer/src/components/GptLiveCall'
   const mod = (await import(/* @vite-ignore */ path)) as { GptLiveCall: unknown }
   const host = document.createElement('div')
   const root = createRoot(host)
-  const props = { profile: 'default', chatId: 'c1', items: [], onSay, running: false, turnsDone: 0, lastReply: '', onEnd: () => {} }
+  const props = { profile: 'default', chatId: 'c1', items: [], onSay, running: false, turnsDone: 0, lastReply: '', onEnd: () => {}, ...more }
   act(() => root.render(createElement(mod.GptLiveCall as never, props)))
   for (let i = 0; i < 6; i++) await settle()
   return { host, root }
@@ -298,6 +298,65 @@ describe('words a GPT-Live delegation took without Hermes getting them', () => {
     const prompts = rpcCalls.filter(([method]) => method === 'prompt.submit').map(([, params]) => String(params.text))
     expect(prompts).toHaveLength(1)
     expect(prompts[0]).not.toContain('raised beds')
+    act(() => root.unmount())
+  })
+
+  it.each(['straight to the workstream', 'through the queue'])('wait for the next request when a workstream took only the answer, %s', async way => {
+    const asked: string[] = []
+    let alone = true
+    const direct = way === 'straight to the workstream'
+    const { root } = await startCall(
+      async (text, contextLeft) => {
+        asked.push(text)
+        if (alone) contextLeft?.()
+        return true
+      },
+      {
+        sendToCallWorkstream: async (text: string) => {
+          if (!direct) return null
+          asked.push(text)
+          return { message: 'Sent.', passedOn: true, ...(alone ? { leftContext: true } : {}) }
+        }
+      }
+    )
+    const channel = channels[0]!
+    const say = async (id: string, transcript: string, text = transcript) => {
+      deliver(channel, { type: 'turn.done', turn: { role: 'user', transcript } })
+      delegate(channel, id, text)
+      for (let i = 0; i < 6; i++) await settle()
+    }
+    deliver(channel, { type: 'session.started' })
+    await say('d1', 'The garden gets three raised beds.', 'Find chat: garden')
+    await say('d2', 'Use the second plan.')
+    alone = false
+    session = 's9'
+    // A job, which doesn't wait for the chat's reply.
+    await say('d3', 'In the background, write up the garden.')
+    const prompts = rpcCalls.filter(([method]) => method === 'prompt.submit').map(([, params]) => String(params.text))
+    const next = direct ? asked[1] : prompts[0]
+    expect(next).toContain('write up the garden.')
+    expect(next).toContain('User (handled separately): The garden gets three raised beds.')
+    expect(next).not.toContain('second plan')
+    act(() => root.unmount())
+  })
+
+  it('go with a retry when the chat turned the request down', async () => {
+    const asked: string[] = []
+    let answer: (sent: boolean) => void = () => {}
+    const { root } = await startCall(text => (asked.push(text), new Promise<boolean>(resolve => (answer = resolve))))
+    const channel = channels[0]!
+    const say = async (id: string, transcript: string) => {
+      deliver(channel, { type: 'turn.done', turn: { role: 'user', transcript } })
+      delegate(channel, id, transcript)
+      for (let i = 0; i < 6; i++) await settle()
+    }
+    deliver(channel, { type: 'session.started' })
+    await say('d1', 'Write up the pond with the wooden bridge.')
+    answer(false)
+    for (let i = 0; i < 6; i++) await settle()
+    await say('d2', 'Try that again.')
+    expect(asked).toHaveLength(2)
+    expect(asked[1]).toContain('User (handled separately): Write up the pond with the wooden bridge.')
     act(() => root.unmount())
   })
 
