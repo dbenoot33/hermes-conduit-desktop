@@ -1,5 +1,5 @@
 import { heldRequestAnswer } from './heldAnswer'
-import { CALL_CONTEXT_MARKER, carries, comparable } from './requestWords'
+import { CALL_CONTEXT_MARKER, HANDLED, carries, comparable } from './requestWords'
 
 /** A turn of the call: one object for as long as the call holds it. */
 export interface CallLine {
@@ -63,8 +63,6 @@ export class KeptWords {
     }
   }
 }
-
-const HANDLED = 'User (handled separately): '
 
 function compose(request: string, kept: string[], turns: CallLine[]): string {
   // The turns that are the request itself say nothing more.

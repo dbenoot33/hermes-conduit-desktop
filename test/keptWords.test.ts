@@ -112,5 +112,12 @@ describe('what a workstream takes', () => {
     expect(sent).toContain('Assistant: 199 ')
     expect(sent).not.toContain('Assistant: 0 ')
     expect(fitWorkstreamSend('Save it.')).toBe('Save it.')
+
+    // Words Hermes never got aren't pushed out by newer talk.
+    const unsent = 'User (handled separately): the raised beds'
+    const retry = fitWorkstreamSend(`Try again.${CALL_CONTEXT_MARKER}${[unsent, ...lines].join('\n')}\n`)
+    expect(retry.startsWith(`Try again.${CALL_CONTEXT_MARKER}${unsent}\n`)).toBe(true)
+    expect(retry.trim().endsWith(lines.at(-1)!)).toBe(true)
+    expect(new TextEncoder().encode(retry).length).toBeLessThan(16 * 1024)
   })
 })

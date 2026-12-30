@@ -8,7 +8,7 @@
  */
 import { t } from '../../../shared/i18n'
 import { GatewayError, gateway } from '../gateway'
-import { CALL_CONTEXT_MARKER } from './requestWords'
+import { CALL_CONTEXT_MARKER, HANDLED } from './requestWords'
 import { WORK, workPath, type WorkItem, type WorkSnapshot } from './work'
 
 export interface WorkstreamSendResult {
@@ -68,20 +68,28 @@ export function workstreamSendMayHaveLanded(error: unknown): boolean {
 /** The most a workstream's send takes, as JSON: its plugin reads 16 KB. */
 const WORKSTREAM_SEND_BYTES = 15_000
 
-/** `text` with its oldest context lines left out until a workstream takes it. */
+/**
+ * `text` with its oldest context lines left out until a workstream takes it. What the user said that Hermes may never
+ * have got goes in first (the phone's AppState.fittedToWorkstream).
+ */
 export function fitWorkstreamSend(text: string): string {
   const size = (value: string) => new TextEncoder().encode(JSON.stringify(value)).length
   const at = text.indexOf(CALL_CONTEXT_MARKER)
   if (at < 0) return text
   const words = text.slice(0, at)
   let room = WORKSTREAM_SEND_BYTES - size(words + CALL_CONTEXT_MARKER)
-  const kept: string[] = []
-  for (const line of text.slice(at + CALL_CONTEXT_MARKER.length).trim().split('\n').reverse()) {
-    room -= size(line)
-    if (room < 0) break
-    kept.unshift(line)
+  const lines = text.slice(at + CALL_CONTEXT_MARKER.length).trim().split('\n')
+  const kept = new Set<number>()
+  for (const handled of [true, false]) {
+    for (let index = lines.length - 1; index >= 0; index--) {
+      if (lines[index]!.startsWith(HANDLED) !== handled) continue
+      const cost = size(lines[index]!)
+      if (cost > room) break
+      room -= cost
+      kept.add(index)
+    }
   }
-  return kept.length ? `${words}${CALL_CONTEXT_MARKER}${kept.join('\n')}\n` : words
+  return kept.size ? `${words}${CALL_CONTEXT_MARKER}${lines.filter((_, index) => kept.has(index)).join('\n')}\n` : words
 }
 
 /** Sends `text` into the workstream `ref`, after the phone's workstreamCallSent/Unknown/LeftPicture answers. */

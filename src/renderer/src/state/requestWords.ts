@@ -94,6 +94,9 @@ export function withUserWords(said: string[], request: string): string {
 export const CALL_CONTEXT_MARKER =
   '\n\n[Recent voice conversation, for context only. Do just the request above: earlier requests marked "handled separately" were passed on before (to a job, the chat, or an answer, or turned down), so skip them unless the request above asks for them.]\n'
 
+/** Before a line of that block the user said to an earlier request, or that Hermes never got. */
+export const HANDLED = 'User (handled separately): '
+
 /** The request as the model wrote it, without the user's words: a job's title reads only this. */
 export function modelWords(request: string): string {
   const ends = [request.indexOf(REQUEST_WORDS_MARKER), request.indexOf(CALL_CONTEXT_MARKER), request.indexOf(ASKED_ANSWER_LEAD)].filter(at => at >= 0)
