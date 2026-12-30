@@ -9,6 +9,8 @@ export interface ModelProviderRow {
   slug: string
   name: string
   models?: string[]
+  /** Names to show for some of `models`, by id, when Hermes sends them; the id stays what is picked and saved. */
+  model_displays?: Record<string, string> | null
   is_current?: boolean | null
   unavailable_models?: string[] | null
   /** False for a provider listed with a sign-in that no longer works. */
@@ -196,13 +198,26 @@ export function runnableModels(provider: ModelProviderRow): string[] {
   return (provider.models ?? []).filter(model => !unavailable.has(model))
 }
 
+/** The name Hermes sent for a model of its provider's row, or ''. */
+export function sentModelName(provider: ModelProviderRow | undefined, model: string): string {
+  const label = provider?.model_displays?.[model]
+  return typeof label === 'string' ? label.trim() : ''
+}
+
+/** What a model is shown as on its provider's row: the name Hermes sent, or its id where there is none or it is also the name or id of another model the lists show. A model `hidden` with Edit shows as its id, so its name takes none from one that's shown, but its id does. */
+export function modelName(provider: ModelProviderRow | undefined, model: string, hidden: (model: string) => boolean = () => false): string {
+  const name = sentModelName(provider, model)
+  const shared = !!name && !!provider && runnableModels(provider).some(other => other !== model && (other === name || (sentModelName(provider, other) === name && (!hidden(other) || hidden(model)))))
+  return name && !shared ? name : model
+}
+
 export function groupModels(providers: ModelProviderRow[], query: string): { slug: string; name: string; models: string[] }[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
   const groups: { slug: string; name: string; models: string[] }[] = []
   for (const provider of providers) {
     const models = runnableModels(provider)
     const label = `${provider.name} ${provider.slug}`.toLowerCase()
-    const matches = words.length ? models.filter(m => words.every(w => label.includes(w) || m.toLowerCase().includes(w))) : models
+    const matches = words.length ? models.filter(m => words.every(w => label.includes(w) || m.toLowerCase().includes(w) || sentModelName(provider, m).toLowerCase().includes(w))) : models
     if (matches.length) groups.push({ slug: provider.slug, name: provider.name || provider.slug, models: matches })
   }
   return groups
