@@ -200,3 +200,26 @@ it('does not sign in after the connection screen unmounts', async () => {
   await act(async () => finish(open))
   expect(signIn).not.toHaveBeenCalled()
 })
+
+it.each([['password', 'input[type=password]'], ['token', 'input']] as const)('forgets a typed %s when the next address is another dashboard, and keeps it for the same one', async (method, field) => {
+  const { probe } = mount()
+  const secret = () => container.querySelector<HTMLInputElement>(field)!
+  probe.mockImplementation(async address => ({ ok: true, url: address, methods: [method] }))
+  typeAddress(first)
+  await click('Continue')
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(secret(), 'hunter2')
+    secret().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await click('Use a different address')
+  await click('Continue')
+  expect(secret().value).toBe('hunter2')
+  await click('Use a different address')
+  typeAddress(second)
+  await click('Continue')
+  expect(secret().value).toBe('')
+  await click('Use a different address')
+  typeAddress(first)
+  await click('Continue')
+  expect(secret().value).toBe('')
+})

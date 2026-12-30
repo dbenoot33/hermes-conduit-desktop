@@ -76,6 +76,8 @@ export function SignIn({
   const probeNumber = useRef(0)
   useLayoutEffect(() => () => { probeNumber.current++ }, [])
   const attempt = useRef(0)
+  /** The dashboard the password and token on the sign-in form were typed for. */
+  const typedFor = useRef<string | null>(null)
   useMouseBack(busy ? undefined : onCancel)
   const [error, setError] = useState<string | null>(notice ?? null)
   /** Repair's address saved as another dashboard: Switch goes there. */
@@ -153,6 +155,12 @@ export function SignIn({
       setSignInPage(probe.browser ?? null)
       return
     }
+    // What was typed for one dashboard is never sent to another, as on the phone.
+    if (typedFor.current !== null && typedFor.current !== probe.url) {
+      setPassword('')
+      setToken('')
+    }
+    typedFor.current = probe.url
     setCloudAt(null)
     if (probe.methods.includes('oidc')) void cloudAgentAt(probe.url, check)
     setUrl(probe.url)
