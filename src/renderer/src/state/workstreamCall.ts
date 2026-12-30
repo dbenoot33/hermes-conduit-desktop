@@ -17,6 +17,8 @@ export interface WorkstreamSendResult {
   passedOn: boolean
   /** A picture waiting on the call couldn't go in (only known when it went). */
   leftPicture?: boolean
+  /** The words went alone, as the answer to its question: what the call sent with them for context stayed behind. */
+  leftContext?: boolean
 }
 
 export const WORKSTREAM_CALL_SENT =

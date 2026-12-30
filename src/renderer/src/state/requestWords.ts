@@ -90,9 +90,13 @@ export function withUserWords(said: string[], request: string): string {
   return request + REQUEST_WORDS_MARKER + lines.join('\n')
 }
 
+/** Before a GPT-Live call's earlier words, sent for context. The phone's GPTLiveConversationController.delegationContextMarker. */
+export const CALL_CONTEXT_MARKER =
+  '\n\n[Recent voice conversation, for context only. Do just the request above: earlier requests marked "handled separately" were passed on before (to a job, the chat, or an answer, or turned down), so skip them unless the request above asks for them.]\n'
+
 /** The request as the model wrote it, without the user's words: a job's title reads only this. */
 export function modelWords(request: string): string {
-  const ends = [request.indexOf(REQUEST_WORDS_MARKER), request.indexOf(ASKED_ANSWER_LEAD)].filter(at => at >= 0)
+  const ends = [request.indexOf(REQUEST_WORDS_MARKER), request.indexOf(CALL_CONTEXT_MARKER), request.indexOf(ASKED_ANSWER_LEAD)].filter(at => at >= 0)
   return ends.length ? request.slice(0, Math.min(...ends)) : request
 }
 

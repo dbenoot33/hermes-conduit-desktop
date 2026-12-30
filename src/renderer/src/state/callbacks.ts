@@ -12,6 +12,7 @@
  */
 import { gateway, GatewayError } from '../gateway'
 import { jobTitle, type VoiceJob } from './voiceJobs'
+import { modelWords } from './requestWords'
 import { STATUS_PATH, pluginStatus, serves } from './plugin'
 
 const withProfile = (path: string, profile?: string) => (profile && profile !== 'default' ? `${path}?profile=${encodeURIComponent(profile)}` : path)
@@ -312,7 +313,7 @@ export function markedMessage(titles: string[], later: 'none' | 'next' | 'all'):
 /** A request in the chat on screen, while Hermes works on it. */
 export const chatWork = (sessionId: string | null | undefined, request: string, sentAt: number): CallWork => ({
   key: `chat-${sentAt}`,
-  title: jobTitle(request),
+  title: jobTitle(modelWords(request)),
   sessionId: sessionId ?? undefined,
   running: true,
   sentAt
