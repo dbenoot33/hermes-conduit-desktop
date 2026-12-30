@@ -85790,5 +85790,35 @@
     "tr": "Yeni mesajlar denetlenemedi",
     "zh-Hans": "无法检查新消息",
     "zh-Hant": "無法檢查新訊息"
+  },
+  "Moved to background": {
+    "de": "In den Hintergrund verschoben",
+    "es": "Pasó a segundo plano",
+    "fr": "Passé en arrière-plan",
+    "id": "Dipindahkan ke latar belakang",
+    "it": "Spostato in background",
+    "ja": "バックグラウンドに移動",
+    "ko": "백그라운드로 이동됨",
+    "pl": "Przeniesiono w tło",
+    "pt-BR": "Movido para segundo plano",
+    "ru": "Перемещено в фон",
+    "tr": "Arka plana taşındı",
+    "zh-Hans": "已移至后台",
+    "zh-Hant": "已移至背景"
+  },
+  "up to {time}": {
+    "de": "bis zu {time}",
+    "es": "hasta {time}",
+    "fr": "jusqu’à {time}",
+    "id": "hingga {time}",
+    "it": "fino a {time}",
+    "ja": "最長 {time}",
+    "ko": "최대 {time}",
+    "pl": "do {time}",
+    "pt-BR": "até {time}",
+    "ru": "до {time}",
+    "tr": "en fazla {time}",
+    "zh-Hans": "最长 {time}",
+    "zh-Hant": "最長 {time}"
   }
 }

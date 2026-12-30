@@ -5,7 +5,7 @@
  */
 
 export type TurnStep =
-  | { kind: 'tool'; name: string; context?: string; args?: unknown; result: unknown; summary?: string; ms?: number }
+  | { kind: 'tool'; name: string; context?: string; args?: unknown; result: unknown; summary?: string; ms?: number; /** What it reports on the way, spread over its time. */ progress?: string[] }
   | { kind: 'think'; text: string }
   | { kind: 'say'; text: string }
 
@@ -46,6 +46,16 @@ const SCRIPTS: Script[] = [
   {
     match: /\b(thanks|thank you|that's all|bye)\b/i,
     steps: () => [{ kind: 'say', text: "You're welcome. Talk soon!" }]
+  },
+  // A command that moves on by itself, then a wait with a known length and a tool that says how far it is: the step's label and its bars (issue 2690).
+  {
+    match: /\b(wait|keep an eye|check back)\b/i,
+    steps: () => [
+      { kind: 'tool', name: 'terminal', context: 'pnpm build', args: { command: 'pnpm build', timeout: 300 }, result: { status: 'yielded_to_background', session_id: 'proc_demo', exit_code: null, output: '' }, ms: 900 },
+      { kind: 'tool', name: 'process_manage', context: 'wait proc_demo', args: { action: 'wait', session_id: 'proc_demo', timeout: 20 }, result: { status: 'exited', exit_code: 0, output: 'Built in 12s' }, ms: 12000 },
+      { kind: 'tool', name: 'mcp_images_upscale', context: '4 pictures', args: { count: 4 }, result: 'Done', ms: 8000, progress: ['Picture 1 of 4', 'Picture 2 of 4', 'Picture 3 of 4', 'Picture 4 of 4'] },
+      { kind: 'say', text: 'The build finished in 12 seconds, with no errors.' }
+    ]
   },
   // Before the trip: "Compare three laptops for travel" is a comparison.
   {

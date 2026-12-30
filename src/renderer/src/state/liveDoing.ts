@@ -1,5 +1,6 @@
 import { t } from '../../../shared/i18n'
 import type { OrbState } from '../vendor/thinking-orbs/engine.js'
+import type { StepLimit } from './stepLimit'
 import type { ToolItem, TranscriptItem } from './transcript'
 
 /** "terminal" → "Ran a command", the way the phone names its tool steps. */
@@ -59,6 +60,30 @@ export function liveDoing(items: readonly TranscriptItem[], status?: string | nu
     if (item.kind === 'tool' && item.status === 'running' && !item.board) return toolItemTitle(item)
     if (item.kind === 'thinking' && item.streaming) return t('Thinking…')
     if (item.kind === 'assistant' && item.streaming) return null
+  }
+  return null
+}
+
+/** What the bar of a running step is drawn from: its own word on how far it is, else the longest it can last. */
+export interface LiveBar {
+  since?: number
+  limit?: StepLimit
+  fraction?: number
+}
+
+export const stepBar = (item: ToolItem): LiveBar | null =>
+  item.status !== 'running' ? null
+  : item.progress?.fraction !== undefined ? { fraction: item.progress.fraction }
+  : item.limit && item.at != null ? { since: item.at, limit: item.limit }
+  : null
+
+/** The bar of the running step that line names, for the line to draw too. */
+export function liveBar(items: readonly TranscriptItem[], status?: string | null): LiveBar | null {
+  if (status) return null
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!
+    if (item.kind === 'tool' && item.status === 'running' && !item.board) return stepBar(item)
+    if (item.kind === 'user' || ((item.kind === 'thinking' || item.kind === 'assistant') && item.streaming)) return null
   }
   return null
 }
