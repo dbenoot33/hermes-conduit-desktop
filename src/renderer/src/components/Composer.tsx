@@ -1233,9 +1233,11 @@ export function Composer({
   /**
    * The recording as a voice message: the audio as a file, and what Hermes heard as the prompt. It goes to this chat as
    * Send is clicked, with the words following once Hermes has heard them, so a chat opened meanwhile never gets it.
-   * With a reply running, During a response decides, as for typed words (useChat.ts send).
+   * With a reply running, During a response decides, as for typed words (useChat.ts send). The files attached here go
+   * with it, as they do with typed words (hermes-conduit 5631).
    */
   async function sendVoice() {
+    const files = attachments
     const recording = await recorder.stop()
     if (!recording) return
     setTranscribing(true)
@@ -1281,7 +1283,8 @@ export function Composer({
           .then(settle)
       }
       wordsOut = true
-      const went = Promise.resolve(onSend(voicePromptText(recording.duration, ''), [file], { voiceWords: { seconds: recording.duration, words, arrival: { live, hear, wrote: settle } } })).then(
+      setAttachments(current => current.filter(a => !files.includes(a)))
+      const went = Promise.resolve(onSend(voicePromptText(recording.duration, ''), [file, ...files], { voiceWords: { seconds: recording.duration, words, arrival: { live, hear, wrote: settle } } })).then(
         outcome => !sendDidNotGo(outcome),
         error => {
           console.error('[composer] a voice message’s send failed', error)
@@ -1300,7 +1303,7 @@ export function Composer({
         const noted = noteSent(out.key, heard)
         const sent = await went
         if (noted && !sent) forgetSent(out.key, heard)
-        if (!sent) composerDrafts.giveBack(out.key, { text: heard, attachments: [file], quotes: [] })
+        if (!sent) composerDrafts.giveBack(out.key, { text: heard, attachments: [file, ...files], quotes: [] })
         outSends.current.delete(out)
       })
       setNotice(null)

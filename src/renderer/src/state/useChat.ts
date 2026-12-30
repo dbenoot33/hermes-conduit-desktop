@@ -1485,10 +1485,11 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           lostRows(queueRef.current).length > 0
         // A voice message goes up once, and Hermes writes its words and sends it (voiceArrival.ts): this computer may
         // sleep, or show another chat, by then. Words Hermes heard live are here already and go as they are. A
-        // dashboard that can't, and a message Hermes didn't send, get it as before, the recording already there.
+        // dashboard that can't, and a message Hermes didn't send, get it as before, the recording already there. So does
+        // one with other files along (hermes-conduit 5631): Hermes sends the recording alone.
         const arrival = options.voiceWords?.arrival
         if (options.voiceWords && arrival) {
-          const onArrival = !options.takeOver && !lostRows(queueRef.current).length && (await pluginServes(VOICE_MESSAGES_CAPABILITY, host))
+          const onArrival = attachments.length === 1 && !options.takeOver && !lostRows(queueRef.current).length && (await pluginServes(VOICE_MESSAGES_CAPABILITY, host))
           if (onArrival && !(await arrival.live)) {
             const mode = options.busyMode ?? profileBusyMode(path => sendHttp('GET', path), profile)
             uploaded = await upload()
@@ -1525,10 +1526,10 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           arrival.hear()
         }
         // A voice message into a running reply goes by During a response, as typed words do (hermes-conduit 5246):
-        // Steer and Interrupt take text alone, so the words go without the audio. With Queue, with nothing heard, or
-        // where the reply can't take it, the recording goes as a turn of its own below.
+        // Steer and Interrupt take text alone, so the words go without the audio. With Queue, with nothing heard, with
+        // other files along, or where the reply can't take it, the recording goes as a turn of its own below.
         let replyEnded = false
-        if (options.voiceWords && hadInFlightTurn && !createdStoredId && !lostRows(queueRef.current).length) {
+        if (options.voiceWords && attachments.length === 1 && hadInFlightTurn && !createdStoredId && !lostRows(queueRef.current).length) {
           const read = (path: string) => sendHttp('GET', path)
           const mode = options.busyMode ?? (await profileBusyMode(read, profile))
           const heard = mode === 'queue' ? '' : (await options.voiceWords.words.catch(() => '')).trim()

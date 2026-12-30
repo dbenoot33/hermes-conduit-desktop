@@ -26,6 +26,8 @@ import { IPhoneAppCard, IPhoneAppPanel, SignInYourIphone } from './components/IP
 import { useOfferIphone } from './state/useOfferIphone'
 import { PROFILE_COLUMN_WIDTH } from './components/ProfileColumn'
 import { ProfileSwitchSetting } from './components/ProfileMenu'
+import { GroupChatsSetting } from './components/GroupChatsSetting'
+import { groupChatsShownReader } from './state/groupChatsShown'
 import { useProfileSwitch } from './state/profileColumn'
 import { SettingsProfilePicker, settingsProfileTile } from './components/SettingsProfile'
 import { forgetBotBackground, showBackgroundOf } from './state/background'
@@ -1287,12 +1289,17 @@ function Shell({
     const bot = chatProfileRef.current ? null : soleBotInAll(roster.bots, readLeftOut())
     if (bot) setSelected(s => draftTakesBot(s, draft, bot, draftSent.current))
   }, [roster.bots])
-  // The phone's tab layout, kept for this dashboard's next launch (not this one: the page is already open).
+  // The phone's tab layout, kept for this dashboard's next launch (not this one: the page is already open), and
+  // whether Chats lists the group chats.
   useEffect(() => {
     if (!connected || !status.url) return
     const host = status.url
+    const keepGroupChats = groupChatsShownReader(host)
     prefsHttp('GET', PREFS_PATH).then(
-      response => keepTabs(host, syncedTabs(response)),
+      response => {
+        keepTabs(host, syncedTabs(response))
+        keepGroupChats(response)
+      },
       () => undefined
     )
   }, [connected, status.url])
@@ -4976,7 +4983,7 @@ function Shell({
     setOpenRoom(null)
     setSection('room')
   }
-  // Group chats over the chat list's chats (desktop#2649): the Bots list's, opened with this list still beside them.
+  // Group chats in the chat list (desktop#2649): the Bots list's, opened with this list still beside them.
   const chatsGroups: ChatsGroupsSource = {
     groups: useMemo(
       () => listedGroups(statusUrl, { rooms: orderedRooms ?? [], copies: groupChats.copies, before: groupChats.before, after: groupChats.after }, { unread: roomFaceUnread, waiting: copiesWaiting }),
@@ -6913,6 +6920,7 @@ function Settings({
       frame(<>
         <AppearancePage host={status.url ?? ''} bot={pulseBots.find(b => b.name === profile) ?? null} bots={pulseBots} onBack={() => setPage('main')} onOpensOn={onOpensOn} opensHere={opensHere} personPicture={personPicture}>
           <ProfileSwitchSetting />
+          {status.url ? <GroupChatsSetting host={status.url} /> : null}
           <section className="pset-section">
             <h2 data-setting="appearance.language">{t('Language')}</h2>
             <Select

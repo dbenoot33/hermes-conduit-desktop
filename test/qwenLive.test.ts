@@ -245,8 +245,10 @@ describe('Qwen Live on a Bailian Token Plan', () => {
       tokenPlan: true
     })
     expect(mintedSocket({ ...PLAN_TOKEN, token: 'st-plan' })).toMatchObject({ ok: true, tokenPlan: true, headers: { Authorization: 'Bearer st-plan' } })
+    expect(mintedSocket({ ...PLAN_TOKEN, token: 'sk-spd-team' })).toMatchObject({ ok: true, headers: { Authorization: 'Bearer sk-spd-team' } })
     const invalid = { ok: false, error: 'Invalid Qwen Live credential.' }
     expect(mintedSocket({ ...QWEN_TOKEN, token: 'sk-sp-plan' })).toEqual(invalid)
+    expect(mintedSocket({ ...QWEN_TOKEN, token: 'sk-spd-team' })).toEqual(invalid)
     expect(mintedSocket({ ...PLAN_TOKEN, token: 'sk-other' })).toEqual(invalid)
   })
 

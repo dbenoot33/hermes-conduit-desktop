@@ -1317,8 +1317,10 @@ export const LIVE_TOKEN_PATHS = ['/api/plugins/conduit_push/gemini-live/token', 
 
 /** Alibaba Cloud's realtime hosts, the only ones a Qwen Live credential is sent to (the phone's QwenLiveSocket.request). */
 const QWEN_HOSTS = ['.cn-beijing.maas.aliyuncs.com', '.ap-southeast-1.maas.aliyuncs.com']
-/** The Bailian (百炼) Token Plan's realtime host: the only one its plan key (`sk-sp-…`) is sent to. */
+/** The Bailian (百炼) Token Plan's realtime host: the only one its plan key is sent to. */
 export const QWEN_TOKEN_PLAN_HOST = 'token-plan.cn-beijing.maas.aliyuncs.com'
+/** How a plan key starts: a personal plan's, and a team's (hermes-conduit issue 5664). */
+const QWEN_PLAN_KEYS = ['sk-sp-', 'sk-spd-']
 
 export type MintedSocket =
   | { ok: true; url: string; headers?: Record<string, string>; model: string | null; voice: string | null; tokenPlan?: boolean }
@@ -1329,7 +1331,7 @@ export type MintedSocket =
  * `websocket_url` (wss only) with the single-use token as `access_token`;
  * Qwen's on Alibaba Cloud's realtime path, with the temporary key (`st-…`)
  * in the upgrade's Authorization header. On the Bailian Token Plan's host,
- * when the plan mints no temporary key, the plan key (`sk-sp-…`) itself, for
+ * when the plan mints no temporary key, the plan key itself (`sk-sp-…`, a team's `sk-spd-…`), for
  * that host alone (Eric's ruling, 2026-12-16).
  */
 export function mintedSocket(response: unknown): MintedSocket {
@@ -1347,7 +1349,7 @@ export function mintedSocket(response: unknown): MintedSocket {
   if (r.provider === 'qwen') {
     const host = url.hostname.toLowerCase()
     const tokenPlan = host === QWEN_TOKEN_PLAN_HOST
-    const credential = token.startsWith('st-') || (tokenPlan && token.startsWith('sk-sp-'))
+    const credential = token.startsWith('st-') || (tokenPlan && QWEN_PLAN_KEYS.some(prefix => token.startsWith(prefix)))
     if (!credential || !QWEN_HOSTS.some(suffix => host.endsWith(suffix)) || url.pathname !== '/api-ws/v1/realtime')
       return { ok: false, error: 'Invalid Qwen Live credential.' }
     return { ok: true, url: url.toString(), headers: { Authorization: `Bearer ${token}` }, model: text(r.model), voice: text(r.voice), tokenPlan }

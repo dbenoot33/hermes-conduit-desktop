@@ -1,7 +1,7 @@
 import { searchFold } from '../state/searchFold'
 import { glyphs } from '../state/shortcuts'
 import { opensInTab } from '../state/workspaceTabs'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { closestCenter } from '@dnd-kit/core'
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { DragArea, onlyVertical, reorderedIds, useSortableItem } from './Sortable'
@@ -38,7 +38,8 @@ import { hiddenSourcesReader, offeredSources, writeHiddenSources } from '../stat
 import { inListScope, listHides, noteListHidingChanged } from '../state/listedChats'
 import type { Project } from '../state/projects'
 import { ChatsGroups, type ChatsGroupsSource } from './ChatsGroups'
-import { GROUPS_KEY, groupsInView } from '../state/chatsGroups'
+import { useGroupChatsShown } from '../state/groupChatsShown'
+import { GROUPS_KEY, groupsInView, groupsPlace } from '../state/chatsGroups'
 import { ProfileColumn } from './ProfileColumn'
 import { ProfileMenu } from './ProfileMenu'
 import { useProfileSwitch } from '../state/profileColumn'
@@ -888,10 +889,34 @@ export function ChatList({
     }
     return { unread, waits }
   }, [rows, waitingIds, marks])
-  // Group chats, over the chats: what the filters and the search leave of them.
+  // Group chats: what the filters, the search and Settings leave of them.
+  const groupsHidden = !useGroupChatsShown(searchScope)
   const groupsUnder = (filters: ChatFilterKey[], words: string) =>
-    groups && !(words && exact) ? groupsInView(groups.groups, { here: searchScope, profile, otherHost: otherProfile?.host, filters, query: words, openKey: groups.openKey }) : []
+    groups && !(words && exact) ? groupsInView(groups.groups, { here: searchScope, profile, otherHost: otherProfile?.host, filters, query: words, openKey: groups.openKey, hidden: groupsHidden }) : []
   const shownGroups = groupsUnder(otherProfile ? [] : active, trimmed)
+  const groupsAt = groupsPlace(sections, grouped)
+  const groupsSection = shownGroups.length ? (
+      <ChatsGroups
+        source={groups!}
+        groups={shownGroups}
+        bots={bots ?? []}
+        badgeFor={badgeFor}
+        closed={sectionFolded(GROUPS_KEY, closedSections, !!trimmed || looksUp)}
+        onToggle={() => toggleSection(GROUPS_KEY)}
+        showsAll={showingAll.has(GROUPS_KEY)}
+        onShowAll={
+          trimmed || looksUp
+            ? undefined
+            : all =>
+                setShowingAll(current => {
+                  const next = new Set(current)
+                  if (all) next.add(GROUPS_KEY)
+                  else next.delete(GROUPS_KEY)
+                  return next
+                })
+        }
+      />
+    ) : null
   // The Filter menu's counts: each choice beside the other groups' choices, alone in its own (the phone's facet).
   const choice = (key: ChatFilterKey, label: string): FilterChoice => ({
     key,
@@ -1277,28 +1302,6 @@ export function ChatList({
                 : t('Hermes couldn’t read {profile}’s chats.', { profile: u.profile })}
           </div>
         ))}
-        {shownGroups.length ? (
-          <ChatsGroups
-            source={groups!}
-            groups={shownGroups}
-            bots={bots ?? []}
-            badgeFor={badgeFor}
-            closed={sectionFolded(GROUPS_KEY, closedSections, !!trimmed || looksUp)}
-            onToggle={() => toggleSection(GROUPS_KEY)}
-            showsAll={showingAll.has(GROUPS_KEY)}
-            onShowAll={
-              trimmed || looksUp
-                ? undefined
-                : all =>
-                    setShowingAll(current => {
-                      const next = new Set(current)
-                      if (all) next.add(GROUPS_KEY)
-                      else next.delete(GROUPS_KEY)
-                      return next
-                    })
-            }
-          />
-        ) : null}
         {rows && sections.length === 0 && !(looksUp && shownGroups.length) && !query.trim() && !error && !(explained && emptyFilter === null) ? (
           <div className="empty">
             {hidesEverything && hiddenProjects.size && hiddenSources.size
@@ -1358,8 +1361,10 @@ export function ChatList({
           }}
           onDragCancel={() => setDragging(null)}
         >
-        {sections.map(section => (
-          <SortableContext key={sectionKey(section)} items={canReorder ? section.rows.filter(r => r.pinned).map(rowKey) : []} strategy={verticalListSortingStrategy}>
+        {groupsAt < 0 ? groupsSection : null}
+        {sections.map((section, at) => (
+          <Fragment key={sectionKey(section)}>
+          <SortableContext items={canReorder ? section.rows.filter(r => r.pinned).map(rowKey) : []} strategy={verticalListSortingStrategy}>
           <div role="group" aria-label={section.title}>
             {(() => {
               const closed = sectionClosed(section)
@@ -1523,6 +1528,8 @@ export function ChatList({
             ) : null}
           </div>
           </SortableContext>
+          {at === groupsAt ? groupsSection : null}
+          </Fragment>
         ))}
         </DragArea>
         {query.trim() && (contentMatches.length || content.searching) ? (

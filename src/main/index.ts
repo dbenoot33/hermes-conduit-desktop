@@ -1080,6 +1080,7 @@ const keptHosts: KeptHosts = new KeptHosts({
   store: hostStore,
   cloudGrant,
   createSocket,
+  appVersion: app.getVersion(),
   windowed: () => [...dashboardBrowsers.keys()],
   onChange: hosts => {
     for (const window of BrowserWindow.getAllWindows()) {
@@ -1128,6 +1129,7 @@ const connection = new Connection({
   // A dashboard removed from this computer takes its bots' browsers with it: signed out, storage emptied (desktop#1202).
   forgetBrowsers: url => sharedBrowser.browser.forgetHost(url).catch(() => undefined),
   createSocket,
+  appVersion: app.getVersion(),
   onStatus: status => {
     const before = shownHost
     shownHost = status.phase === 'signed-out' || status.phase === 'locked' ? null : (status.url ?? null)

@@ -215,6 +215,8 @@ export interface ConnectionDeps {
   /** Hermes Cloud (hermesCloud.ts): a grant the portal mints for the agent whose dashboard is at `url`. */
   cloudGrant?: (agent: string, url: string) => Promise<OidcGrant>
   createSocket: SocketFactory
+  /** This app's version, which it tells Hermes it is (desktop#2671). */
+  appVersion?: string
   onStatus: (status: ConnectionStatus) => void
   onEvent: (event: GatewayEventMessage) => void
   /** The questions Hermes is waiting on, whenever they change. */
@@ -1495,7 +1497,7 @@ export class Connection {
       // mid-turn (the renderer holds that), and a busy Hermes can miss one probe, so every probe gets
       // the second try: a dead socket is found about 8 s later, and a running turn isn't cut off.
       workingSessionCount: () => 1
-    }, this.declaration(saved.url, () => client))
+    }, this.declaration(saved.url, () => client), this.deps.appVersion)
     this.client = client
     this.attach(client, generation)
     // A dial that was cancelled or replaced while it connected leaves no open socket behind.
@@ -2009,13 +2011,22 @@ class DeviceGatewayClient extends JsonRpcGatewayClient {
   constructor(
     options: ConstructorParameters<typeof JsonRpcGatewayClient>[0],
     /** Replaced when another Connection takes the socket up, so its declarations name that one's bots. */
-    public declare: () => Promise<UserDeviceDeclaration | null>
+    public declare: () => Promise<UserDeviceDeclaration | null>,
+    private readonly appVersion?: string
   ) {
     super(options)
   }
 
   protected override userDevice(): Promise<UserDeviceDeclaration | null> {
     return this.declare()
+  }
+
+  /**
+   * Conduit on a computer: Hermes names its turns by it, and one asked to stay quiet on the phone while the
+   * person is at a computer counts it as one (desktop#2671).
+   */
+  protected override clientIdentity() {
+    return { name: 'conduit-desktop', version: this.appVersion ?? null, kind: 'desktop' }
   }
 }
 

@@ -446,6 +446,7 @@ function drawnSettings(): IndexedSetting[] {
       terms: [t('Plain@@pet bubble'), t('Comic@@pet bubble'), t('Cloud@@pet bubble'), t('Pixel@@pet bubble'), t('Candy@@pet bubble')],
       fallback: 'appearance.showPets'
     },
+    { id: 'appearance.groupChats', label: t('Group chats'), page: 'appearance', terms: [t('Show in Chats')] },
     { id: 'appearance.profileSwitch', label: t('Profiles in Chats'), page: 'appearance', terms: [t('Column'), t('Menu')] },
     { id: 'appearance.textStyle', label: t('Chat text style'), page: 'appearance' }
   ]

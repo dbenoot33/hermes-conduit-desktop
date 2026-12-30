@@ -9,7 +9,7 @@ import { RoomFaces } from './BotsHome'
 import { HostBadgeMark } from './CombinedDashboards'
 import { Icon } from './icons'
 
-/** The group chats the chat list heads with. */
+/** The group chats the chat list has a section for. */
 export interface ChatsGroupsSource extends ChatsGroupsRows {
   groups: readonly ListedGroup[]
 }
@@ -31,7 +31,7 @@ function line(group: ListedGroup): string | null {
   return group.room.updatedAt ? timeLabel(group.room.updatedAt) : null
 }
 
-/** Group chats at the top of the chat list (desktop#2649): the Bots list's rows, a few until Show more, under a heading that folds. */
+/** Group chats in the chat list (desktop#2649): the Bots list's rows, a few until Show more, under a heading that folds. */
 export function ChatsGroups({
   source,
   groups,

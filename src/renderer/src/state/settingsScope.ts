@@ -58,6 +58,7 @@ export const SETTING_SCOPES: Record<string, SettingScope> = {
   'browser.data': 'profileComputer',
   'multiplayer.sharedWithYou': 'computer',
   'appearance.openOn': 'host',
+  'appearance.groupChats': 'host',
   'appearance.pets': 'profile',
   'updates.hermes': 'host',
   'connection.gateway': 'host'

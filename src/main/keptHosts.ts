@@ -230,6 +230,8 @@ export interface KeptHostsDeps {
   /** A Hermes Cloud agent's next grant (connection.ts's cloudGrant). */
   cloudGrant?: (agent: string, url: string) => Promise<OidcGrant>
   createSocket: SocketFactory
+  /** This app's version, as Connection's. */
+  appVersion?: string
   onChange: (hosts: KeptHost[]) => void
   /** The hosts with a dashboard window of their own (main/dashboardWindows.ts), kept whether combined or not. */
   windowed?: () => readonly string[]
@@ -381,6 +383,7 @@ export class KeptHosts {
       oidcStore: store,
       cloudGrant: this.deps.cloudGrant,
       createSocket: this.deps.createSocket,
+      appVersion: this.deps.appVersion,
       onStatus: status => {
         const kept = this.kept.get(url)
         // One handed over to a switch, or stopped, says nothing more.

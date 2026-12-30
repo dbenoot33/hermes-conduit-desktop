@@ -58,11 +58,11 @@ export function listedGroups(
  * The group chats the list as it stands is about. A room belongs to its dashboard, not to one profile, so every face
  * of this dashboard lists them; another dashboard's show in All, or on that dashboard's own faces. Unread and
  * Needs approval list any of theirs, as they do chats, and any other filter is about chats alone. A search finds them
- * by name.
+ * by name. Hidden in Settings, only a search lists them, or Needs approval one that waits on the person.
  */
 export function groupsInView(
   groups: readonly ListedGroup[],
-  view: { here: string; profile: string | null; otherHost?: string; filters: readonly ChatFilterKey[]; query: string; openKey?: string | null }
+  view: { here: string; profile: string | null; otherHost?: string; filters: readonly ChatFilterKey[]; query: string; openKey?: string | null; hidden?: boolean }
 ): ListedGroup[] {
   const hosts = new Set(view.filters.filter(isHostKey).map(key => key.slice(5)))
   const narrowing = view.filters.filter(key => !isHostKey(key))
@@ -70,11 +70,20 @@ export function groupsInView(
   const words = searchFold(view.query.trim())
   return groups.filter(
     group =>
+      (!view.hidden || !!words || (narrowing.includes('waiting') && group.waiting)) &&
       (view.otherHost ? group.host === view.otherHost : group.host === view.here || !view.profile) &&
       (!hosts.size || hosts.has(group.host)) &&
       (!narrowing.length || (narrowing.includes('unread') && group.unread && group.key !== view.openKey) || (narrowing.includes('waiting') && group.waiting)) &&
       (!words || searchFold(group.room.name).includes(words))
   )
+}
+
+/**
+ * Where the section goes among the list's: under Pinned and Today, over the categories and older days (hermes-conduit
+ * issue 5660); after them all when grouped by profile. The index of the section it follows, -1 for ahead of every one.
+ */
+export function groupsPlace(sections: readonly { key: string }[], grouped: boolean): number {
+  return grouped ? sections.length - 1 : sections.reduce((last, section, at) => (section.key === 'date:pinned' || section.key === 'date:today' ? at : last), -1)
 }
 
 /** The rows drawn: the first few, with each one unread, waiting or open past them, until Show more. */

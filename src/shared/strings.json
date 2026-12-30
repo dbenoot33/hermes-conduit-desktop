@@ -85820,5 +85820,35 @@
     "tr": "en fazla {time}",
     "zh-Hans": "最长 {time}",
     "zh-Hant": "最長 {time}"
+  },
+  "Lists your group chats in Chats, under Pinned and Today. Hiding them leaves no group: they stay in Bots, and searching Chats by name still finds them.": {
+    "de": "Zeigt deine Gruppenchats in Chats, unter Angeheftet und Heute. Ausblenden verlässt keine Gruppe: Sie bleiben unter Bots, und die Suche in Chats findet sie weiterhin nach Namen.",
+    "es": "Muestra tus chats de grupo en Chats, debajo de Fijados y Hoy. Ocultarlos no te saca de ningún grupo: siguen en Bots, y al buscar por nombre en Chats siguen apareciendo.",
+    "fr": "Affiche vos discussions de groupe dans Discussions, sous Épinglés et Aujourd’hui. Les masquer ne vous fait quitter aucun groupe : elles restent dans Bots, et la recherche par nom dans Discussions les trouve toujours.",
+    "id": "Menampilkan obrolan grup Anda di Obrolan, di bawah Disematkan dan Hari ini. Menyembunyikannya tidak membuat Anda keluar dari grup: obrolan itu tetap ada di Bot, dan pencarian nama di Obrolan tetap menemukannya.",
+    "it": "Mostra le chat di gruppo in Chat, sotto In evidenza e Oggi. Nasconderle non ti fa uscire da nessun gruppo: restano in Bot e la ricerca per nome in Chat le trova ancora.",
+    "ja": "グループチャットを、チャットの「ピン固定済み」と「今日」の下に表示します。非表示にしてもグループからは退出しません。ボットには残り、チャットで名前を検索すれば見つかります。",
+    "ko": "그룹 채팅을 채팅의 고정됨과 오늘 아래에 표시합니다. 숨겨도 그룹에서 나가지 않습니다. 봇에는 그대로 있고, 채팅에서 이름으로 검색하면 계속 찾을 수 있습니다.",
+    "pl": "Pokazuje czaty grupowe w Czatach, pod sekcjami Przypięte i Dzisiaj. Ukrycie ich nie oznacza opuszczenia grupy: zostają w Botach, a wyszukiwanie po nazwie w Czatach nadal je znajduje.",
+    "pt-BR": "Mostra seus chats em grupo em Chats, abaixo de Fixados e Hoje. Ocultá-los não tira você de nenhum grupo: eles continuam em Bots, e a busca por nome em Chats ainda os encontra.",
+    "ru": "Показывает групповые чаты в списке чатов, под разделами «Закреплённые» и «Сегодня». Если их скрыть, вы не покинете группы: они остаются в «Ботах», а поиск по названию в чатах по-прежнему их находит.",
+    "tr": "Grup sohbetlerinizi Sohbetler’de, Sabitlenmiş ve Bugün’ün altında gösterir. Gizlemek sizi hiçbir gruptan çıkarmaz: Botlar’da kalırlar ve Sohbetler’de adla arayınca yine bulunurlar.",
+    "zh-Hans": "在聊天列表中显示群聊，位于“已置顶”和“今天”下方。隐藏不会退出任何群聊：它们仍在“机器人”中，在聊天中按名称搜索也仍能找到。",
+    "zh-Hant": "在聊天列表中顯示群組聊天，位於「已釘選」和「今天」下方。隱藏不會退出任何群組：它們仍在「機器人」中，在聊天中依名稱搜尋也仍能找到。"
+  },
+  "Kept on this computer. Hermes didn’t take it, so your other devices keep what they had.": {
+    "de": "Auf diesem Computer gespeichert. Hermes hat es nicht übernommen, deine anderen Geräte bleiben also, wie sie waren.",
+    "es": "Guardado en este ordenador. Hermes no lo aceptó, así que tus otros dispositivos siguen como estaban.",
+    "fr": "Conservé sur cet ordinateur. Hermes ne l’a pas pris en compte, vos autres appareils restent donc comme avant.",
+    "id": "Disimpan di komputer ini. Hermes tidak menerimanya, jadi perangkat Anda yang lain tetap seperti sebelumnya.",
+    "it": "Salvato su questo computer. Hermes non l’ha accettato, quindi gli altri dispositivi restano com’erano.",
+    "ja": "このコンピュータに保存しました。Hermesが受け取らなかったため、ほかのデバイスは以前のままです。",
+    "ko": "이 컴퓨터에 저장했습니다. Hermes가 받아들이지 않아 다른 기기는 이전 상태를 유지합니다.",
+    "pl": "Zapisano na tym komputerze. Hermes tego nie przyjął, więc inne urządzenia pozostają bez zmian.",
+    "pt-BR": "Salvo neste computador. O Hermes não aceitou, então seus outros dispositivos continuam como estavam.",
+    "ru": "Сохранено на этом компьютере. Hermes это не принял, поэтому на других устройствах всё останется по-прежнему.",
+    "tr": "Bu bilgisayarda saklandı. Hermes kabul etmedi, bu yüzden diğer cihazlarınız eskisi gibi kalır.",
+    "zh-Hans": "已保存在这台电脑上。Hermes 未接受，因此其他设备保持原样。",
+    "zh-Hant": "已儲存在這部電腦上。Hermes 未接受，因此其他裝置維持原樣。"
   }
 }
