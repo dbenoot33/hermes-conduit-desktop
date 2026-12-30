@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { catchUpStep, drawFromElsewhere, messageStartingTurn, newestRowId, readOver, readUntilAnswered, startsElsewhere, tipOf } from '../src/renderer/src/state/chatCatchUp'
-import { addPendingUser, applyEvent, emptyTranscript, fromHistory, olderPagesOf, prependOlder, type TranscriptState, type UserItem } from '../src/renderer/src/state/transcript'
+import { catchUpStep, drawFromElsewhere, messageStartingTurn, newestRowId, readOver, readUntilAnswered, tipOf } from '../src/renderer/src/state/chatCatchUp'
+import { addPendingUser, applyEvent, emptyTranscript, fromHistory, olderPagesOf, prependOlder, startsElsewhere, type TranscriptState, type UserItem } from '../src/renderer/src/state/transcript'
 
 describe('tipOf', () => {
   it('is the newest row id, whatever order the rows come in', () => {

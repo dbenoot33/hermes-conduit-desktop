@@ -7,7 +7,7 @@
  * line ("5 self-improvement reviews"), folded until opened (#1518).
  */
 import { SHOW_TOOL } from './boards'
-import { startsTurn, type AssistantItem, type ReviewItem, type ThinkingItem, type ToolItem, type TranscriptItem } from './transcript'
+import { startsTurn, type AssistantItem, type ReviewItem, type ThinkingItem, type ToolItem, type TranscriptItem, type TranscriptState } from './transcript'
 
 export type StepItem = ThinkingItem | ToolItem
 export type WorkItem = StepItem | AssistantItem
@@ -45,6 +45,15 @@ export interface FoldOptions {
   foldNotes?: boolean
   /** Hermes is on the last turn. */
   running?: boolean
+}
+
+/**
+ * Whether the last rows are the running turn's, for Fold progress notes: not while a turn another app
+ * started has no message drawn here yet (transcript.ts turnElsewhere), as they are still the finished
+ * turn's and its reply.
+ */
+export function foldsRunningTurn(state: Pick<TranscriptState, 'running' | 'turnElsewhere'>): boolean {
+  return state.running && !state.turnElsewhere
 }
 
 /** A thinking or tool row that joins a run: a clarify reads as its own question, and a board is part of the reply. */

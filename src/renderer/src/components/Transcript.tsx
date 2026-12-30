@@ -50,7 +50,7 @@ import { ReadProblem, ReportReadButton } from './ReportReadButton'
 import { VOICE_FILE_PREFIX, parseVoiceMessage } from '../state/voice'
 import { liveLine, useLiveActivity } from '../state/liveLine'
 import { LiveLineRow, type Waiting } from './LiveLineRow'
-import { foldRuns, isStep, runStart, span, spanText, turnStart, workedSpan, workedStart, type Row, type StepsRow } from '../state/runs'
+import { foldRuns, foldsRunningTurn, isStep, runStart, span, spanText, turnStart, workedSpan, workedStart, type Row, type StepsRow } from '../state/runs'
 import { Elapsed, useElapsed } from './Elapsed'
 import { StepBar, StepBarText } from './StepBar'
 import { useStepSummaries, type StepSummaries } from '../state/useStepSummaries'
@@ -2038,8 +2038,9 @@ export function Transcript({
     [items, showsThinking, display.toolCards, display.showReviews, calls, heldFrom]
   )
   // A placed board's row goes after the fold, so the steps either side of it stay the runs they were.
-  // Only a worked section's fold reads whether the turn runs.
-  const foldRunning = display.foldNotes && state.running
+  // Only a worked section's fold reads whether the turn runs: not while another app's turn has no
+  // message drawn here yet, as the last rows are still the finished turn's (runs.ts foldsRunningTurn).
+  const foldRunning = display.foldNotes && foldsRunningTurn(state)
   // Settings > Chat's While it works. Always keeps the cards open, so there the cards stay.
   const oneLine = useLiveActivity() === 'line' && !display.expandTools
   const loneLine = oneLine && state.running

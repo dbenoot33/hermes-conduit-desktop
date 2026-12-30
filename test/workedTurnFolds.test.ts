@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_DISPLAY, type ChatDisplay } from '../src/renderer/src/state/display'
 import { foldChoice, forgetFolds, rememberFold, runFoldKeys } from '../src/renderer/src/state/foldChoices'
 import { lastRun } from '../src/renderer/src/state/stepSummaries'
-import { foldRuns, workedSpan, workedStart } from '../src/renderer/src/state/runs'
-import { applyEvent, emptyTranscript, fromHistory, type AssistantItem, type TranscriptItem, type TranscriptState } from '../src/renderer/src/state/transcript'
+import { foldRuns, foldsRunningTurn, workedSpan, workedStart } from '../src/renderer/src/state/runs'
+import { drawFromElsewhere, messageStartingTurn } from '../src/renderer/src/state/chatCatchUp'
+import { addPendingUser, applyEvent, emptyTranscript, fromHistory, startQueuedWords, type AssistantItem, type TranscriptItem, type TranscriptState, type UserItem } from '../src/renderer/src/state/transcript'
 
 const transcriptPath = '../src/renderer/src/components/Transcript'
 let Transcript: Parameters<typeof createElement>[0]
@@ -37,11 +38,10 @@ const answer = (key: string, at: number, text = 'Done.'): AssistantItem => ({ ki
 const folding: ChatDisplay = { ...DEFAULT_DISPLAY, foldNotes: true }
 const turn = (prompt: string, promptOrdinal: number, section: number) => ({ prompt, promptOrdinal, section })
 
-function mount(items: TranscriptItem[], display: ChatDisplay = folding, running = false) {
+function mountState(state: TranscriptState, display: ChatDisplay = folding) {
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  const state: TranscriptState = { ...emptyTranscript, items, running }
   act(() =>
     root!.render(
       createElement(Transcript as never, {
@@ -52,6 +52,10 @@ function mount(items: TranscriptItem[], display: ChatDisplay = folding, running 
       } as never)
     )
   )
+}
+
+function mount(items: TranscriptItem[], display: ChatDisplay = folding, running = false) {
+  mountState({ ...emptyTranscript, items, running }, display)
 }
 
 const stepHead = () => host!.querySelector<HTMLButtonElement>('.step-run-head')!
@@ -287,5 +291,71 @@ describe('folding a turn behind its worked row', () => {
     const joined: TranscriptState = { ...emptyTranscript, running: true, turnFrom: 1, items: [user('u', 1_000_000), { ...answer('a', 1_000_000, 'All clear.'), interim: 'whole' }] }
     vi.advanceTimersByTime(72_000)
     expect(applyEvent(joined, { type: 'message.complete', payload: { text: 'All clear.' } }).items[1]).toMatchObject({ turnDuration: 72 })
+  })
+
+  it("keeps a finished turn's last words out of the worked section while another app's message isn't drawn", () => {
+    // The turn ended on words said before a tool call, nothing after them: they are its reply.
+    const finished = fromHistory([
+      { role: 'user', content: 'Check', row_id: 1 },
+      { role: 'assistant', content: 'Looking now.', row_id: 2 },
+      { role: 'tool', name: 'terminal', tool_call_id: 'call_abcdef123456', row_id: 3 }
+    ])
+    const types = (state: TranscriptState) => foldRuns(state.items, { foldNotes: true, running: foldsRunningTurn(state) }).map(r => r.type)
+    const done: TranscriptState = { ...emptyTranscript, items: finished }
+    expect(types(done)).toEqual(['item', 'item', 'steps'])
+
+    // Another app starts a turn: Hermes sends no message for it, so the last rows are still the finished turn's.
+    const started = applyEvent(done, { type: 'message.start' })
+    expect(started.running).toBe(true)
+    expect(started.turnElsewhere).toBe(true)
+    expect(foldsRunningTurn(started)).toBe(false)
+    expect(types(started)).toEqual(['item', 'item', 'steps'])
+
+    // Its message drawn, the notes are the running turn's own again (issue 2701).
+    const item = messageStartingTurn([{ role: 'user', content: 'From my phone', row_id: 4 }]) as UserItem
+    const drawn = drawFromElsewhere(started, item, 3) as TranscriptState
+    expect(drawn.turnElsewhere).toBeUndefined()
+    expect(foldsRunningTurn(drawn)).toBe(true)
+    expect(types(drawn)).toEqual(['item', 'item', 'steps', 'item'])
+
+    // A turn this window sends between turns is its own: the fold runs from its first rows.
+    const mine = applyEvent(addPendingUser(done, 'Again'), { type: 'message.start' })
+    expect(mine.turnElsewhere).toBeUndefined()
+    expect(foldsRunningTurn(mine)).toBe(true)
+  })
+
+  it("clears the elsewhere mark when the queued words of another app's start are drawn", () => {
+    // `hermes dashboard`: the phone sends right after a turn ends, so the live-work read catches its message
+    // queued ahead and the relayed start arrives unnamed (the otherStartAhead path).
+    const finished = fromHistory([
+      { role: 'user', content: 'Check', row_id: 1 },
+      { role: 'assistant', content: 'Looking now.', row_id: 2 },
+      { role: 'tool', name: 'terminal', tool_call_id: 'call_abcdef123456', row_id: 3 }
+    ])
+    const types = (state: TranscriptState) => foldRuns(state.items, { foldNotes: true, running: foldsRunningTurn(state) }).map(r => r.type)
+    const done: TranscriptState = { ...emptyTranscript, items: finished, ahead: [{ admission: 'adm-phone', sequence: 1 }] }
+
+    const started = applyEvent(done, { type: 'message.start' })
+    expect(started.otherStarts).toEqual(['adm-phone'])
+    expect(started.turnElsewhere).toBe(true)
+    expect(foldsRunningTurn(started)).toBe(false)
+    expect(types(started)).toEqual(['item', 'item', 'steps'])
+
+    // Its words come from the queue (useChat's queuedStarted -> startQueuedWords): the message is drawn now.
+    const drawn = startQueuedWords(started, 'adm-phone', 'From my phone')
+    expect(drawn.items.at(-1)).toMatchObject({ kind: 'user', text: 'From my phone' })
+    expect(drawn.turnElsewhere).toBeUndefined()
+    expect(foldsRunningTurn(drawn)).toBe(true)
+    expect(types(drawn)).toEqual(['item', 'item', 'steps', 'item'])
+  })
+
+  it("draws a finished turn's last words as their own row while another app's message isn't here yet", () => {
+    const finished = fromHistory([
+      { role: 'user', content: 'Check', row_id: 1 },
+      { role: 'assistant', content: 'Looking now.', row_id: 2 },
+      { role: 'tool', name: 'terminal', tool_call_id: 'call_abcdef123456', row_id: 3 }
+    ])
+    mountState(applyEvent({ ...emptyTranscript, items: finished }, { type: 'message.start' }))
+    expect(host!.querySelector('.assistant[data-key="row-2"]')?.textContent).toContain('Looking now.')
   })
 })
