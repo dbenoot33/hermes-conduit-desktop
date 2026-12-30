@@ -42,34 +42,28 @@ export function JumpToLatest({ scroller, onJump, checking = false }: { scroller:
     return () => clearTimeout(gone)
   }, [checking])
   const mark = checking || fading
-  if (!browsing && !mark) return null
-  const said = checking ? <span className="sr-only" role="status">{t('Checking for new messages…')}</span> : null
   const going = checking ? '' : ' going'
-  if (!browsing) {
-    return (
-      <div className="jump-latest-dock">
-        <span className={`chat-check-dot${going}`} aria-hidden="true" />
-        {said}
-      </div>
-    )
-  }
   return (
     <div className="jump-latest-dock">
-      {said}
-      <button
-        className="jump-latest"
-        aria-label={t('Scroll to latest message')}
-        title={t('Scroll to latest message')}
-        onClick={() => {
-          const el = scroller.current
-          if (!el) return
-          onJump()
-          el.scrollTo({ top: el.scrollHeight, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
-        }}
-      >
-        <Icon name="down" />
-        {mark ? <span className={`chat-check-arc${going}`} aria-hidden="true" /> : null}
-      </button>
+      {/* Always here, filled and emptied: a screen reader may not say words that come with their region. */}
+      <span className="sr-only" role="status">{checking ? t('Checking for new messages…') : null}</span>
+      {!browsing && mark ? <span className={`chat-check-dot${going}`} aria-hidden="true" /> : null}
+      {browsing ? (
+        <button
+          className="jump-latest"
+          aria-label={t('Scroll to latest message')}
+          title={t('Scroll to latest message')}
+          onClick={() => {
+            const el = scroller.current
+            if (!el) return
+            onJump()
+            el.scrollTo({ top: el.scrollHeight, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+          }}
+        >
+          <Icon name="down" />
+          {mark ? <span className={`chat-check-arc${going}`} aria-hidden="true" /> : null}
+        </button>
+      ) : null}
     </div>
   )
 }

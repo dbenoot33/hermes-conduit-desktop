@@ -22,6 +22,8 @@ export class ChatCheck {
   private broken = false
   private runs = 0
   private since: number | null = null
+  /** When the last read running ended. */
+  private endedAt: number | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
   /** The chat's open the reads belong to, so one a switch left behind ends nothing. */
   private open = 0
@@ -41,6 +43,7 @@ export class ChatCheck {
     this.open++
     this.runs = 0
     this.since = null
+    this.endedAt = null
     this.broken = false
     this.show('hidden')
   }
@@ -49,6 +52,12 @@ export class ChatCheck {
   begin(): () => void {
     const { open } = this
     let running = true
+    // The timer that ends a check can run late: past its pause, this is the next one, with a wait of its own.
+    if (this.endedAt !== null && Date.now() - this.endedAt >= CHECK_BRIDGE_MS) {
+      this.since = null
+      if (this.status === 'checking') this.show('hidden')
+    }
+    this.endedAt = null
     this.runs++
     this.since ??= Date.now()
     this.step()
@@ -56,6 +65,7 @@ export class ChatCheck {
       if (!running || open !== this.open) return
       running = false
       this.runs--
+      if (!this.runs) this.endedAt = Date.now()
       this.step()
     }
   }

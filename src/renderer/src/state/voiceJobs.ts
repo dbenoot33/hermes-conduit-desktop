@@ -571,16 +571,18 @@ export class VoiceJobs {
       try {
         const receipt = (await this.rpc('prompt.submit', submit)) as Row | null
         const admission = str(receipt?.admission_id)
-        if (admission && this.withdrawn.delete(admission)) {
-          // Taken back from its chat's queue before this answer came: it never ran, so it isn't Work and didn't start.
-          this.update(id, { admission, status: 'cancelled' })
-          return { status: 'cancelled', job_id: id, message: `${job.title} was cancelled before it ran. Tell the user in a few words, and don't start it again unless they ask.` }
-        }
+        if (admission && this.withdrawn.get(id)?.has(admission)) return this.neverRan(job, admission)
         if (admission) this.update(id, { admission })
       } catch (e) {
         this.surface.discard(sid, text, e, surfaceSend)
         // No answer back (a timeout, a dropped connection): Hermes may have it.
-        if (correctionMayHaveGone(e)) deliveryUnknown = true
+        if (correctionMayHaveGone(e)) {
+          // Unless one waiting message of the job's own new chat was taken back meanwhile and no turn was heard
+          // there: that was the request (hermes-conduit issue 5640).
+          const withdrawn = [...(this.withdrawn.get(id) ?? [])]
+          if (withdrawn.length === 1 && !this.heard.has(id)) return this.neverRan(job, withdrawn[0]!)
+          deliveryUnknown = true
+        }
         throw e
       }
       // Filed under Voice Jobs, beneath the call's chat; the plugin archives it once Hermes answers.
@@ -605,6 +607,12 @@ export class VoiceJobs {
       job_id: id,
       message: `The job is running in a chat of its own. ${STARTED_SAY} Its result arrives later on this call, so don't guess it.`
     }
+  }
+
+  /** Taken back from its chat's queue before its receipt came: it never ran, so it isn't Work and didn't start. */
+  private neverRan(job: VoiceJob, admission: string): Record<string, string> {
+    this.update(job.id, { admission, status: 'cancelled' })
+    return { status: 'cancelled', job_id: job.id, message: `${job.title} was cancelled before it ran. Tell the user in a few words, and don't start it again unless they ask.` }
   }
 
   list(): Record<string, string> {
@@ -653,8 +661,10 @@ export class VoiceJobs {
     return { status: 'not_sent', message: `${quoted} had already finished, so this wasn't sent. Tell the user, and ask what they want instead.` }
   }
 
-  /** Messages withdrawn from a job's chat before its own receipt named it. */
-  private withdrawn = new Set<string>()
+  /** Messages withdrawn from a job's chat before its own receipt named it, by job. */
+  private withdrawn = new Map<string, Set<string>>()
+  /** Jobs whose chat said anything of a turn. */
+  private heard = new Set<string>()
 
   private event(event: { type: string; session_id?: string; payload?: unknown }) {
     const job = this.jobs.find(j => j.sid && j.sid === event.session_id)
@@ -665,9 +675,10 @@ export class VoiceJobs {
       const admission = str(payload.admission_id)
       if (!admission) return
       if (job.admission === admission) this.update(job.id, { status: 'cancelled' })
-      else if (!job.admission) this.withdrawn.add(admission)
+      else if (!job.admission) this.withdrawn.set(job.id, (this.withdrawn.get(job.id) ?? new Set()).add(admission))
       return
     }
+    this.heard.add(job.id)
     if (event.type === 'message.delta') {
       this.text.set(job.id, (this.text.get(job.id) ?? '') + (str(payload.text) ?? ''))
       return

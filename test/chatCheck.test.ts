@@ -62,6 +62,23 @@ describe('what the open chat says about reading its messages', () => {
     expect(seen).toEqual(['checking'])
   })
 
+  it('gives a read after the pause its own wait when the timer runs late', () => {
+    for (const shown of [false, true]) {
+      const check = new ChatCheck()
+      const end = check.begin()
+      vi.advanceTimersByTime(shown ? CHECK_DELAY_MS : 500)
+      end()
+      // The clock moves on, and the timer hasn't run yet.
+      vi.setSystemTime(Date.now() + CHECK_BRIDGE_MS + 100)
+      check.begin()
+      expect(check.get()).toBe('hidden')
+      vi.advanceTimersByTime(CHECK_DELAY_MS - 1)
+      expect(check.get()).toBe('hidden')
+      vi.advanceTimersByTime(1)
+      expect(check.get()).toBe('checking')
+    }
+  })
+
   it('keeps a failure up through its retry until a read works', () => {
     const check = new ChatCheck()
     const end = check.begin()
@@ -304,10 +321,13 @@ describe('where it shows', () => {
     show()
     expect(host.textContent).not.toContain('Loading…')
     expect(mark()).toBeNull()
+    // Its live region is there before its words, or a screen reader may not say them.
+    const region = host.querySelector('.jump-latest-dock [role="status"]')
+    expect(region?.textContent).toBe('')
     const end = check.begin()
     act(() => void vi.advanceTimersByTime(CHECK_DELAY_MS))
     expect(mark()).not.toBeNull()
-    expect(host.querySelector('.jump-latest-dock [role="status"]')?.textContent).toBe('Checking for new messages…')
+    expect(host.contains(region) && region?.textContent).toBe('Checking for new messages…')
     act(() => store.set({ running: true, items: [row] }))
     act(() => void vi.advanceTimersByTime(300))
     expect(mark()).toBeNull()
@@ -317,6 +337,7 @@ describe('where it shows', () => {
     act(() => check.reset())
     show({ chatId: 'b' })
     expect(mark()).toBeNull()
+    expect(region?.textContent).toBe('')
   })
 
   it('says a failure once, with a Retry that waits while it reads', async () => {

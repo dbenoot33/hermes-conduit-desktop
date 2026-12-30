@@ -118,6 +118,26 @@ describe('background jobs from a call', () => {
     expect(other.adopted).toHaveLength(1)
   })
 
+  it('takes a request taken back while its answer is lost as cancelled, not as maybe delivered', async () => {
+    const withdrawn = { type: 'message.withdrawn', session_id: 's1', payload: { admission_id: 'adm-1' } }
+    const lost = new Error('The request timed out.')
+    expect(correctionMayHaveGone(lost)).toBe(true)
+    const early = setup(false, 'redirected', undefined, false, tell => {
+      tell(withdrawn)
+      throw lost
+    })
+    expect(await early.jobs.start('Estimate the route')).toMatchObject({ status: 'cancelled', job_id: 'job-1' })
+    expect(early.jobs.jobs[0]!.status).toBe('cancelled')
+    expect(early.told).toEqual([])
+    // A turn heard there says the message taken back was another.
+    const running = setup(false, 'redirected', undefined, false, tell => {
+      tell(withdrawn)
+      tell({ type: 'message.delta', session_id: 's1', payload: { text: 'On it' } })
+      throw lost
+    })
+    expect(await running.jobs.start('Estimate the route')).toMatchObject({ status: 'error', delivery: 'unknown' })
+  })
+
   it('starts a job in a chat of its own and tells its reply', async () => {
     const { jobs, calls, told, adopted, surfaced, emit } = setup()
     const started = await jobs.start('Research the best GPU for training')
