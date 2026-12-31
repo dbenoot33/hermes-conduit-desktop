@@ -41,7 +41,19 @@ const uuid = () => crypto.randomUUID()
 
 /** Ends a room for good (`groups.disband`, which a host reports as `canDisband`). */
 export async function disbandRoom(roomId: string): Promise<void> {
-  await gateway.rpc('groups.disband', { room_id: roomId })
+  await disbandOn(gateway, roomId)
+}
+
+/** The same on another combined dashboard, through its kept connection. A refusal throws in words for the user. */
+export async function disbandOn(on: Pick<typeof gateway, 'rpc'>, roomId: string): Promise<void> {
+  try {
+    await on.rpc('groups.disband', { room_id: roomId })
+  } catch (e) {
+    // Hermes ends a member's access on its own machine first; `detail` is the plugin's word on where reaching it stopped.
+    if (!(e instanceof GatewayError) || e.reason !== 'peer_unreachable') throw e
+    const words = t('A member’s Hermes didn’t confirm it. Try again once it’s online.')
+    throw new Error(e.detail ? `${words} ${e.detail}` : words)
+  }
 }
 
 /** How long the Disband confirmation waits for the host's `room_chats_kept` before it shows with the default warning. */

@@ -157,7 +157,7 @@ import { dmAuthorBot } from './state/inboundDMAuthor'
 import { forgetAvatars, forgetBotAvatar, setAvatarHost, useBots } from './state/useBots'
 import { mentionCandidates, withMentionNote, withoutMentionNote } from './state/botMentions'
 import { disbandWarning, followRoom, type Room } from './state/groups'
-import { readRoomChatsKept, useRooms } from './state/useGroups'
+import { disbandOn, readRoomChatsKept, useRooms } from './state/useGroups'
 import { sessionCreate, useChat } from './state/useChat'
 import { useChatList } from './state/useChatList'
 import { askedInChat, chatIdsOf, opensWork, profileWaits, rowCards, unmatchedWaiting, waitingProfileNames, type WaitingRow } from './state/needsYou'
@@ -5109,7 +5109,7 @@ function Shell({
           hosts: keptCanDisband,
           warning: async (host: string, room: Room) => disbandWarning(room.members, await readRoomChatsKept(host)),
           run: async (host: string, room: Room) => {
-            await keptGateway(host).rpc('groups.disband', { room_id: room.roomId })
+            await disbandOn(keptGateway(host), room.roomId)
             dropKeptRoom(host, room.roomId)
           }
         }
