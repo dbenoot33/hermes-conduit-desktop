@@ -8,8 +8,10 @@ import { settle } from './hookHarness'
 // Issue 3874, desktop#1230: Local Live keeps the words said while the call reconnects, in either mode. The gap
 // itself is tested in callGap.test.ts; this is the component's wiring.
 
+// What the plugin says about the host's Local Live; `omni_direct` is agent mode.
+let status: Record<string, unknown> = {}
 vi.mock('../src/renderer/src/gateway', () => ({
-  gateway: { http: async () => ({}), httpCancel: () => {} },
+  gateway: { http: async (_method: string, path: string) => (path.includes('/local-live/status') ? status : {}), httpCancel: () => {} },
   keptGateway: () => ({ http: async () => ({}) }),
   dashboardHttp: () => async () => ({}),
   GatewayError: class extends Error {}
@@ -51,6 +53,7 @@ beforeEach(() => {
   tones = 0
   opens = 0
   holds = 0
+  status = {}
   release = null
   transcribed.length = 0
   localStorage.clear()
@@ -513,5 +516,79 @@ describe('a Local Live call told goodbye while the words from a drop are still o
       expect(muted).toBe(false)
       act(() => root.unmount())
     })
+  })
+})
+
+// desktop#2746's reviews: request_photo's card while pictures are on their way.
+describe("a Local Live call's requests for a picture", () => {
+  type Sent = (ok: boolean) => void
+  let pictures: Sent[] = []
+  const withPictures = async () => {
+    pictures = []
+    status = { available: true, omni_direct: true }
+    Object.assign(baseProps, { onSendSnapshot: () => new Promise<boolean>(resolve => pictures.push(resolve)) })
+    ;(window as unknown as { conduit: Record<string, unknown> }).conduit.screenshot = async () => 'data:image/png;base64,AAAA'
+    const { root, host } = await mount()
+    document.body.append(host)
+    await hear({ type: 'open', id: 'live-1' })
+    await bringUp('live-1')
+    return { root, host }
+  }
+  afterEach(() => {
+    delete (baseProps as { onSendSnapshot?: unknown }).onSendSnapshot
+    document.body.replaceChildren()
+  })
+  const asks = (callId: string, id: string) =>
+    hear(frame({ type: 'conduit.tool.call', call_id: callId, name: 'request_photo', arguments: JSON.stringify({ reason: `look at ${callId}` }) }, id))
+  const card = (host: HTMLElement) => host.querySelector<HTMLElement>('.call-photo-request')
+  const share = (host: HTMLElement) => card(host)!.querySelector<HTMLButtonElement>('button.primary')!
+  const snap = async (host: HTMLElement) => {
+    await act(async () => share(host).click())
+    for (let i = 0; i < 6; i++) await settle()
+  }
+  const arrives = async (n: number) => {
+    await act(async () => pictures[n](true))
+    for (let i = 0; i < 6; i++) await settle()
+  }
+  const answersTo = (callId: string) =>
+    sent
+      .map(each => JSON.parse(each.frame) as { type?: string; call_id?: string; output?: string })
+      .filter(body => body.type === 'conduit.tool.result' && body.call_id === callId)
+      .map(body => JSON.parse(body.output!) as { status: string; message: string })
+
+  it('answers each of three in a row once, and says the model was not shown a picture it was not sent', async () => {
+    const { root, host } = await withPictures()
+    await asks('a', 'live-1')
+    await snap(host)
+    await asks('b', 'live-1')
+    await asks('c', 'live-1')
+    expect(answersTo('b').map(each => each.status)).toEqual(['superseded'])
+    await arrives(0)
+    expect(answersTo('a').map(each => each.status)).toEqual(['sent'])
+    expect(answersTo('a')[0].message).toContain('not shown')
+    expect(card(host)?.textContent).toContain('look at c')
+    act(() => root.unmount())
+  })
+
+  it("keeps a request after a drop busy while its own picture goes, though the old one's lands first", async () => {
+    const { root, host } = await withPictures()
+    await asks('a', 'live-1')
+    await snap(host)
+    share(host).focus()
+    await hear({ type: 'close', id: 'live-1', code: 1006, reason: '' })
+    expect(card(host)).toBeNull()
+    expect(document.activeElement?.closest('.voice-call')).toBeTruthy()
+    await hear({ type: 'open', id: 'live-2' })
+    await bringUp('live-2')
+    await asks('b', 'live-2')
+    await snap(host)
+    expect(pictures).toHaveLength(2)
+    await arrives(0)
+    await snap(host)
+    expect(pictures).toHaveLength(2)
+    await arrives(1)
+    expect(answersTo('b').map(each => each.status)).toEqual(['sent'])
+    expect(card(host)).toBeNull()
+    act(() => root.unmount())
   })
 })

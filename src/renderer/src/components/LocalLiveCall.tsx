@@ -1171,6 +1171,7 @@ export function LocalLiveCall({
         if (document.activeElement?.closest('.call-photo-request')) muteButtonRef.current?.focus()
         setPhotoRequest(null)
         setPhotoRequestBusy(false)
+        snappingRequest.current = null
         leaving.current.pause()
         askFirst.current.dropped()
         if (gap.current.begin(mic.current)) playDropCue()
@@ -1512,25 +1513,27 @@ export function LocalLiveCall({
     videoSession.current?.stop()
   }
 
-  const freezeAndSendSnapshot = async (prompt = FREEZE_SNAPSHOT_PROMPT): Promise<boolean> => {
+  /** Whether Hermes got the picture, and whether the call's model was sent it too. */
+  const freezeAndSendSnapshot = async (prompt = FREEZE_SNAPSHOT_PROMPT): Promise<{ ok: boolean; seen: boolean }> => {
     setVideoError(null)
     const snap = videoSession.current?.captureHighResSnapshot()
     if (!snap || !onSendSnapshot) {
       if (!ended.current) setVideoError(t('Couldn’t send the snapshot.'))
-      return false
+      return { ok: false, seen: false }
     }
     setFreezingSnapshot(true)
     try {
       const ok = await onSendSnapshot(snap.dataUrl, snap.source === 'screen' ? 'screenshot' : 'picture', prompt)
       if (!ok) {
         if (!ended.current) setVideoError(t('Couldn’t send the snapshot.'))
-        return false
+        return { ok: false, seen: false }
       }
-      if (!ended.current && ready.current && videoSupportedRef.current) {
+      const seen = !ended.current && ready.current && videoSupportedRef.current
+      if (seen) {
         send(videoDataFrame(snap.relayBase64, snap.source === 'screen' ? 'screenshot' : 'photo', true))
         if (agent.current) send(agentNote('[Call environment: user froze and shared a high-resolution snapshot from live video with Hermes.]'))
       }
-      return true
+      return { ok: true, seen }
     } finally {
       if (!ended.current) setFreezingSnapshot(false)
     }
@@ -1544,11 +1547,11 @@ export function LocalLiveCall({
     snappingRequest.current = req.callId
     try {
       let ok = false
-      let seen = videoSupportedRef.current
+      let seen = false
       const prompt = `[Requested snapshot — ${req.reason}. Reply [SILENT] unless you need to answer now.]`
       const usedLiveVideo = videoSession.current?.active === true
       if (usedLiveVideo) {
-        ok = await freezeAndSendSnapshot(prompt)
+        ;({ ok, seen } = await freezeAndSendSnapshot(prompt))
       } else {
         const shot = await window.conduit.screenshot().catch(() => null)
         if (shot && onSendSnapshot) {
@@ -1556,8 +1559,7 @@ export function LocalLiveCall({
           ok = await onSendSnapshot(shot, 'screenshot', prompt)
           if (ok && relayFrame && !ended.current && ready.current && videoSupportedRef.current) {
             send(videoDataFrame(relayFrame, 'screenshot', true))
-          } else {
-            seen = false
+            seen = true
           }
         }
       }
@@ -1569,8 +1571,11 @@ export function LocalLiveCall({
         answer(req.callId, REQUEST_PHOTO, ok ? photoSent(seen) : { status: 'failed', message: 'Could not capture a snapshot.' }, true)
       }
     } finally {
-      if (snappingRequest.current === req.callId) snappingRequest.current = null
-      if (!ended.current) setPhotoRequestBusy(false)
+      // After a reconnect the card may be a newer request's, busy with its own.
+      if (snappingRequest.current === req.callId) {
+        snappingRequest.current = null
+        if (!ended.current) setPhotoRequestBusy(false)
+      }
     }
   }
 
