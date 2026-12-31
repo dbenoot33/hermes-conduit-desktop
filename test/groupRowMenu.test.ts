@@ -244,11 +244,12 @@ describe("a group chat row's menu (desktop#1171)", () => {
       expect(host.querySelector('.bots-notice')).toBeNull()
     })
 
-    it('says what failed, visibly, when the host refuses', async () => {
+    it('says what failed, visibly and to a screen reader, when the host refuses', async () => {
       const props = full()
       props.roomDisband.run.mockRejectedValue(new Error('Hermes said no'))
       await disband(props)
       expect(host.querySelector('.bots-notice')!.textContent).toContain('Couldn’t delete Launch room: Hermes said no')
+      expect(host.querySelector('.bots-notice')!.getAttribute('role')).toBe('alert')
     })
 
     it('names a room with line breaks on one line in a failure, as in the question', async () => {

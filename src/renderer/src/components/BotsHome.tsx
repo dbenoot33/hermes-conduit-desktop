@@ -1489,7 +1489,7 @@ export function BotsHome({
         {onHide ? <HideListButton onHide={onHide} /> : null}
       </div>
       {notice || actionError ? (
-        <p className="error-text bots-notice bot-side-notice">
+        <p className="error-text bots-notice bot-side-notice" role="alert">
           {actionError ?? notice}{" "}
           {!actionError && onDismissNotice ? (
             <button className="link" onClick={onDismissNotice}>
