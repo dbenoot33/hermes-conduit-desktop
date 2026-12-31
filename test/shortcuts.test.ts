@@ -58,10 +58,11 @@ describe('shortcutFor', () => {
     expect(shortcutFor(key('b', { ctrl: true }), false)).toBe('toggle-workbench')
   })
 
-  it('opens the list on ⌘K and Ctrl+K as on ⌘/', () => {
-    expect(shortcutFor(key('k', { meta: true }), true)).toBe('shortcuts')
-    expect(shortcutFor(key('K', { ctrl: true }), false)).toBe('shortcuts')
+  it('opens the command palette on ⌘K and Ctrl+K, and the shortcut list on ⌘/ alone', () => {
+    expect(shortcutFor(key('k', { meta: true }), true)).toBe('palette')
+    expect(shortcutFor(key('K', { ctrl: true }), false)).toBe('palette')
     expect(shortcutFor(key('k', { ctrl: true }), true)).toBeNull()
+    expect(shortcutFor(key('/', { meta: true }), true)).toBe('shortcuts')
   })
 
   it('gives no two actions the same key', () => {
@@ -187,9 +188,15 @@ describe('glyphs and groups', () => {
     expect(glyphs('record', false)).toBe('Ctrl+Shift+R')
   })
 
-  it('lists ⌘K beside ⌘/ for the list itself', () => {
-    expect(shortcutGroups(true).at(-1)?.rows[0]?.keys).toEqual(['⌘/', '⌘K'])
-    expect(shortcutGroups(false).at(-1)?.rows[0]?.keys).toEqual(['Ctrl+/', 'Ctrl+K'])
+  it('lists the command palette on ⌘K, and ⌘/ for the shortcut list itself', () => {
+    expect(shortcutGroups(true).at(-1)?.rows).toEqual([
+      { title: 'Command Palette', keys: ['⌘K'] },
+      { title: 'Keyboard Shortcuts', keys: ['⌘/'] }
+    ])
+    expect(shortcutGroups(false).at(-1)?.rows).toEqual([
+      { title: 'Command Palette', keys: ['Ctrl+K'] },
+      { title: 'Keyboard Shortcuts', keys: ['Ctrl+/'] }
+    ])
   })
 
   it('lists the side panel toggle after the workbench', () => {

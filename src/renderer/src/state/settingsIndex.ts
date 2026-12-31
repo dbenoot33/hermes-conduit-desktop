@@ -46,6 +46,33 @@ export type SettingsPage =
  */
 export type SettingNeed = 'connected' | 'links' | 'directory' | 'host' | 'mac' | 'dashboards'
 
+/** What a setting needs to be offered right now: Hermes signed in, its plugin's Links or bot directory, two dashboards, a Mac. */
+export interface SettingAvailability {
+  url: boolean
+  hosts: number
+  links: boolean
+  directory: boolean
+  mac: boolean
+}
+
+/** Whether Settings offers a setting with this `needs` right now (a row on Settings home is drawn, not judged here). */
+export function settingAvailable(entry: IndexedSetting, at: SettingAvailability): boolean {
+  switch (entry.needs) {
+    case 'links':
+      return at.links && at.url
+    case 'directory':
+      return at.directory
+    case 'host':
+      return at.url
+    case 'mac':
+      return at.mac
+    case 'dashboards':
+      return at.hosts > 1
+    default:
+      return true
+  }
+}
+
 export interface IndexedSetting {
   /** The `data-setting` anchor on its row; a page's own entry is `page.<page>`. */
   id: string

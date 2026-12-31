@@ -2884,6 +2884,12 @@ function macMenu(): Menu {
     if (front && !front.isDestroyed() && (chatBrowserWindows.has(front) || quickAsk.owns(front))) front.webContents.send(IPC.menu, action)
     else command(action)()
   }
+  // The command palette opens in the window in front: a chat window's own, else the main window's.
+  const palette = () => {
+    const front = BrowserWindow.getFocusedWindow()
+    if (front && !front.isDestroyed() && chatBrowserWindows.has(front)) front.webContents.send(IPC.menu, 'palette')
+    else command('palette')()
+  }
   // The side panel toggle goes to a chat window in front, whose own header has its panel; else the dashboard or main window's.
   const toggleSidePanel = () => {
     const front = BrowserWindow.getFocusedWindow()
@@ -2928,6 +2934,8 @@ function macMenu(): Menu {
     {
       label: t('View'),
       submenu: [
+        { label: t('Command Palette'), accelerator: 'Cmd+K', click: palette },
+        { type: 'separator' },
         { label: t('Make Text Bigger'), accelerator: 'Cmd+Plus', click: textSize('text-bigger') },
         { label: t('Make Text Smaller'), accelerator: 'Cmd+-', click: textSize('text-smaller') },
         { label: t('Make Text Normal Size'), accelerator: 'Cmd+0', click: textSize('text-normal') },
@@ -2952,11 +2960,7 @@ function macMenu(): Menu {
     { role: 'windowMenu' },
     {
       role: 'help',
-      submenu: [
-        { label: t('Keyboard Shortcuts'), accelerator: 'Cmd+/', click: command('shortcuts') },
-        // ⌘K opens the same list; the menu shows ⌘/ alone.
-        { label: t('Keyboard Shortcuts'), accelerator: 'Cmd+K', click: command('shortcuts'), visible: false, acceleratorWorksWhenHidden: true }
-      ]
+      submenu: [{ label: t('Keyboard Shortcuts'), accelerator: 'Cmd+/', click: command('shortcuts') }]
     }
   ]
   return Menu.buildFromTemplate(template)

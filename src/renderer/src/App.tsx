@@ -37,7 +37,7 @@ import { SettingsSearchField, SettingsSearchResults } from './components/Setting
 import { PageScope, ScopeNote, SettingsProfileName } from './components/SettingsScope'
 import { scopeLabel, settingScope, speaksWithScope } from './state/settingsScope'
 import { isShared } from './state/dictationVocabulary'
-import { SETTINGS_PAGES, searchSettings, settingsIndex, type IndexedSetting, type SettingsPage } from './state/settingsIndex'
+import { SETTINGS_PAGES, searchSettings, settingAvailable, settingsIndex, type IndexedSetting, type SettingsPage } from './state/settingsIndex'
 import { revealSetting } from './state/revealSetting'
 import { Composer } from './components/Composer'
 import { ModelPicker } from './components/ModelPicker'
@@ -370,8 +370,10 @@ import { holdRunningTurns, useHiddenRowReads } from './state/hiddenRows'
 import { noteReplacedChat } from './state/newChatReset'
 import { botsWithLatestPreviews, previewAsks, useLatestPreviews, withLatestPreviews } from './state/latestPreviews'
 import { muteOf, muteOfTarget, muteProfilesToAsk, turnNotifies, useChatMute, type MuteTarget } from './state/chatMute'
-import { SCALES, applyScale, glyphs, nextScale, readScale, reservedCombos, scaleFromStorage, shortcutFor, wheelSteps } from './state/shortcuts'
+import { SCALES, applyScale, glyphs, nextScale, readScale, reservedCombos, scaleFromStorage, sectionTitle, shortcutFor, wheelSteps } from './state/shortcuts'
+import type { PaletteItem } from './state/palette'
 import { pressRecord, recordsHere } from './state/recordKey'
+import { CommandPalette, sheetInFront } from './components/CommandPalette'
 import { ShortcutsSheet } from './components/ShortcutsSheet'
 import { HotkeySetting } from './components/HotkeySetting'
 import { LoginItemSetting } from './components/LoginItemSetting'
@@ -396,7 +398,7 @@ import { StudioPanel, useStudioBeside } from './components/StudioPanel'
 import { setActionRunner, setNavigator, useValue } from './plugins/sdk'
 import { useWindowPlugins } from './state/windowPlugins'
 import { useHostChatState } from './state/pluginHostState'
-import { acceleratorComboName, commandFor } from './plugins/commands'
+import { acceleratorComboName, comboLabel, commandFor, pluginCommands } from './plugins/commands'
 import { refreshKeptTheme } from './plugins/themes'
 import { $pluginSettingsRequest, openPluginSettings, pluginSettingsPages, pluginSettingsTarget, takePluginSettingsRequest } from './plugins/settingsPages'
 import { PluginSettingsPage } from './components/PluginSettingsPage'
@@ -975,6 +977,15 @@ function Shell({
   // The Mac's menu bar sends its shortcuts; elsewhere the window reads Ctrl and the same key.
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const closeShortcuts = useCallback(() => setShortcutsOpen(false), [])
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const paletteOpenRef = useRef(false)
+  paletteOpenRef.current = paletteOpen
+  // At once, not on the next draw: the row picked runs right after, and a command waits out an open palette.
+  const closePalette = useCallback(() => {
+    paletteOpenRef.current = false
+    setPaletteOpen(false)
+  }, [])
+  const openPalette = useCallback(() => runShortcut.current('palette'), [])
   const [chatScale, setChatScale] = useState(readScale)
   useEffect(() => applyScale(chatScale), [chatScale])
   // A chat in its own window changed the size: this window follows it.
@@ -995,6 +1006,8 @@ function Shell({
   const [studioOn, setStudioOn] = useState(true)
   /** Settings asked for on an opt-in's switch (Studio's, the Workbench's) while it is off: the switch's settings id. */
   const [switchRequest, setSwitchRequest] = useState<{ id: string; n: number } | null>(null)
+  /** A setting the command palette picked: Settings opens on its page and lands on the row. */
+  const [settingRequest, setSettingRequest] = useState<{ id: string; n: number } | null>(null)
   useEffect(() => {
     void window.conduit.studioOn?.().then(setStudioOn, () => undefined)
   }, [])
@@ -1106,6 +1119,8 @@ function Shell({
   }, [openNewChatLink, status.url])
   const runShortcut = useRef<(action: MenuAction) => void>(() => {})
   runShortcut.current = action => {
+    // The palette keeps the keys while it is open; only its own shortcut closes it.
+    if (paletteOpenRef.current && action !== 'palette') return
     // The Mac menu consumes these keys before the renderer sees keydown.
     const { target, consumed } = terminalMenuRoute(document.activeElement, action)
     if (target && !target.dispatchEvent(new CustomEvent('terminal-menu', { detail: action, cancelable: true }))) return
@@ -1123,6 +1138,13 @@ function Shell({
       setSwitchRequest({ id: 'browser.studio', n: Date.now() })
     }
     else if (action === 'shortcuts') setShortcutsOpen(open => !open)
+    else if (action === 'palette') {
+      if (paletteOpenRef.current) return closePalette()
+      // In the shortcut sheet's place; over any other sheet it stays shut, so nothing acts behind that one.
+      if (shortcutsOpen) setShortcutsOpen(false)
+      else if (sheetInFront()) return
+      setPaletteOpen(true)
+    }
     else if (action === 'record') {
       // The chat on screen records: a docked chat's in its own page, else this page's composer (issue 1173).
       // A recording still running in this page, under the docked chat, is ended first.
@@ -1218,9 +1240,12 @@ function Shell({
       if (event.ctrlKey && !event.metaKey && !event.shiftKey && event.target instanceof Element && event.target.closest('.bench-code .bench-terminal, .code-resume-terminal .bench-terminal')) return
       const action = shortcutFor(event, false)
       if (!action) return
+      if (paletteOpenRef.current && action !== 'palette') return
       // A terminal keeps Ctrl+B (readline, tmux's prefix) and Ctrl+K (readline's kill to the end): the key goes to the shell there.
-      if ((action === 'toggle-workbench' || (action === 'shortcuts' && event.key.toLowerCase() === 'k')) && event.target instanceof Element && event.target.closest('.bench-terminal')) return
+      if ((action === 'toggle-workbench' || action === 'palette') && event.target instanceof Element && event.target.closest('.bench-terminal')) return
       event.preventDefault()
+      // Held down, ⌘K would open and close the palette over and over.
+      if (action === 'palette' && event.repeat) return
       runShortcut.current(action)
     }
     window.addEventListener('keydown', onKey)
@@ -1249,6 +1274,7 @@ function Shell({
     }
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat) return
+      if (paletteOpenRef.current) return
       // A terminal keeps its keys, as it keeps Ctrl+B and Ctrl+K.
       if (event.target instanceof Element && event.target.closest('.bench-terminal')) return
       const run = commandFor(event, $contributions.get(), reserved, mac)
@@ -1365,6 +1391,8 @@ function Shell({
   const feedsServed = usePluginServed(connected, status.url, keptHosts, FEEDS_CAPABILITY)
   const feeds = useFeeds(connected, pageStores, feedsServed.own, feedsServed.far)
   const chatSyncServed = usePluginServed(connected, status.url, [], CHAT_SYNC_CAPABILITY).own === true
+  const linksServed = usePluginServed(connected, status.url, [], ROOM_LINKS_CAPABILITY).own === true
+  const directoryServed = usePluginServed(connected, status.url, [], BOT_DIRECTORY_CAPABILITY).own === true
   useManagedWork(connected, status.url, usePluginServed(connected, status.url, keptHosts, MANAGED_WORK_CAPABILITY))
   const inboxOffered = inbox.available || feeds.offered
   const visiblePinnedRail = useMemo(
@@ -5212,6 +5240,74 @@ function Shell({
     if (groupGone) leaveGroup()
   }, [groupGone, leaveGroup])
 
+  // The command palette's rows (⌘K), from what this window knows now; the palette keeps the list it opened with.
+  const paletteItems = (): PaletteItem[] => {
+    const mac = window.conduit.platform === 'darwin'
+    const items: PaletteItem[] = []
+    const addAction = (id: MenuAction, title: string, keywords = '') => {
+      items.push({ key: `action:${id}`, group: 'commands', title, glyph: glyphs(id, mac), keywords, run: () => runShortcut.current(id) })
+    }
+    addAction('new-chat', t('New Chat'), 'new chat start')
+    addAction('new-window', t('New Window'), 'window hermes')
+    addAction('search', t('Search'), 'find chats messages')
+    addAction('stop', t('Stop'), 'stop cancel halt')
+    addAction('record', t('Record'), 'record voice dictate microphone')
+    addAction('toggle-sidebar', t('Show or Hide Sidebar'), 'sidebar list')
+    if (workbenchOn) addAction('toggle-workbench', t('Show or Hide Workbench'), 'workbench code terminal')
+    addAction('toggle-side-panel', t('Show or Hide Side Panel'), 'side panel files browser')
+    addAction('text-bigger', t('Make Text Bigger'), 'text size larger zoom')
+    addAction('text-smaller', t('Make Text Smaller'), 'text size smaller zoom')
+    addAction('text-normal', t('Make Text Normal Size'), 'text size normal reset')
+    addAction('shortcuts', t('Keyboard Shortcuts'), 'shortcuts keys sheet')
+    for (const target of visiblePinnedRail) {
+      items.push({ key: `go:${target}`, group: 'go', title: sectionTitle(target), keywords: `go to ${target}`, run: () => selectRailSection(target) })
+    }
+    items.push({ key: 'go:settings', group: 'go', title: t('Settings'), glyph: glyphs('settings', mac), keywords: 'settings preferences', run: () => runShortcut.current('settings') })
+    for (const row of listedRows ?? []) {
+      const title = cleanTitle(row.title ?? '')
+      if (!title) continue
+      items.push({ key: `chat:${row.profile ?? ''}:${row.id}`, group: 'chats', title, keywords: row.preview ?? '', run: () => selectRow(row) })
+    }
+    for (const bot of roster.bots ?? []) {
+      items.push({
+        key: `bot:${bot.name}`,
+        group: 'bots',
+        title: bot.title ?? bot.name,
+        subtitle: `${t('Bot')} · ${bot.name}`,
+        keywords: `bot ${bot.name}`,
+        run: () => openBot(bot)
+      })
+    }
+    const settingAvailability = { url: Boolean(status.url), hosts: status.hosts?.length ?? 0, links: linksServed, directory: directoryServed, mac: window.conduit.platform === 'darwin' }
+    for (const entry of settingsIndex()) {
+      if (!settingAvailable(entry, settingAvailability)) continue
+      const page = entry.page === 'main' ? t('Settings') : SETTINGS_PAGES[entry.page].title()
+      items.push({
+        key: `setting:${entry.id}`,
+        group: 'settings',
+        title: entry.label,
+        subtitle: page,
+        keywords: [entry.section, page, ...(entry.terms ?? [])].filter(Boolean).join(' '),
+        run: () => {
+          setSection('settings')
+          setSettingRequest({ id: entry.id, n: Date.now() })
+        }
+      })
+    }
+    for (const command of pluginCommands($contributions.get(), reservedCombos(mac), mac)) {
+      items.push({
+        key: `plugin:${command.key}`,
+        group: 'plugins',
+        title: command.label,
+        subtitle: command.category,
+        keywords: command.keywords.join(' '),
+        glyph: command.combo ? comboLabel(command.combo, mac) : undefined,
+        run: command.run
+      })
+    }
+    return items
+  }
+
   return (
     <GlowContext.Provider value={glowOf}>
       {farPcHosts.map(h => <FarPcControl key={h.host} host={h.host} hostName={hostName(h.host)} bots={h.bots} state={pcState} />)}
@@ -5490,7 +5586,7 @@ function Shell({
             )}
             {/* Over the chat, which stays as it was under it. */}
             {groupInChats ? <div className="group-pane">{groupPane}</div> : null}
-            {dockedChat ? <DockedChatPane key={dockedChat.host} chat={dockedChat} frame={dockedFrame} shown={dockedShown} onMoved={closeDocked} onCall={setDockedCalling} /> : null}
+            {dockedChat ? <DockedChatPane key={dockedChat.host} chat={dockedChat} frame={dockedFrame} shown={dockedShown} onMoved={closeDocked} onPalette={openPalette} onCall={setDockedCalling} /> : null}
             {/* Kept while another dashboard's chat is docked over it, so coming back to it doesn't open it again. */}
             <main className="chat" aria-label={title || t('Chat')} ref={chatPane} inert={!!codeRoot || !!dockedChat || groupInChats} style={dockedChat ? { display: 'none' } : undefined}>
               {showsTabStrip(tabs) && !selected.botChat ? (
@@ -6246,6 +6342,8 @@ function Shell({
             onWorkbenchOn={setWorkbenchOn}
             switchRequest={switchRequest}
             onSwitchRequestTaken={() => setSwitchRequest(null)}
+            settingRequest={settingRequest}
+            onSettingRequestTaken={() => setSettingRequest(null)}
             usageRequest={usageRequest}
             onUsageRequestTaken={() => setUsageRequest(null)}
             connectionRequest={connectionRequest}
@@ -6267,6 +6365,7 @@ function Shell({
         )}
       </div>
       <PanelPresence edge="pop">{shortcutsOpen ? <ShortcutsSheet sections={visiblePinnedRail} onClose={closeShortcuts} /> : null}</PanelPresence>
+      <PanelPresence edge="pop">{paletteOpen ? <CommandPalette items={paletteItems()} onClose={closePalette} /> : null}</PanelPresence>
       {archivedOpen && onChats && connected ? (
         <ArchivedChats
           host={status.url ?? ''}
@@ -6464,6 +6563,8 @@ function Settings({
   onWorkbenchOn,
   switchRequest,
   onSwitchRequestTaken,
+  settingRequest,
+  onSettingRequestTaken,
   usageRequest,
   onUsageRequestTaken,
   connectionRequest,
@@ -6513,6 +6614,9 @@ function Settings({
   onWorkbenchOn: (on: boolean) => void
   switchRequest: { id: string; n: number } | null
   onSwitchRequestTaken: () => void
+  /** A setting the command palette picked: Settings opens on its page and lands on the row. */
+  settingRequest: { id: string; n: number } | null
+  onSettingRequestTaken: () => void
   /** The Context panel's All usage asked for Usage (hermes-conduit issue 3847). */
   usageRequest: number | null
   onUsageRequestTaken: () => void
@@ -6579,21 +6683,8 @@ function Settings({
   }, [searching, query])
   const results = useMemo(() => {
     if (!hasQuery) return []
-    const offered = settingsIndex().filter(entry =>
-      entry.page === 'main'
-        ? homeRows.has(entry.id)
-        : entry.needs === 'links'
-          ? linksServed && Boolean(status.url)
-          : entry.needs === 'directory'
-            ? directoryServed
-            : entry.needs === 'host'
-              ? Boolean(status.url)
-              : entry.needs === 'mac'
-                ? window.conduit.platform === 'darwin'
-                : entry.needs === 'dashboards'
-                  ? (status.hosts?.length ?? 0) > 1
-                  : true
-    )
+    const availability = { url: Boolean(status.url), hosts: status.hosts?.length ?? 0, links: linksServed, directory: directoryServed, mac: window.conduit.platform === 'darwin' }
+    const offered = settingsIndex().filter(entry => (entry.page === 'main' ? homeRows.has(entry.id) : settingAvailable(entry, availability)))
     return searchSettings(offered, query)
   }, [hasQuery, query, homeRows, linksServed, directoryServed, status.url, status.hosts])
   // Multiplayer's home link is off while disconnected, so its results are too.
@@ -6680,6 +6771,19 @@ function Settings({
     setFound({ ids: [switchRequest.id], n: Date.now() })
     onSwitchRequestTaken()
   }, [switchRequest, onSwitchRequestTaken])
+  useEffect(() => {
+    if (settingRequest === null) return
+    const entry = settingsIndex().find(each => each.id === settingRequest.id)
+    if (entry) {
+      setQuery('')
+      setPluginPage(null)
+      opened.current = entry.page === 'main' ? null : entry.id
+      setPage(entry.page)
+      const ids = entry.id.startsWith('page.') ? [] : [entry.id, ...(entry.fallback ? [entry.fallback] : [])]
+      setFound({ ids, n: Date.now() })
+    }
+    onSettingRequestTaken()
+  }, [settingRequest, onSettingRequestTaken])
   useEffect(() => {
     if (appearanceRequest === null) return
     setPluginPage(null)

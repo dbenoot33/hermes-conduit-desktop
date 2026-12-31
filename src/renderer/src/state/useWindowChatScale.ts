@@ -16,7 +16,8 @@ export function useWindowChatScale(): void {
       // size it writes reaches every window. The View menu's commands come only to a window's own page: the
       // main window takes one, and a docked page follows what it wrote.
       if (by === null) return false
-      scale = nextScale(scale, by)
+      // From what's saved: the window's command palette steps it too.
+      scale = nextScale(readScale(), by)
       applyScale(scale)
       return true
     }

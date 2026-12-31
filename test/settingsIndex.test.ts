@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { FunctionComponent } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { configSettingId, searchSettings, settingsIndex, SETTINGS_GROUPS, SETTINGS_PAGES, type IndexedSetting } from '../src/renderer/src/state/settingsIndex'
+import { configSettingId, searchSettings, settingAvailable, settingsIndex, SETTINGS_GROUPS, SETTINGS_PAGES, type IndexedSetting } from '../src/renderer/src/state/settingsIndex'
 import { revealSetting } from '../src/renderer/src/state/revealSetting'
 
 const renderer = join(__dirname, '../src/renderer/src')
@@ -409,5 +409,27 @@ describe('Settings search field and results', () => {
     press(host.querySelector('#settings-search-results button')!, 'Escape')
     expect(input.value).toBe('')
     expect(document.activeElement).toBe(input)
+  })
+})
+
+
+describe('settingAvailable', () => {
+  const at = { url: true, hosts: 2, links: true, directory: true, mac: true }
+  const need = (needs?: IndexedSetting['needs']): IndexedSetting => ({ id: 'x', label: 'X', page: 'chat', needs })
+
+  it('offers a setting by what the host and app provide', () => {
+    expect(settingAvailable(need('links'), at)).toBe(true)
+    expect(settingAvailable(need('links'), { ...at, links: false })).toBe(false)
+    expect(settingAvailable(need('links'), { ...at, url: false })).toBe(false)
+    expect(settingAvailable(need('directory'), at)).toBe(true)
+    expect(settingAvailable(need('directory'), { ...at, directory: false })).toBe(false)
+    expect(settingAvailable(need('host'), at)).toBe(true)
+    expect(settingAvailable(need('host'), { ...at, url: false })).toBe(false)
+    expect(settingAvailable(need('mac'), at)).toBe(true)
+    expect(settingAvailable(need('mac'), { ...at, mac: false })).toBe(false)
+    expect(settingAvailable(need('dashboards'), at)).toBe(true)
+    expect(settingAvailable(need('dashboards'), { ...at, hosts: 1 })).toBe(false)
+    expect(settingAvailable(need('connected'), { url: false, hosts: 0, links: false, directory: false, mac: false })).toBe(true)
+    expect(settingAvailable(need(undefined), { url: false, hosts: 0, links: false, directory: false, mac: false })).toBe(true)
   })
 })

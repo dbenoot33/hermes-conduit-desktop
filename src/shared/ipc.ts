@@ -727,9 +727,10 @@ export interface ConduitApi {
   /**
    * A docked page tells the main window's pane, straight through its frame: 'moved' when its chat opened in
    * a window of its own, 'closed' when its room copy was deleted (either closes the pane), 'ask' for whether
-   * Chats is on screen, 'calling' and 'call-ended' as a call starts and ends in its chat, 'gone' when Hermes says its chat isn't there.
+   * Chats is on screen, 'calling' and 'call-ended' as a call starts and ends in its chat, 'gone' when Hermes says its chat isn't there,
+   * 'palette' when Ctrl+K is pressed in it.
    */
-  dockedToPane(message: 'moved' | 'closed' | 'ask' | 'calling' | 'call-ended' | 'gone'): void
+  dockedToPane(message: 'moved' | 'closed' | 'ask' | 'calling' | 'call-ended' | 'gone' | 'palette'): void
   /** The main window asks a docked chat to start a call (answering a ring on its dashboard), with the ring's opening. */
   onDockedCallStart?(listener: (call: DockedCallStart) => void): () => void
   /** Whether this chat window is kept on top of every other window (issue 608); null outside a chat window. */
@@ -889,6 +890,8 @@ export type MenuAction =
   | 'text-smaller'
   | 'text-normal'
   | 'shortcuts'
+  /** ⌘K: the command palette (the shortcut sheet stays on ⌘/). */
+  | 'palette'
   /** ⌘⇧R: a recording in the composer on screen, or the running one ended as Dictate (issue 1173). */
   | 'record'
   | 'toggle-sidebar'
