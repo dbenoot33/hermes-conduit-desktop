@@ -294,13 +294,23 @@ function Production({ id, onHome }: { id: string; onHome: () => void }) {
 
   useEffect(() => {
     let frame = 0
+    // reads answer in completion order, not the order they were asked: a slow read that answers after a newer one
+    // (the host moved the film while it was out) must not draw the superseded film over it and leave it there
+    let asked = 0
+    let drawn = 0
     const load = () => {
       cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() =>
+      frame = requestAnimationFrame(() => {
+        const mine = ++asked
         void host()
           .view(id)
-          .then(next => (next ? setV(next) : setMissing(true)))
-      )
+          .then(next => {
+            if (mine < drawn) return
+            drawn = mine
+            if (next) setV(next)
+            else setMissing(true)
+          })
+      })
     }
     load()
     const off = host().onChanged(changed => changed === id && load())
