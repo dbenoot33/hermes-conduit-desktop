@@ -55,6 +55,7 @@ import { probeHost, sameCertificateAddress } from './auth'
 import { forgetSignInSession, openSignInWindow } from './browserSignIn'
 import { openedPageUrl, pageServed, pageUrl, registerPageScheme, servePages } from './pages'
 import { cardPicture } from './cardPicture'
+import { prepareSlidePdf, previewSlidePdf, saveSlidePdf, cancelSlidePdf } from './slidePdf'
 import { CARD_PICTURE_ADDRESS, CARD_SCHEME_PRIVILEGES, serveCardRuntime } from './cardRuntime'
 import { BROWSER_CLOSED_PATH, browserKey, closedBody } from '../shared/sharedBrowser'
 import type { CloudResult, KeptHost, LinksOpenIn } from '../shared/ipc'
@@ -1870,6 +1871,24 @@ function registerIpc(): void {
   })
   // A card as a PNG, drawn again whole from what the chat's window has of it.
   ipcMain.handle(IPC.cardPicture, (_event, html: unknown, width: unknown) => cardPicture(CARD_PICTURE_ADDRESS, html, width))
+  // Export actions belong to the renderer's own main frame, never a page's sandbox frame.
+  const slideOwner = (event: Electron.IpcMainInvokeEvent) => event.senderFrame === event.sender.mainFrame ? BrowserWindow.fromWebContents(event.sender) : null
+  ipcMain.handle(IPC.prepareSlidePdf, (event, value: unknown) => {
+    const owner = slideOwner(event)
+    return owner ? prepareSlidePdf(owner, value) : { kind: 'failed' }
+  })
+  ipcMain.handle(IPC.previewSlidePdf, (event, id: unknown, index: unknown) => {
+    const owner = slideOwner(event)
+    return owner ? previewSlidePdf(owner, id, index) : null
+  })
+  ipcMain.handle(IPC.saveSlidePdf, (event, id: unknown) => {
+    const owner = slideOwner(event)
+    return owner ? saveSlidePdf(owner, id) : 'failed'
+  })
+  ipcMain.handle(IPC.cancelSlidePdf, (event, id: unknown) => {
+    const owner = slideOwner(event)
+    if (owner) cancelSlidePdf(owner, id)
+  })
   ipcMain.on(IPC.copyText, (_event, text: unknown) => {
     if (typeof text === 'string') clipboard.writeText(text)
   })

@@ -590,6 +590,10 @@ export interface ConduitApi {
   copyImage(bytes: ArrayBuffer): Promise<boolean>
   /** A card's page as a PNG at twice its size, drawn whole at `width` CSS pixels; null when it couldn't be. */
   cardPicture(html: string, width: number): Promise<Uint8Array | null>
+  prepareSlidePdf(source: import('./slidePdf').SlidePdfSource): Promise<import('./slidePdf').SlidePdfPrepared>
+  previewSlidePdf(id: string, index: number): Promise<string | null>
+  saveSlidePdf(id: string): Promise<import('./slidePdf').SlidePdfSaved>
+  cancelSlidePdf(id: string): Promise<void>
   /**
    * Saves a Kanban task's attachment where the person picks, streamed from
    * the board's /attachments/{id}. 'saved', 'cancelled', or what went wrong.
@@ -1194,6 +1198,10 @@ export const IPC = {
   saveBytes: 'conduit:save-bytes',
   copyImage: 'conduit:copy-image',
   cardPicture: 'conduit:card-picture',
+  prepareSlidePdf: 'conduit:prepare-slide-pdf',
+  previewSlidePdf: 'conduit:preview-slide-pdf',
+  saveSlidePdf: 'conduit:save-slide-pdf',
+  cancelSlidePdf: 'conduit:cancel-slide-pdf',
   saveKanbanAttachment: 'conduit:save-kanban-attachment',
   saveChatExport: 'conduit:save-chat-export',
   keptRpc: 'conduit:kept-rpc',

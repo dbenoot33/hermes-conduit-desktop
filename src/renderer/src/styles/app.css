@@ -24047,3 +24047,20 @@ html[data-window='voice'][data-platform='linux'] .voice-strip {
     outline-offset: -2px;
   }
 }
+
+.slide-pdf-preview {
+  width: min(880px, 90vw);
+  max-height: 90vh;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  padding: 16px;
+  background: var(--backdrop);
+  color: var(--text);
+}
+.slide-pdf-preview::backdrop { background: rgb(0 0 0 / 45%); }
+.slide-pdf-head, .slide-pdf-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.slide-pdf-head strong { margin-inline-end: auto; }
+.slide-pdf-controls { justify-content: center; margin-top: 12px; }
+.slide-pdf-image { aspect-ratio: 16 / 9; background: var(--surface); width: 100%; max-height: 60vh; display: grid; place-items: center; overflow: hidden; }
+.slide-pdf-image img { max-height: 100%; max-width: 100%; width: 100%; height: 100%; object-fit: contain; }
+.slide-pdf-preview [role=alert] { color: var(--text); }

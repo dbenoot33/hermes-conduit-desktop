@@ -57,6 +57,7 @@ import { Markdown } from './Markdown'
 import { BytesViewer, FileViewer, type ViewedBytes } from './FileViewer'
 import { PageCard, PageFull, type OpenPageFile } from './PagePreview'
 import { PageLoading } from './PageLoading'
+import { SlidePdfButton } from './SlidePdf'
 import { PictureProfile } from './Picture'
 import { Select } from './Select'
 
@@ -561,6 +562,7 @@ export function LivePageFull({
   const deckRead = loaded && 'html' in loaded && presentsAsSlides(loaded.html) ? loaded : null
   const deck = deckRead ? deckRead.html : null
   const [presenting, setPresenting] = useState<string | null>(null)
+  const [exportCovered, setExportCovered] = useState(false)
   // The read whose Present slides attempt failed, by identity: a re-read (version pick, Reload) drops the note.
   const [presentFailedOn, setPresentFailedOn] = useState<Loaded | null>(null)
   const presentRun = useRef(0)
@@ -598,7 +600,7 @@ export function LivePageFull({
       onClose={onClose}
       storage={storage}
       onOpenFile={files.open}
-      covered={files.covered}
+      covered={files.covered || exportCovered}
       note={
         isCard ? (
           <>
@@ -647,6 +649,7 @@ export function LivePageFull({
           ))}
         </Select>
       ) : null}
+      {deck && deckRead ? <SlidePdfButton key={deckRead.url} html={deck} onCovered={setExportCovered} /> : null}
       {deck && deckRead ? (
         <button ref={presentButton} className="secondary" onClick={() => void present(deck, deckRead)}>
           {t('Present slides')}
