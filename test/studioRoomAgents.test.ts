@@ -114,3 +114,30 @@ it('lists one that ended last, to hide only, so each press moves a row in the Ro
   await press('Move up: coordinator')
   expect(cards().slice(0, 2)).toEqual(['coordinator', 'trial'])
 })
+
+it('goes back to what is saved when a press is refused, and still follows the film', async () => {
+  await draw()
+  await press('Agents in Room')
+  const studio = (window as unknown as { studio: { act: unknown } }).studio
+  studio.act = async () => {
+    throw new Error('That film is closed.')
+  }
+  await press('Move up: coordinator')
+  expect(div.querySelector('[role=alert]')?.textContent).toBe('That film is closed.')
+  // the phone changes it next
+  v = { ...v, room: { first: { id: 'editor', name: 'editor' }, order: [], hidden: [], at: 2 } }
+  act(() => changed('fixture'))
+  await tick()
+  expect(button('Opens first: editor').getAttribute('aria-pressed')).toBe('true')
+})
+
+it('lets one that ended stop being the one that opens first', async () => {
+  await draw({ first: { id: 'old', name: 'old' }, order: [], hidden: [], at: 1 })
+  v = { ...v, agents: [agent('trial'), { ...agent('old', false), state: 'gone' }] }
+  act(() => changed('fixture'))
+  await tick()
+  await press('Agents in Room')
+  await press('Opens first: old')
+  expect(button('Opens first: old')).toBeUndefined()
+  expect(button('Hide: old')).toBeTruthy()
+})

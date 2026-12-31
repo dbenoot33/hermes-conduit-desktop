@@ -77,6 +77,18 @@ describe('kept here and with the phone’s', () => {
     expect(s.copies[''].film).toEqual(first('coordinator', 5001))
     expect(s.copies.nahida.film).toEqual(first('coordinator', 5001))
   })
+  it('still sends to the others when one profile can’t be written', async () => {
+    const s = setup()
+    const http = s.link.http
+    s.link.http = async (method, path, body) => {
+      if (method === 'PUT' && !path.includes('profile=')) throw new Error('500')
+      return http(method, path, body)
+    }
+    s.kept.set('film', openOn(NO_CHOICES, a('coordinator')))
+    await s.kept.sync('film')
+    expect(s.copies['']).toBeUndefined()
+    expect(s.copies.nahida.film.first?.id).toBe('coordinator')
+  })
   it('works with no Hermes, and sends what changed meanwhile once there is one', async () => {
     const s = setup()
     s.link.open = false

@@ -27,7 +27,7 @@ export function RoomAgentsSheet({ v, onRoom, onClose }: { v: StudioView; onRoom:
   useEffect(() => {
     if (!sending.current) setMine(null)
   }, [v.room])
-  // the ones that ended are chips under the Room's list, in no order: they come last, only to hide
+  // the ones that ended are chips under the Room's list, in no order: they come last, to hide or to stop opening on
   const present = v.agents.filter(a => a.state !== 'gone')
   const shown = listed(c, present)
   const ended = v.agents.filter(a => a.state === 'gone' && !isHidden(c, a))
@@ -36,10 +36,12 @@ export function RoomAgentsSheet({ v, onRoom, onClose }: { v: StudioView; onRoom:
   const change = (next: RoomChoices) => {
     sending.current++
     setMine(next)
-    void onRoom(next).then(e => {
+    const done = (e?: string) => {
       setError(e ?? '')
       if (!--sending.current && e) setMine(null)
-    })
+    }
+    // a refusal can throw too (the film closed meanwhile): the sheet goes back to what's saved
+    onRoom(next).then(done, (e: unknown) => done(e instanceof Error && e.message ? e.message : String(e)))
   }
   const who = (a: AgentView) => (
     <>
@@ -85,6 +87,7 @@ export function RoomAgentsSheet({ v, onRoom, onClose }: { v: StudioView; onRoom:
           {ended.map(a => (
             <li className="row" key={a.id}>
               {who(a)}
+              {a.id === first ? button(a, t('Opens first@@studio'), () => change(openOn(c, null)), { pressed: true }) : null}
               {button(a, t('Hide'), () => change(hide(c, a, v.agents)))}
             </li>
           ))}
