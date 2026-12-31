@@ -20,7 +20,7 @@ import { approvalsOff, noteApprovalModeSaved, onApprovalModeSaved, readApprovalM
 import { updateConfig, withValue } from './profileConfig'
 import { SAVE_AFTER_MS, forgetSavedTranscript, saveTranscript, savedTranscript } from './savedTranscripts'
 import { forgetOlderPages, keepTranscript, keptOlderAt, keptTranscript, keyOf, settled, standIn, type OlderAt } from './transcriptCache'
-import { addChatNote, chatNotes, forgetChatNote, rememberChatNotes, withChatNotes, withoutChatNote, withoutResetReceipts } from './chatNotes'
+import { addChatNote, chatNotes, forgetChatNote, placeChatNotes, rememberChatNotes, withChatNotes, withoutChatNote, withoutResetReceipts } from './chatNotes'
 import { TranscriptStore } from './transcriptStore'
 import { ChatCheck } from './chatCheck'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -770,6 +770,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
         })
         const chat = joined(resumedTranscript(result, rows, open.tooLong), open.older ?? null, new Set([storedId, result.stored_session_id ?? storedId]))
         let state = chat.state
+        for (const id of new Set([storedId, result.stored_session_id ?? storedId])) placeChatNotes(keyOf(id, profile, host), state)
         olderNow.current = chat.older
         setOlder(chat.older)
         state = withInflight(state, result)
@@ -1142,7 +1143,9 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       setOlder(olderAt)
       // The notes drawn now, and any kept for the chat, stay: Hermes' rows never hold them (issue 3394).
       rememberChatNotes(keyOf(stored, profile, host), transcriptRef.current)
-      for (const id of new Set([stored, result.stored_session_id ?? stored])) state = withChatNotes(state, chatNotes(keyOf(id, profile, host)))
+      const noteKeys = [...new Set([stored, result.stored_session_id ?? stored])].map(id => keyOf(id, profile, host))
+      for (const key of noteKeys) state = withChatNotes(state, chatNotes(key))
+      for (const key of noteKeys) placeChatNotes(key, state)
       state = withInflight(state, result)
       state = withPendingConnection(state, result)
       dispatch({ type: 'reset', state })
