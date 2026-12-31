@@ -2,7 +2,7 @@
  * Agents in Room: the film's agents in the person's order, the one the Room opens on, and the hidden ones to bring
  * back (src/shared/roomChoices.ts; the phone's sheet of the same name). Nothing here is sent to the film.
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { t } from '../../../shared/i18n'
 import { NO_CHOICES, hide, isHidden, listed, openOn, opener, step, unhide, type RoomChoices } from '../../../shared/roomChoices'
 import type { AgentView, StudioView } from '../../../shared/studio'
@@ -19,11 +19,28 @@ export function RoomAgentsSheet({ v, onRoom, onClose }: { v: StudioView; onRoom:
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
   }, [onClose])
-  const c = v.room ?? NO_CHOICES
-  const shown = listed(c, v.agents)
+  // the presses still on their way, so one right after another builds on it rather than on what the film said before
+  const sending = useRef(0)
+  const [mine, setMine] = useState<RoomChoices | null>(null)
+  const c = mine ?? v.room ?? NO_CHOICES
+  // what the film says next has them all, and a change from the phone after them
+  useEffect(() => {
+    if (!sending.current) setMine(null)
+  }, [v.room])
+  // the ones that ended are chips under the Room's list, in no order: they come last, only to hide
+  const present = v.agents.filter(a => a.state !== 'gone')
+  const shown = listed(c, present)
+  const ended = v.agents.filter(a => a.state === 'gone' && !isHidden(c, a))
   const hidden = v.agents.filter(a => isHidden(c, a))
   const first = opener(c, v.agents)?.id
-  const change = (next: RoomChoices) => void onRoom(next).then(e => setError(e ?? ''))
+  const change = (next: RoomChoices) => {
+    sending.current++
+    setMine(next)
+    void onRoom(next).then(e => {
+      setError(e ?? '')
+      if (!--sending.current && e) setMine(null)
+    })
+  }
   const who = (a: AgentView) => (
     <>
       <AgentFace name={a.name} look={lookOf(a.id)} />
@@ -60,8 +77,14 @@ export function RoomAgentsSheet({ v, onRoom, onClose }: { v: StudioView; onRoom:
             <li className="row" key={a.id}>
               {who(a)}
               {button(a, t('Opens first@@studio'), () => change(openOn(c, a.id === first ? null : a)), { pressed: a.id === first })}
-              {button(a, t('Move up'), () => change(step(c, a, -1, v.agents)), { off: i === 0 })}
-              {button(a, t('Move down'), () => change(step(c, a, 1, v.agents)), { off: i === shown.length - 1 })}
+              {button(a, t('Move up'), () => change(step(c, a, -1, present)), { off: i === 0 })}
+              {button(a, t('Move down'), () => change(step(c, a, 1, present)), { off: i === shown.length - 1 })}
+              {button(a, t('Hide'), () => change(hide(c, a, v.agents)))}
+            </li>
+          ))}
+          {ended.map(a => (
+            <li className="row" key={a.id}>
+              {who(a)}
               {button(a, t('Hide'), () => change(hide(c, a, v.agents)))}
             </li>
           ))}

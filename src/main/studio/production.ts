@@ -3871,7 +3871,8 @@ export class Production extends EventEmitter {
       for (const n of notes) Object.assign(n, { to: other, pokes: 0 })
       reached = await this.deliver(notes)
     }
-    if (!reached) for (const n of notes) n.to = to
+    // none could be: it waits for the first, who gets it on its next check
+    if (!reached && others.length) for (const n of notes) Object.assign(n, { to, delivery: `queued: ${this.s.agents[to!]?.name ?? 'the agent'} gets it when it next checks` })
     this.push()
     return batch
   }

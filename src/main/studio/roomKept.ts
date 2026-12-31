@@ -150,7 +150,12 @@ export class RoomsKept {
     if (!mine.at) return
     for (const c of copies) {
       if ((c.rooms[film]?.at ?? 0) >= mine.at) continue
-      await link.http('PUT', c.path, { installation_id: this.deps.computer(), device: 'Conduit for desktop', changes: { [ROOMS_KEY]: fitting({ ...c.rooms, [film]: mine }) } })
+      try {
+        await link.http('PUT', c.path, { installation_id: this.deps.computer(), device: 'Conduit for desktop', changes: { [ROOMS_KEY]: fitting({ ...c.rooms, [film]: mine }) } })
+      } catch (e) {
+        // the other profiles' copies still get it; this one on the next read
+        console.warn('Conduit Studio: a profile’s Room choices were not sent:', (e as Error).message)
+      }
     }
   }
 }

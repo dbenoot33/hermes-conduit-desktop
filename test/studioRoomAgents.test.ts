@@ -84,6 +84,16 @@ it('changes the choices from Agents in Room without moving the person', async ()
   expect(cards().slice(0, 3)).toEqual(['trial', 'coordinator', 'editor'])
 })
 
+it('keeps both of two quick presses', async () => {
+  await draw()
+  await press('Agents in Room')
+  act(() => button('Move up: coordinator').click())
+  act(() => button('Move up: coordinator').click())
+  await tick()
+  await settle()
+  expect(cards().slice(0, 3)).toEqual(['coordinator', 'trial', 'editor'])
+})
+
 it('says so when every agent is hidden, with the way back', async () => {
   const hidden = ['trial', 'editor', 'coordinator'].map(id => ({ id, name: id }))
   await draw({ order: [], hidden, at: 1 })
@@ -91,4 +101,16 @@ it('says so when every agent is hidden, with the way back', async () => {
   await press('Agents in Room')
   await press('Unhide: editor')
   expect(cards()[0]).toBe('editor')
+})
+
+it('lists one that ended last, to hide only, so each press moves a row in the Room', async () => {
+  await draw()
+  v = { ...v, agents: [agent('trial'), { ...agent('old', false), state: 'gone' }, agent('coordinator')] }
+  act(() => changed('fixture'))
+  await tick()
+  await press('Agents in Room')
+  expect(button('Move up: old')).toBeUndefined()
+  expect(button('Hide: old')).toBeTruthy()
+  await press('Move up: coordinator')
+  expect(cards().slice(0, 2)).toEqual(['coordinator', 'trial'])
 })
