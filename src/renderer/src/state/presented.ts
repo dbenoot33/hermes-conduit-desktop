@@ -16,9 +16,9 @@
  * (notifier#1352). A card it draws itself or shows as its Markdown goes in
  * the tool's answer; one whose feature it leaves out the host drops, and
  * Hermes gives it in the reply. It leaves out "show-cards" (no call screen
- * here), "review-cards" (no marks come back), "room-boards" and the
- * phone's text drafts. A card shown again under a live name replaces the
- * earlier one, as on the phone (`withCurrentLiveCards`, desktop#1405).
+ * here), "room-boards" and the phone's text drafts. A card shown again under
+ * a live name replaces the earlier one, as on the phone (`withCurrentLiveCards`,
+ * desktop#1405).
  */
 
 import { t } from '../../../shared/i18n'
@@ -39,6 +39,8 @@ export const PRESENT_FEATURES = [
   'board-cards',
   'diff-cards',
   'composed-cards',
+  // A review card's marks go back as a tap with action review, and its pages are read from /boards/reviews.
+  'review-cards',
   // A composed card's state, code, binds, run buttons, new inputs and nested sections (state/cardRuntime.ts).
   'card-code',
   // A card written in the reply as a `ui` block, drawn as it streams (state/replyCards.ts).

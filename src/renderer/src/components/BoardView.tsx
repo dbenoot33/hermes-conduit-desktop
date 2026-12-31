@@ -11,6 +11,7 @@ import { DrawnCardContext, withFieldValues } from '../state/cardExport'
 import { runsCode, useCardProgram } from '../state/cardRuntime'
 import { CardChart } from './CardChart'
 import { CardSource, ComparisonCard, DiffCard, MediaCard, PlacesCard, WeatherCard } from './RichCards'
+import { ReviewCard } from './ReviewCards'
 
 /**
  * The cards a conduit_show call showed: drawn here for the plainer kinds,
@@ -347,6 +348,8 @@ function CardBody({ card }: { card: Card }) {
       return <PlacesCard card={card} />
     case 'diff':
       return <DiffCard card={card} />
+    case 'review':
+      return <ReviewCard card={card} />
     case 'contact':
       return (
         <div className="shown-people">

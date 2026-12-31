@@ -58,7 +58,7 @@ describe('the card kinds the desktop declares (desktop issue 1397)', () => {
     expect(html).toContain('src="https://example.com/a.jpg"')
   })
 
-  it('leaves a design review to the Markdown, which this app doesn’t declare', () => {
+  it('leaves a review card it can’t read to the board’s Markdown', () => {
     const board = boardFrom('conduit_show', { ok: true, cards: [chart, { type: 'review', review: { options: [] } }], markdown: '## Pick' }, undefined)!
     expect(board).toMatchObject({ cards: [], markdown: '## Pick' })
   })

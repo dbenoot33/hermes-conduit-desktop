@@ -2,13 +2,14 @@
  * Boards: the cards one `conduit_show` call showed in a chat, after the
  * phone's RichBoard. The plugin's answer keeps the normalized cards (so the
  * chat's history draws them again), their Markdown, the layout and the
- * follow-ups. This app draws every kind but a review (whose marks it can't
- * send back); a board with one shows its Markdown whole, never part of it. A board is drawn
- * at its call's row, or where the reply writes the board's line
- * (`placeBoards`).
+ * follow-ups. This app draws every kind the host offers, a review card
+ * among them (state/reviewCards.ts); a board with one it can't draw shows
+ * its Markdown whole, never part of it. A board is drawn at its call's row,
+ * or where the reply writes the board's line (`placeBoards`).
  */
 
 import { splitReply } from './media'
+import { parseReview } from './reviewCards'
 
 export const SHOW_TOOL = 'conduit_show'
 
@@ -86,7 +87,7 @@ export function placeBoards(items: readonly PlacementItem[]): BoardPlacement {
 export const sameBoards = (a: readonly PlacedBoard[] | undefined, b: readonly PlacedBoard[] | undefined) =>
   a === b || (!!a && !!b && a.length === b.length && a.every((x, i) => x.id === b[i]!.id && x.board === b[i]!.board && x.key === b[i]!.key))
 
-/** The kinds drawn here; a composed card too, when all of it can be (`drawnCard`). */
+/** The kinds drawn here; a review card when `parseReview` reads it, a composed card when all of it can be (`drawnCard`). */
 const DRAWN = new Set([
   'stats',
   'table',
@@ -155,6 +156,9 @@ const drawnField = (item: Record<string, unknown>) => typeof item.id === 'string
  * unshown), or a composed card all of whose elements and buttons are drawn here, since its buttons are often the point.
  */
 export function drawnCard(card: Card): boolean {
+  // A review card is drawn only when it carries a review this app can read (its id and decisions);
+  // anything else keeps the board's Markdown, where its words still stand.
+  if (card.type === 'review') return parseReview(card) !== null
   if (card.type !== 'composed') return DRAWN.has(card.type)
   const actions = list(card.actions)
   if (!actions.every(composedButton)) return false

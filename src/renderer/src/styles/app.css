@@ -22330,6 +22330,425 @@ button.rail-brand-button:hover {
   background: color-mix(in srgb, var(--danger) 12%, transparent);
 }
 
+/* Review cards: a quick pick in the chat, or decisions and a review sheet (components/ReviewCards.tsx). */
+.shown-review {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+}
+.shown-review-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.shown-review-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+}
+.shown-review-kind .ico {
+  width: 14px;
+  height: 14px;
+}
+.shown-review-for {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+.shown-review-text {
+  margin: 0;
+  color: var(--text-2);
+}
+.shown-review-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px;
+}
+.shown-review-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--field);
+}
+.shown-review-tile.on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--field));
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.shown-review-tile-preview,
+.shown-review-option-preview {
+  position: relative;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.shown-review-preview {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--surface);
+}
+.shown-review-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.shown-review-scaler {
+  transform-origin: top left;
+}
+.shown-review-scaler .page-frame {
+  pointer-events: none;
+}
+.shown-review-loading {
+  font-size: 11px;
+  padding: 0 8px;
+  text-align: center;
+}
+.shown-review-pick {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+.shown-review-pick:disabled {
+  cursor: default;
+}
+.shown-review-expand {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  color: var(--text-2);
+  font-size: 13px;
+  cursor: pointer;
+}
+.shown-review-tile-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.shown-review-tile-label strong {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.shown-review-check {
+  display: inline-flex;
+  color: var(--accent);
+}
+.shown-review-check .ico {
+  width: 13px;
+  height: 13px;
+}
+.shown-review-option-text {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.shown-review-quick-send {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.shown-review-note,
+.shown-review-round-note {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.shown-review-round-note {
+  width: 100%;
+  resize: vertical;
+}
+.shown-review-decisions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.shown-review-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+.shown-review-row-title {
+  font-weight: 600;
+}
+.shown-review-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.shown-review-mark.approve {
+  color: var(--success);
+}
+.shown-review-mark.change {
+  color: var(--warning);
+}
+.shown-review-mark.skip {
+  color: var(--text-2);
+}
+.shown-review-settled {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.shown-review-settled-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+.shown-review-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.shown-review-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.shown-review-foot .spacer {
+  flex: 1;
+}
+.shown-review-sent {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+.shown-review-sheet {
+  width: min(720px, 100%);
+  max-height: 100%;
+  padding: 14px 18px 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.shown-review-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.shown-review-tools label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.shown-review-tools select {
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--field);
+  color: var(--text);
+}
+.shown-review-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.shown-review-strip .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.shown-review-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 10px;
+}
+.shown-review-side {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.shown-review-side-cell {
+  flex: 0 0 260px;
+  min-width: 0;
+}
+.shown-review-option {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--field);
+}
+.shown-review-option.on {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.shown-review-option-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.shown-review-option-head strong {
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.shown-review-switch {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.shown-review-segmented {
+  display: flex;
+  gap: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  overflow: hidden;
+  align-self: flex-start;
+}
+.shown-review-segmented button {
+  min-width: 44px;
+  padding: 6px 12px;
+  border: 0;
+  border-right: 1px solid var(--line);
+  background: var(--field);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+}
+.shown-review-segmented button:last-child {
+  border-right: 0;
+}
+.shown-review-segmented button.on {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--text);
+  font-weight: 600;
+}
+.shown-review-marks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.shown-review-mark-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.shown-review-mark-button {
+  flex: 1 1 90px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+}
+.shown-review-mark-button.approve {
+  color: var(--success);
+}
+.shown-review-mark-button.change {
+  color: var(--warning);
+}
+.shown-review-mark-button.skip {
+  color: var(--text-2);
+}
+.shown-review-mark-button.on {
+  color: #fff;
+}
+.shown-review-mark-button.approve.on {
+  background: var(--success);
+}
+.shown-review-mark-button.change.on {
+  background: var(--warning);
+}
+.shown-review-mark-button.skip.on {
+  background: var(--text-2);
+}
+.shown-review-mark-view {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.shown-review-sendbar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 0 14px;
+  border-top: 1px solid var(--line);
+}
+.shown-review-send {
+  width: 100%;
+  min-height: 40px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.review-full-picture {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  object-fit: contain;
+  background: var(--backdrop);
+}
+
 /* Conduit Studio beside a bot's chat (components/StudioPanel.tsx). */
 .studio-beside-body {
   flex: 1;
@@ -24043,6 +24462,17 @@ html[data-window='voice'][data-platform='linux'] .voice-strip {
 /* The row Enter runs, which a contrast theme's dropped fill would hide. */
 @media (forced-colors: active) {
   .palette-row.on {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+/* What only a fill shows on a review card: the option picked, the one shown and the mark given. */
+@media (forced-colors: active) {
+  .shown-review-tile.on,
+  .shown-review-option.on,
+  .shown-review-segmented button.on,
+  .shown-review-mark-button.on {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }

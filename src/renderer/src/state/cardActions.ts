@@ -18,6 +18,7 @@ import { list, plainMessage, text, type Card } from './boards'
 import { REPLY_CARDS_CAPABILITY } from './replyCards'
 import { CARD_EXPORT_CAPABILITY } from './cardExport'
 import { CARD_PAGES_CAPABILITY } from './livePages'
+import { REVIEW_ACTION, forgetReviews, type ReviewTap } from './reviewCards'
 
 export { plainMessage }
 import { STATUS_PATH, askAgainMs, askPluginStatus, onPluginStatusRead } from './plugin'
@@ -241,10 +242,11 @@ export function keepFieldValues(card: Card, chat: string | null, values: Record<
   keptFields = [...keptFields.filter(entry => !(entry.card === key && entry.chat === chat)), { card: key, chat, values }].slice(-MAX_KEPT_CARDS)
 }
 
-/** A dashboard signed out or removed takes its chats' kept field values and taps with it. */
+/** A dashboard signed out or removed takes its chats' kept field values, unsent review marks and taps with it. */
 export function forgetCardState(hosts: readonly string[]) {
   const kept = (chat: string) => hosts.includes(chat.split('\u001F')[0]!)
   keptFields = keptFields.filter(entry => kept(entry.chat))
+  forgetReviews(hosts)
   taps = Object.fromEntries(Object.entries(taps).filter(([key]) => kept(key.split('\u0000')[0]!)))
   tapListeners.forEach(listener => listener())
 }
@@ -319,12 +321,12 @@ export class TapNotSent extends Error {
 }
 
 /**
- * Posts a tap to the chat's own dashboard (refused once another is shown) and sends the user's message about it.
- * When the message can't go any more (the chat changed, a draft was typed, the dashboard switched, the send failed),
- * the tap is forgotten on the host where it can be, so no later message hears it, and this throws.
+ * Posts a tap's body to the chat's own dashboard (refused once another is shown) and sends the
+ * user's message about it. When the message can't go any more (the chat changed, a draft was typed,
+ * the dashboard switched, the send failed), the tap is forgotten on the host where it can be, so no
+ * later message hears it, and this throws.
  */
-export async function sendTap(context: CardChat, card: Card, button: string, values: Record<string, string>, message: string): Promise<void> {
-  const body = { card, action: button, values, sessions: context.sessionIds.slice(0, 4) }
+async function postTap(context: CardChat, body: Record<string, unknown>, message: string): Promise<void> {
   const post = shownHostHttp(context.host)
   let answer: { id?: unknown } | null
   try {
@@ -337,4 +339,18 @@ export async function sendTap(context: CardChat, card: Card, button: string, val
   if (sent) return
   if (context.drops && typeof answer?.id === 'string') await dropTap(context.host, withProfile(TAPS_PATH, context.profile, { id: answer.id }))
   throw new TapNotSent(true)
+}
+
+/** A tap button on a composed card, after the phone's RichCardButtonRow: its id, the fields as the user left them, and the message. */
+export async function sendTap(context: CardChat, card: Card, button: string, values: Record<string, string>, message: string): Promise<void> {
+  await postTap(context, { card, action: button, values, sessions: context.sessionIds.slice(0, 4) }, message)
+}
+
+/**
+ * A review card's marks: a tap with action "review" carrying the marks, then the user's message about
+ * them, as a tap button does. The plugin checks the marks against the round it keeps and saves them;
+ * the message's label is what it hears the tap by.
+ */
+export async function sendReviewTap(context: CardChat, card: Card, review: ReviewTap, message: string): Promise<void> {
+  await postTap(context, { card, action: REVIEW_ACTION, review, sessions: context.sessionIds.slice(0, 4) }, message)
 }

@@ -104,13 +104,15 @@ async function readPage(path: string, profile?: string): Promise<{ url: string |
  * the look it opened with, for as long as it's mounted. It's read as given at the mount, so a view that starts
  * presenting mounts a frame of its own (a new key) rather than turning it on. `storage`: a Live Page's own data (LivePages), asked for by the `window.hermes.storage` its
  * address was given; each call is answered to this frame alone. `onOpenFile`: its `window.hermes.openFile`, asked
- * only while the browser says the user has just clicked or pressed a key in this frame.
+ * only while the browser says the user has just clicked or pressed a key in this frame. `light`: the look the
+ * caller shows it in (a review option preview picked light or dark), or the app's own when left out.
  */
 export function PageFrame({
   url,
   title,
   height,
   inline = false,
+  light,
   onHeight,
   onEscape,
   storage,
@@ -121,6 +123,7 @@ export function PageFrame({
   title: string
   height?: number
   inline?: boolean
+  light?: boolean
   onHeight?: (height: number) => void
   onEscape?: () => void
   storage?: PageStorage
@@ -128,7 +131,8 @@ export function PageFrame({
   presenting?: boolean
 }) {
   const frame = useRef<HTMLIFrameElement>(null)
-  const theme = usePageTheme()
+  const appTheme = usePageTheme()
+  const theme = light === undefined || !appTheme ? appTheme : { ...appTheme, light }
   // Updating the framed address reloads its script; an active deck must keep its slide.
   const [initialTheme] = useState(theme)
   // Only an explicit Present slides hands the keyboard to the sandbox. A later load or
@@ -240,7 +244,7 @@ export function ReplyPage({ html, ready }: { html: string; ready: boolean }) {
  * A page over the whole window, with its name, the buttons its caller gives it and Done; Escape closes it, unless
  * it's `covered` by something of its own, which takes the key.
  */
-export function PageFull({ live, url, name, onClose, children, storage, onOpenFile, covered = false, note, presenting }: { live?: boolean; url: string | undefined; name: string; onClose: () => void; children?: ReactNode; storage?: PageStorage; onOpenFile?: OpenPageFile; covered?: boolean; note?: ReactNode; presenting?: boolean }) {
+export function PageFull({ live, url, name, onClose, children, storage, onOpenFile, covered = false, note, presenting, light }: { live?: boolean; url: string | undefined; name: string; onClose: () => void; children?: ReactNode; storage?: PageStorage; onOpenFile?: OpenPageFile; covered?: boolean; note?: ReactNode; presenting?: boolean; light?: boolean }) {
   useEffect(() => {
     if (covered) return
     const onKey = (event: KeyboardEvent) => {
@@ -264,7 +268,7 @@ export function PageFull({ live, url, name, onClose, children, storage, onOpenFi
           </button>
         </div>
         {note}
-        {url ? <PageFrame url={url} title={name} onEscape={covered ? undefined : onClose} storage={storage} onOpenFile={onOpenFile} presenting={presenting} /> : note ? null : <div className="page-frame page-frame-loading" />}
+        {url ? <PageFrame url={url} title={name} onEscape={covered ? undefined : onClose} storage={storage} onOpenFile={onOpenFile} presenting={presenting} light={light} /> : note ? null : <div className="page-frame page-frame-loading" />}
       </div>
     </OverWindow>
   )
