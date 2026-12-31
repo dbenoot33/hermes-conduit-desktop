@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { PendingRequest } from '@shared/ipc'
 import { approvalView, clarifyQuestions, lockedAnswers, type ClarifyQuestion } from '../state/needsYou'
 import { inputAnswer, inputPromptView, type InputPromptView } from '../state/inputPrompts'
-import { answeredOnHermesCard, lockAnswer } from '../state/lockAnswer'
+import { answeredOnHermesCard, lockAnswer, WAITING_CHANGED } from '../state/lockAnswer'
 import { answering, markExpired, noteLocked, type ExpiredQuestion } from '../state/expiredQuestions'
 import { useScrollReach } from '../state/scrollReach'
 import { useRequestArrival } from '../state/requestArrival'
@@ -65,7 +65,10 @@ function ApprovalCard({ request, chatTitle, arrives = false }: CardProps) {
     setError(null)
     try {
       const ok = await window.conduit.answerRequest(request.id, { choice })
-      if (!ok) setError(t('This was already answered somewhere else.'))
+      if (ok) {
+        // A local answer only asks the waiting list to read again; a legacy send is not a host receipt.
+        window.dispatchEvent(new Event(WAITING_CHANGED))
+      } else setError(t('This was already answered somewhere else.'))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }

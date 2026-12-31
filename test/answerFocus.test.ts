@@ -3,6 +3,7 @@ import { act, createElement, type ComponentType } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PendingRequest } from '../src/shared/ipc'
+import { WAITING_CHANGED } from '../src/renderer/src/state/lockAnswer'
 import { forgetArrivals } from '../src/renderer/src/state/requestArrival'
 
 /**
@@ -47,6 +48,27 @@ const approval = { id: 'a1', method: 'approval', sessionId: 's1', receivedAt: 1,
 const password = { id: 'p1', method: 'sudo', sessionId: 's1', receivedAt: 1, params: { command: 'apt install ffmpeg' } } as PendingRequest
 
 describe('an approval', () => {
+  it('asks the plugin list to reread only after a successful local decision', async () => {
+    const changed = vi.fn()
+    window.addEventListener(WAITING_CHANGED, changed)
+    try {
+      show(approval)
+      press(button('Allow once'))
+      expect(changed).not.toHaveBeenCalled()
+      await act(async () => settle(false))
+      expect(changed).not.toHaveBeenCalled()
+      answerRequest.mockRejectedValueOnce(new Error('timed out'))
+      press(button('Deny'))
+      await settled()
+      expect(changed).not.toHaveBeenCalled()
+      press(button('Deny'))
+      expect(changed).not.toHaveBeenCalled()
+      await act(async () => settle(true))
+      expect(changed).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener(WAITING_CHANGED, changed)
+    }
+  })
   it('gone to by hand past a draft, gives the keyboard to the message box once it is answered', async () => {
     document.body.innerHTML = '<main><div class="cards"></div><div class="composer-wrap"><textarea></textarea></div></main>'
     composer = document.querySelector('textarea')!

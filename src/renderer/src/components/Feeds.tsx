@@ -298,9 +298,16 @@ export function FeedReports({ feeds, scope, onAsk, onSettings }: ReportsProps) {
     return [...found.values()]
   }, [feedRow, feeds.rows, loaded])
   const sourcesKey = sources.map(feedStoreKey).join('\n')
-  // A new report anywhere it reads reads the list again; marking one read doesn't.
+  // A new report in any of the feeds it reads reads the list again; marking one read doesn't.
+  // Like the phone, compare each feed's latest report, not their global maximum:
+  // a faster dashboard's clock must not hide new reports from a slower one.
   const newest = useMemo(
-    () => Math.max(0, ...feeds.rows.filter(row => (feedRow ? row.key === feedRow.key : !row.feed.muted)).map(row => row.feed.latest?.at ?? 0)),
+    () => JSON.stringify(
+      feeds.rows
+        .filter(row => row.feed.latest && (feedRow ? row.key === feedRow.key : !row.feed.muted))
+        .map(row => [row.key, row.feed.latest!.at] as const)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    ),
     [feeds.rows, feedRow]
   )
   const scopeKey = feedRow ? feedRow.key : 'all'

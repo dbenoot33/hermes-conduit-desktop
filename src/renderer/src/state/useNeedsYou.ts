@@ -71,7 +71,7 @@ export function useRequests(all = false): PendingRequest[] {
  * Every profile's waiting list from the Conduit plugin, read every 20 s
  * while the window is on screen (every 4 s while a relayed question's card
  * shows, so an answer from another device clears it, issue 1011) and when a
- * turn ends. While it's hidden only a profile with rows is read, once a minute,
+ * turn ends or an approval or question settles. While it's hidden only a profile with rows is read, once a minute,
  * so the app icon's number lets go of what was answered elsewhere. A 404 on one
  * profile drops only that profile's rows and is retried at a slower pace (doubling
  * up to ten minutes); the list is unavailable only when every profile is missing.
@@ -223,6 +223,9 @@ export function useWaiting(connected: boolean, profiles: readonly string[]) {
         if (soon) clearTimeout(soon)
         soon = setTimeout(() => void run(), 800)
       }
+      // An approval or question settled, here or on another device: its row goes now, not at the next poll.
+      // A replayed one is history, and the reconnect reads the list anyway.
+      if ((event.type === 'approval.settled' || event.type === 'clarify.settled') && !event.replayed) void run()
     })
     return () => {
       stopped = true
