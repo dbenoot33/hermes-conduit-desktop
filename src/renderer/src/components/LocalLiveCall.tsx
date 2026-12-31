@@ -66,15 +66,20 @@ import {
   correctTurn,
   AGENT_INSTRUCTIONS,
   AGENT_LOOKUPS,
+  FREEZE_SNAPSHOT_PROMPT,
+  REQUEST_PHOTO,
+  REQUEST_PHOTO_TOOL,
   STATUS_PATH,
   agentConfigure,
   agentFrame,
   agentNote,
   audioStateFrame,
+  formatAskThreadStatus,
   lateResultText,
   localLiveAgent,
   localLivePersona,
   localStatus,
+  outOfBandChatNote,
   toolResult,
   videoDataFrame,
   videoStateFrame,
@@ -91,7 +96,8 @@ import { AskFirst, SEND_REQUEST, SET_ASK_FIRST, liveAsksFirst, switchedNote } fr
 import { AskFirstButton } from './AskFirstButton'
 import { CallCards } from './CallCards'
 import { FIND_CHAT, READ_CHAT, chatFinder } from '../state/chatFinder'
-import { pictureNoteText, type PictureNote } from '../state/callPicture'
+import { dataUrlBlob, pictureNoteText, type PictureKind, type PictureNote } from '../state/callPicture'
+import { modelFrame } from '../state/picture'
 import { CANCEL_JOB, INTERRUPT_JOB, LIST_JOBS, START_JOB, VoiceJobs, type VoiceJob } from '../state/voiceJobs'
 import { useChatReports, type ChatReport } from '../state/chatReports'
 import { workstreamSpokenLine, workstreamToolResponse, type WorkstreamSendResult } from '../state/workstreamCall'
@@ -103,7 +109,7 @@ import { ECHO_TAIL_MS, SpeakerGate, echoDelay, micLatency, talksOver } from '../
 import { ReplyRecord } from '../state/replyRecord'
 import { applyCorrections } from '../state/dictationVocabulary'
 import { LocalLiveVideoSession, listVideoCameras, type LiveVideoSource, type VideoCameraDevice } from '../state/localLiveVideo'
-import { CallVideoButton, CallVideoPreview } from './CallVideoControls'
+import { CallPhotoRequestCard, CallVideoButton, CallVideoPreview } from './CallVideoControls'
 
 interface Props {
   profile?: string
@@ -161,6 +167,8 @@ interface Props {
   onReportSpoken?: (id: string) => void
   /** Sends an explicit request into the workstream this call is kept with; null when its chat isn't one. */
   sendToCallWorkstream?: (request: string) => Promise<WorkstreamSendResult | null>
+  /** Sends a frozen high-resolution snapshot immediately to Hermes with a silent reference prompt. */
+  onSendSnapshot?: (dataUrl: string, kind: PictureKind, prompt: string) => Promise<boolean>
 }
 
 type Phase = 'starting' | 'reconnecting' | 'listening' | 'speaking' | 'failed'
@@ -231,7 +239,8 @@ export function LocalLiveCall({
   keepChatId,
   reports = [],
   onReportSpoken,
-  sendToCallWorkstream
+  sendToCallWorkstream,
+  onSendSnapshot
 }: Props) {
   const [phase, setPhase] = useState<Phase>('starting')
   const [problem, setProblem] = useState<string | null>(null)
@@ -247,7 +256,17 @@ export function LocalLiveCall({
   const [asking, setAsking] = useState(askFirst.current.on)
   const [agentMode, setAgentMode] = useState(false)
   const [chatEscalating, setChatEscalating] = useState(false)
+  const [chatTurnSeq, setChatTurnSeq] = useState(0)
   const [videoSupported, setVideoSupported] = useState(false)
+  const [freezingSnapshot, setFreezingSnapshot] = useState(false)
+  const [photoRequest, setPhotoRequest] = useState<{ callId: string; reason: string } | null>(null)
+  const photoRequestRef = useRef<{ callId: string; reason: string } | null>(null)
+  photoRequestRef.current = photoRequest
+  const [photoRequestBusy, setPhotoRequestBusy] = useState(false)
+  const photoRequestBusyRef = useRef(false)
+  photoRequestBusyRef.current = photoRequestBusy
+  const observedTurnsDone = useRef(turnsDone)
+  const claimedTurnsDone = useRef(turnsDone)
   const videoSupportedRef = useRef(false)
   const [liveVideoSource, setLiveVideoSource] = useState<LiveVideoSource | null>(null)
   const [liveVideoStream, setLiveVideoStream] = useState<MediaStream | null>(null)
@@ -566,6 +585,7 @@ export function LocalLiveCall({
     const next = queue.current.shift()
     if (!next) return
     active.current = { from: live.current.turnsDone, at: Date.now(), started: false }
+    setChatTurnSeq(n => n + 1)
     live.current.onSay(next)
     chatRequest.current = chatWork(live.current.requestChatId, next, active.current.at)
     syncWork()
@@ -647,8 +667,20 @@ export function LocalLiveCall({
         return
       }
       case LIST_JOBS: {
-        const result = jobs.current?.list() ?? { summary: 'No background jobs are running.' }
+        const result = { ...(jobs.current?.list() ?? { summary: 'No background jobs are running.' }) }
+        if (active.current) {
+          result.active_chat_turn = formatAskThreadStatus(active.current.at)
+        }
         return answer(event.id, event.name, result, true)
+      }
+      case REQUEST_PHOTO: {
+        const reason = (event.args.reason ?? '').trim() || t('to get a clearer look')
+        const displaced = photoRequestRef.current
+        if (displaced && displaced.callId !== event.id && !photoRequestBusyRef.current) {
+          answer(displaced.callId, REQUEST_PHOTO, { status: 'superseded', message: 'A newer photo request replaced this one.' }, false)
+        }
+        setPhotoRequest({ callId: event.id, reason })
+        return
       }
       case CANCEL_JOB:
         void jobs.current?.cancel(event.args.job_id).then(result => !ended.current && answer(event.id, event.name, result, true))
@@ -1079,6 +1111,7 @@ export function LocalLiveCall({
         // Told asking first as the call's switch is now, a reconnect included.
         if (agent.current) send(agentConfigure(agentWith.current ? liveInstructions({ ...agentWith.current, asksFirst: askFirst.current.on }) : agent.current, [
             ...FUNCTION_TOOLS,
+            REQUEST_PHOTO_TOOL,
             ...phoneRef.current.tools.map(tool => ({ type: 'function', ...tool }))
           ]))
         send(sessionUpdate())
@@ -1133,6 +1166,8 @@ export function LocalLiveCall({
         gate.current.replyEnded()
         keepHeard()
         setPhase('reconnecting')
+        setPhotoRequest(null)
+        setPhotoRequestBusy(false)
         leaving.current.pause()
         askFirst.current.dropped()
         if (gap.current.begin(mic.current)) playDropCue()
@@ -1254,6 +1289,7 @@ export function LocalLiveCall({
       }
     }
     if (!running && turnsDone >= current.until) {
+      claimedTurnsDone.current = Math.max(claimedTurnsDone.current, turnsDone)
       follow.current = null
       // A reply whose words never streamed is said whole.
       if (turn.current && !turn.current.spoke && lastReply?.trim()) speak(lastReply)
@@ -1283,6 +1319,7 @@ export function LocalLiveCall({
     // No early return: the count now matches the baseline, and the never-started watchdog below stays armed.
     rebaseRequestCount(current, turnsDone)
     if (turnsDone !== current.from) {
+      claimedTurnsDone.current = Math.max(claimedTurnsDone.current, turnsDone)
       active.current = null
       chatRequest.current = null
       syncWork()
@@ -1301,6 +1338,41 @@ export function LocalLiveCall({
     }, SEND_STALL_MS)
     return () => window.clearTimeout(timer)
   }, [running, turnsDone, lastReply, lastFailure])
+
+  // Mode 2: emit quiet 12 s / 20 s progress notes while an ask_thread turn runs long so the fast model doesn't re-ask.
+  useEffect(() => {
+    if (!agentMode || !chatEscalating) return
+    let repeatTimer = 0
+    const emitNote = () => {
+      if (ended.current || !active.current) return
+      const elapsed = Math.max(1, Math.round((Date.now() - active.current.at) / 1000))
+      const note = `[Background progress only — do not speak unless asked. Hermes is still working on the current chat turn (elapsed ${elapsed}s); wait for the result instead of asking again.]`
+      const existing = updates.current.findIndex(item => item.startsWith('[Background progress only — do not speak unless asked. Hermes is still working on the current chat turn'))
+      if (existing >= 0) updates.current[existing] = note
+      else updates.current.push(note)
+    }
+    const firstTimer = window.setTimeout(() => {
+      emitNote()
+      repeatTimer = window.setInterval(emitNote, 20_000)
+    }, 12_000)
+    return () => {
+      window.clearTimeout(firstTimer)
+      if (repeatTimer) window.clearInterval(repeatTimer)
+    }
+  }, [agentMode, chatEscalating, chatTurnSeq])
+
+  // Mode 2: inject a compact quiet note when Hermes finishes an out-of-band turn in the attached chat.
+  useEffect(() => {
+    const prev = observedTurnsDone.current
+    observedTurnsDone.current = turnsDone
+    if (ended.current || !agent.current || turnsDone <= prev) return
+    // Skip turns already consumed by the call's own ask_thread or follow effects.
+    if (turnsDone <= claimedTurnsDone.current || active.current || follow.current) return
+    const replyText = lastReply?.trim()
+    if (!replyText || replyText === '[SILENT]') return
+    const lastUser = [...items].reverse().find(item => item.kind === 'user')
+    updates.current.push(outOfBandChatNote(lastUser?.kind === 'user' ? lastUser.text : null, replyText))
+  }, [turnsDone, lastReply, items])
 
   // What Hermes waits on: said in the open turn and answered by the user's next words, or in agent mode told to the fast model.
   useEffect(() => {
@@ -1374,6 +1446,7 @@ export function LocalLiveCall({
 
   const [videoError, setVideoError] = useState<string | null>(null)
   const videoButtonRef = useRef<HTMLButtonElement | null>(null)
+  const muteButtonRef = useRef<HTMLButtonElement | null>(null)
   const attemptingVideoSource = useRef<LiveVideoSource>('camera')
 
   const liveVideoErrorText = (err: unknown, source: LiveVideoSource): string | null => {
@@ -1436,6 +1509,70 @@ export function LocalLiveCall({
     videoSession.current?.stop()
   }
 
+  const freezeAndSendSnapshot = async (prompt = FREEZE_SNAPSHOT_PROMPT): Promise<boolean> => {
+    setVideoError(null)
+    const snap = videoSession.current?.captureHighResSnapshot()
+    if (!snap || !onSendSnapshot) {
+      if (!ended.current) setVideoError(t('Couldn’t send the snapshot.'))
+      return false
+    }
+    setFreezingSnapshot(true)
+    try {
+      const ok = await onSendSnapshot(snap.dataUrl, snap.source === 'screen' ? 'screenshot' : 'picture', prompt)
+      if (!ok) {
+        if (!ended.current) setVideoError(t('Couldn’t send the snapshot.'))
+        return false
+      }
+      if (!ended.current && ready.current && videoSupportedRef.current) {
+        send(videoDataFrame(snap.relayBase64, snap.source === 'screen' ? 'screenshot' : 'photo', true))
+        if (agent.current) send(agentNote('[Call environment: user froze and shared a high-resolution snapshot from live video with Hermes.]'))
+      }
+      return true
+    } finally {
+      if (!ended.current) setFreezingSnapshot(false)
+    }
+  }
+
+  const handlePhotoRequestSnap = async () => {
+    const req = photoRequest
+    if (!req) return
+    setVideoError(null)
+    setPhotoRequestBusy(true)
+    try {
+      let ok = false
+      const prompt = `[Requested snapshot — ${req.reason}. Reply [SILENT] unless you need to answer now.]`
+      const usedLiveVideo = videoSession.current?.active === true
+      if (usedLiveVideo) {
+        ok = await freezeAndSendSnapshot(prompt)
+      } else {
+        const shot = await window.conduit.screenshot().catch(() => null)
+        if (shot && onSendSnapshot) {
+          const relayFrame = videoSupportedRef.current ? await modelFrame(dataUrlBlob(shot)).catch(() => null) : null
+          ok = await onSendSnapshot(shot, 'screenshot', prompt)
+          if (ok && relayFrame && !ended.current && ready.current && videoSupportedRef.current) {
+            send(videoDataFrame(relayFrame, 'screenshot', true))
+          }
+        }
+      }
+      if (!ended.current) {
+        if (!ok && !usedLiveVideo) setVideoError(t('Couldn’t send the snapshot.'))
+        if (photoRequestRef.current?.callId === req.callId) {
+          setPhotoRequest(null)
+        }
+        answer(req.callId, REQUEST_PHOTO, ok ? { status: 'sent', message: 'Sent a high-resolution snapshot to Hermes.' } : { status: 'failed', message: 'Could not capture a snapshot.' }, true)
+      }
+    } finally {
+      if (!ended.current) setPhotoRequestBusy(false)
+    }
+  }
+
+  const handlePhotoRequestDismiss = () => {
+    const req = photoRequest
+    if (!req) return
+    setPhotoRequest(null)
+    answer(req.callId, REQUEST_PHOTO, { status: 'declined', message: 'The user chose not to share a photo right now.' }, true)
+  }
+
   const runningJob = jobList.find(job => job.status === 'running') ?? null
   const escalatedToHermes = agentMode && (chatEscalating || runningJob !== null)
   const escalationDetail = runningJob?.step ? ` · ${runningJob.step}` : ''
@@ -1462,7 +1599,26 @@ export function LocalLiveCall({
             {videoError}
           </div>
         ) : null}
-        <CallVideoPreview stream={liveVideoStream} source={liveVideoSource} label={liveVideoLabel} focusTargetRef={videoButtonRef} onStop={stopLiveVideo} />
+        {photoRequest ? (
+          <CallPhotoRequestCard
+            reason={photoRequest.reason}
+            hasLiveVideo={liveVideoSource !== null}
+            busy={photoRequestBusy}
+            focusTargetRef={videoButtonRef}
+            fallbackFocusRef={muteButtonRef}
+            onSnap={() => void handlePhotoRequestSnap()}
+            onDismiss={handlePhotoRequestDismiss}
+          />
+        ) : null}
+        <CallVideoPreview
+          stream={liveVideoStream}
+          source={liveVideoSource}
+          label={liveVideoLabel}
+          focusTargetRef={videoButtonRef}
+          onFreeze={onSendSnapshot ? () => void freezeAndSendSnapshot() : undefined}
+          freezing={freezingSnapshot}
+          onStop={stopLiveVideo}
+        />
         <CallLines lines={lines} />
         <div className="voice-call-buttons">
           {pictureControls}
@@ -1501,6 +1657,7 @@ export function LocalLiveCall({
             </button>
           ) : null}
           <button
+            ref={muteButtonRef}
             className={`voice-call-round${muted ? ' on' : ''}`}
             aria-label={muted ? t('Unmute microphone') : t('Mute microphone')}
             title={muted ? t('Unmute microphone') : t('Mute microphone')}

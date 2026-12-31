@@ -4,7 +4,18 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { accessibilityViolations } from './axe'
 import { speechServerPresets, speechServerStatus, speechServerTest, withSpeechServer } from '../src/renderer/src/state/speechServer'
-import { agentNote, localStatus, videoDataFrame, videoStateFrame, withLocalLiveOmni } from '../src/renderer/src/state/localLive'
+import {
+  FREEZE_SNAPSHOT_PROMPT,
+  REQUEST_PHOTO,
+  REQUEST_PHOTO_TOOL,
+  agentNote,
+  formatAskThreadStatus,
+  localStatus,
+  outOfBandChatNote,
+  videoDataFrame,
+  videoStateFrame,
+  withLocalLiveOmni
+} from '../src/renderer/src/state/localLive'
 import { LocalLiveVideoSession, base64ByteLength, scaledDimensions } from '../src/renderer/src/state/localLiveVideo'
 import { VoiceJobs, listResult, progressStepLabel } from '../src/renderer/src/state/voiceJobs'
 
@@ -377,7 +388,8 @@ describe('MiniCPM Local Live settings, video capture and background sync', () =>
       host.remove()
     }
 
-    const html = renderToStaticMarkup(
+    const agentHost = document.createElement('div')
+    agentHost.innerHTML = renderToStaticMarkup(
       React.createElement(LocalLiveAgentSettings, {
         front: { available: true, baseUrl: 'http://192.168.1.20:8010/v1', model: 'minicpm-o-5.5', hasKey: false, reasoningEffort: null, reason: null },
         omni: { audioInput: true, vision: true, speechUrl: 'http://192.168.1.20:8011/v1', speechModel: '', speechVoice: '', speechAvailable: true },
@@ -386,9 +398,70 @@ describe('MiniCPM Local Live settings, video capture and background sync', () =>
         onSaved: () => undefined
       })
     )
-    expect(html).toContain('role="switch"')
-    expect(html).toContain('checked=""')
-    expect(html).toContain('disabled=""')
-    expect(html).toContain('This server always answers with your fast model first and hands real work to Hermes.')
+    const disabledSwitch = agentHost.querySelector('input[role="switch"]:disabled') as HTMLInputElement | null
+    expect(disabledSwitch).not.toBeNull()
+    expect(disabledSwitch!.hasAttribute('checked')).toBe(true)
+    expect(agentHost.textContent).toContain('This server always answers with your fast model first and hands real work to Hermes.')
+  })
+
+  it('captures a high-res freeze snapshot, formats out-of-band chat notes, and renders CallPhotoRequestCard', async () => {
+    const fakeTrack = { stop: () => undefined, addEventListener: () => undefined } as unknown as MediaStreamTrack
+    const fakeStream = { getTracks: () => [fakeTrack], getVideoTracks: () => [fakeTrack] } as unknown as MediaStream
+    const session = new LocalLiveVideoSession(
+      () => undefined,
+      () => undefined,
+      undefined,
+      {
+        getCameraStream: async () => fakeStream,
+        encodeElement: () => 'bG93cmVz',
+        encodeHighResElement: () => ({ dataUrl: 'data:image/jpeg;base64,aGlnaHJlcw==', relayBase64: 'cmVsYXk=', width: 1920, height: 1080 }),
+        intervalMs: 10_000
+      }
+    )
+    expect(await session.start('camera')).toBe(true)
+    const snap = session.captureHighResSnapshot()
+    expect(snap).toEqual({
+      dataUrl: 'data:image/jpeg;base64,aGlnaHJlcw==',
+      relayBase64: 'cmVsYXk=',
+      width: 1920,
+      height: 1080,
+      source: 'camera'
+    })
+    session.stop()
+    expect(session.captureHighResSnapshot()).toBeNull()
+
+    expect(REQUEST_PHOTO_TOOL.name).toBe(REQUEST_PHOTO)
+    expect(FREEZE_SNAPSHOT_PROMPT).toContain('[SILENT]')
+    expect(formatAskThreadStatus(10_000, 25_000)).toBe('running (elapsed=15s)')
+    const oob = outOfBandChatNote('Check cluster', 'All 5 workers are healthy.')
+    expect(oob).toContain('Background only')
+    expect(oob).toContain('Check cluster')
+    expect(oob).toContain('All 5 workers are healthy.')
+
+    const controlsPath = '../src/renderer/src/components/CallVideoControls.tsx'
+    const { CallPhotoRequestCard, CallVideoPreview } = await import(controlsPath)
+    const host = document.createElement('div')
+    host.innerHTML = renderToStaticMarkup(
+      React.createElement(
+        'div',
+        null,
+        React.createElement(CallVideoPreview, {
+          stream: fakeStream,
+          source: 'camera',
+          onFreeze: () => undefined,
+          onStop: () => undefined
+        }),
+        React.createElement(CallPhotoRequestCard, {
+          reason: 'to read the serial number clearly',
+          hasLiveVideo: true,
+          onSnap: () => undefined,
+          onDismiss: () => undefined
+        })
+      )
+    )
+    expect(host.textContent).toContain('Freeze')
+    expect(host.textContent).toContain('Hermes wants a closer look')
+    expect(host.textContent).toContain('Snap & send')
+    expect(await accessibilityViolations(host)).toEqual([])
   })
 })

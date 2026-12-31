@@ -560,6 +560,39 @@ export const agentConfigure = (instructions: string, tools: unknown[]): Row => (
 /** Quiet context note kept by the fast model or speech server without answering aloud. */
 export const agentNote = (text: string): Row => ({ type: 'conduit.agent.note', text })
 
+export const REQUEST_PHOTO = 'request_photo'
+
+export const REQUEST_PHOTO_TOOL: Row = {
+  type: 'function',
+  name: REQUEST_PHOTO,
+  description:
+    'Ask the user to share a crisp high-resolution snapshot or photo (for example when live video is blurry, text is too small, or video is off). Shows a one-tap Snap & send button to the user and sends the photo directly to Hermes.',
+  parameters: {
+    type: 'object',
+    properties: {
+      reason: { type: 'string', description: 'Short plain-language reason for asking (e.g. "to read the serial number clearly").' }
+    },
+    required: ['reason']
+  }
+}
+
+export const FREEZE_SNAPSHOT_PROMPT =
+  '[Live video snapshot — high-resolution frame shared for reference; no question was asked. Reply [SILENT] unless I explicitly asked you to act on it.]'
+
+/** Compact quiet note injected into the fast model when Hermes answers an out-of-band turn in the attached chat. */
+export function outOfBandChatNote(userText: string | null | undefined, replyText: string): string {
+  const cleanReply = replyText.replace(/\s+/g, ' ').trim().slice(0, 420)
+  const cleanUser = (userText ?? '').replace(/\s+/g, ' ').trim().slice(0, 140)
+  const prefix = cleanUser ? `Meanwhile in the chat, the user wrote: "${cleanUser}" and Hermes replied: ` : 'Meanwhile in the chat, Hermes replied: '
+  return `[Background only — do not speak unless the user asks. ${prefix}${cleanReply}]`
+}
+
+/** Formats an active ask_thread chat turn for list_jobs and long-running quiet progress notes. */
+export function formatAskThreadStatus(startedAt: number, now = Date.now()): string {
+  const elapsed = Math.max(0, Math.round((now - startedAt) / 1000))
+  return `running (elapsed=${elapsed}s)`
+}
+
 /** Tells `/local-live/socket` whether 1 fps live camera or screen video is active and which device/source is used. */
 export const videoStateFrame = (active: boolean, source: 'camera' | 'screen', label?: string): Row => {
   const clean = label?.trim()

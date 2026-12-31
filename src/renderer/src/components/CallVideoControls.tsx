@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { t } from '@shared/i18n'
 import { Icon } from './icons'
+import { HeldButton } from './HeldButton'
 import type { LiveVideoSource, VideoCameraDevice } from '../state/localLiveVideo'
 
 /**
@@ -128,12 +129,16 @@ export function CallVideoPreview({
   source,
   label,
   focusTargetRef,
+  onFreeze,
+  freezing = false,
   onStop
 }: {
   stream: MediaStream | null
   source: LiveVideoSource | null
   label?: string
   focusTargetRef?: React.RefObject<HTMLElement | null>
+  onFreeze?: () => void
+  freezing?: boolean
   onStop: () => void
 }) {
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -157,6 +162,17 @@ export function CallVideoPreview({
         <span className="call-video-badge">{t('Live video')}</span>
         <span className="meta">{sourceLabel} · 1 fps</span>
       </div>
+      {onFreeze ? (
+        <HeldButton
+          className="secondary"
+          aria-label={t('Freeze & send to Hermes')}
+          title={t('Freeze & send to Hermes')}
+          held={freezing}
+          onClick={onFreeze}
+        >
+          {t('Freeze')}
+        </HeldButton>
+      ) : null}
       <button
         className="secondary"
         aria-label={t('Stop live video')}
@@ -168,6 +184,68 @@ export function CallVideoPreview({
       >
         {t('Stop live video')}
       </button>
+    </div>
+  )
+}
+
+/** One-tap prompt shown when the agent asks the user for a high-resolution snapshot or photo. */
+export function CallPhotoRequestCard({
+  reason,
+  hasLiveVideo,
+  busy = false,
+  focusTargetRef,
+  fallbackFocusRef,
+  onSnap,
+  onDismiss
+}: {
+  reason: string
+  hasLiveVideo: boolean
+  busy?: boolean
+  focusTargetRef?: React.RefObject<HTMLElement | null>
+  fallbackFocusRef?: React.RefObject<HTMLElement | null>
+  onSnap: () => void
+  onDismiss: () => void
+}) {
+  const restoreFocus = () => {
+    const pick = () => {
+      const primary = focusTargetRef?.current as (HTMLElement & { disabled?: boolean }) | null
+      if (primary && !primary.disabled) return primary
+      const fallback = fallbackFocusRef?.current as (HTMLElement & { disabled?: boolean }) | null
+      if (fallback && !fallback.disabled) return fallback
+      return null
+    }
+    pick()?.focus()
+    queueMicrotask(() => pick()?.focus())
+  }
+  return (
+    <div className="call-video-preview call-photo-request" role="region" aria-label={t('Hermes wants a closer look')}>
+      <span className="sr-only" role="alert">
+        {reason ? `${t('Hermes wants a closer look')}: ${reason}` : t('Hermes wants a closer look')}
+      </span>
+      <div className="call-video-meta">
+        <span className="call-video-badge">{t('Hermes wants a closer look')}</span>
+        {reason ? <span className="meta">{reason}</span> : null}
+      </div>
+      <HeldButton
+        className="primary"
+        held={busy}
+        onClick={() => {
+          onSnap()
+          restoreFocus()
+        }}
+      >
+        {hasLiveVideo ? t('Snap & send') : t('Share screenshot')}
+      </HeldButton>
+      <HeldButton
+        className="secondary"
+        held={busy}
+        onClick={() => {
+          onDismiss()
+          restoreFocus()
+        }}
+      >
+        {t('Not now')}
+      </HeldButton>
     </div>
   )
 }

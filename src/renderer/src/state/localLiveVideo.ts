@@ -13,6 +13,17 @@ export const LIVE_VIDEO_INTERVAL_MS = 1000
 export const MAX_VIDEO_FRAME_BYTES = 190_000
 export const VIDEO_LONGEST_SIDES = [1280, 960, 640] as const
 export const VIDEO_JPEG_QUALITIES = [0.7, 0.5, 0.35] as const
+export const HIGH_RES_SNAPSHOT_MAX_SIDE = 2048
+export const HIGH_RES_SNAPSHOT_QUALITY = 0.92
+
+export interface HighResSnapshot {
+  dataUrl: string
+  /** Bounded <= 190 KB JPEG base64 for the WebSocket relay (`conduit.video.frame`). */
+  relayBase64: string
+  width: number
+  height: number
+  source: LiveVideoSource
+}
 
 export interface VideoCameraDevice {
   deviceId: string
@@ -23,6 +34,7 @@ export interface VideoCaptureDeps {
   getCameraStream?: (deviceId?: string) => Promise<MediaStream>
   getScreenStream?: () => Promise<MediaStream>
   encodeElement?: (video: HTMLVideoElement) => string | null
+  encodeHighResElement?: (video: HTMLVideoElement) => Omit<HighResSnapshot, 'source'> | null
   intervalMs?: number
 }
 
@@ -64,6 +76,31 @@ export function base64ByteLength(b64: string): number {
   if (!clean) return 0
   const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0
   return Math.max(0, Math.floor((clean.length * 3) / 4) - padding)
+}
+
+/** Encodes the current frame of a `<video>` element at high resolution (up to 2048 px, JPEG 0.92) for Hermes. */
+export function encodeHighResSnapshot(video: HTMLVideoElement): Omit<HighResSnapshot, 'source'> | null {
+  const srcW = video.videoWidth || 1280
+  const srcH = video.videoHeight || 720
+  if (srcW <= 0 || srcH <= 0) return null
+  const { width, height } = scaledDimensions(srcW, srcH, HIGH_RES_SNAPSHOT_MAX_SIDE)
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  ctx.drawImage(video, 0, 0, width, height)
+  const dataUrl = canvas.toDataURL('image/jpeg', HIGH_RES_SNAPSHOT_QUALITY)
+  const comma = dataUrl.indexOf(',')
+  if (comma < 0) return null
+  const highResB64 = dataUrl.slice(comma + 1)
+  if (!highResB64) return null
+  // Keep the WebSocket relay frame within MAX_VIDEO_FRAME_BYTES while Hermes receives the full-res dataUrl.
+  const relayBase64 =
+    base64ByteLength(highResB64) <= MAX_VIDEO_FRAME_BYTES
+      ? highResB64
+      : (encodeVideoElementToJpegBase64(video) ?? highResB64)
+  return { dataUrl, relayBase64, width, height }
 }
 
 /** Encodes the current frame of a `<video>` element into a base64 JPEG <= 190 KB. */
@@ -120,6 +157,15 @@ export class LocalLiveVideoSession {
   get currentDeviceId(): string | null {
     const settingsId = this.stream?.getVideoTracks?.()[0]?.getSettings?.()?.deviceId
     return (typeof settingsId === 'string' && settingsId) || this.selectedDeviceId
+  }
+
+  /** Captures one full-resolution JPEG from the live stream without interrupting 1 fps capture. */
+  captureHighResSnapshot(): HighResSnapshot | null {
+    if (!this.active || !this.videoEl || !this.source) return null
+    const encoder = this.deps.encodeHighResElement ?? encodeHighResSnapshot
+    const snap = encoder(this.videoEl)
+    if (!snap) return null
+    return { ...snap, source: this.source }
   }
 
   async start(source: LiveVideoSource, deviceId?: string): Promise<boolean> {

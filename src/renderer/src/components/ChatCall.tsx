@@ -547,6 +547,24 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
     }
     await showPicture(dataUrlBlob(shot), 'screenshot')
   }
+  const sendSnapshotToChat = async (dataUrl: string, kind: PictureKind, prompt: string): Promise<boolean> => {
+    try {
+      const id = ++pictureIds.current
+      const blob = dataUrlBlob(dataUrl)
+      const named = new File([blob], kind === 'screenshot' ? `Snapshot-${id}.jpg` : `Frame-${id}.jpg`, {
+        type: blob.type || 'image/jpeg'
+      })
+      const attachment = await stageFile(named, `call-snapshot-${id}`)
+      if (attachment.kind !== 'image') return false
+      const toSide = await sayToSideChat(prompt, [attachment])
+      const send = toSide === null ? late.current?.onSend : undefined
+      if (toSide === null && !send) return false
+      const sent = toSide ?? (await send?.(prompt, [attachment], { takeOver: false, spoken: false }).catch(() => false as const)) ?? false
+      return sent !== false && sent !== SEND_REFUSED
+    } catch {
+      return false
+    }
+  }
   const removeCallPicture = () => {
     const picture = waitingPicture.current
     if (!picture) return
@@ -881,6 +899,7 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
         {...live}
         liveId={side ? sideData?.liveId ?? null : liveId}
         onCorrected={side ? sideData?.noteCorrection ?? (() => undefined) : onCorrected}
+        onSendSnapshot={sendSnapshotToChat}
       />
     ) : calling ? (
       <VoiceCall
