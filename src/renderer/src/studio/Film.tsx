@@ -7,7 +7,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { STUDIO_FPS, clipFrame, cutFileUrl, itemAt, liveAgent, type ChangeKind, type CutState, type StudioView } from '@shared/studio'
 import { t } from '@shared/i18n'
-import { host } from './api'
+import { host, versionAfter } from './api'
 import { Compose } from './Compose'
 import { carry, placeOf, useReportShown, useShownCut } from './shownCut'
 import { Held } from './Held'
@@ -220,10 +220,10 @@ export function Film({ v, to, focus, onHere, onShown, toggle }: { v: StudioView;
   const status = !c?.file
     ? ''
     : held && here
-      ? t('Holding shot {n} v{v} at {time}', { n: here.i + 1, v: here.item.version, time: `${timecode(frame, fps).clock}:${timecode(frame, fps).frames}` })
+      ? t('Holding shot {n} v{v} at {time}', { n: here.i + 1, v: here.item.version, time: `${timecode(frame, fps).clock}:${timecode(frame, fps).frames}` }) + versionAfter(c)
       : working
         ? t('Live · {name}: {status}', { name: working.name, status: working.status! })
-        : t('Playing the Working Cut')
+        : t('Playing the Working Cut') + versionAfter(c)
 
   return (
     <section className="studio-view film-view">

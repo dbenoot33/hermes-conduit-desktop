@@ -13,7 +13,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { EXPORT_STOPPED, STUDIO_FPS, clipFrame, cutFileUrl, itemAt, type ChangeKind, type CutState, type Pass, type StudioView, type Track } from '@shared/studio'
 import { t } from '@shared/i18n'
-import { cutOf, host } from './api'
+import { cutOf, host, versionAfter } from './api'
 import { ApprovalNote, ApproveButton, sceneApproval, useApproval } from './approvals'
 import { Compose } from './Compose'
 import { carry, useReportShown, useShownCut } from './shownCut'
@@ -43,9 +43,10 @@ export const passName = (p: Pass): string => {
   return p.auto === 'before' ? t('Before your changes · {time}', { time }) : p.auto === 'after' ? t('After your changes · {time}', { time }) : p.name
 }
 
-const cutName = (v: StudioView, id: string) => {
+/** A Cut's name; a Working Cut says its version, of the one on screen (`shown`) when a newer one waits behind it. */
+const cutName = (v: StudioView, id: string, shown: CutState | undefined = v.cuts.working) => {
   const p = v.passes.find(x => x.id === id)
-  return id === 'working' ? t('Working Cut') : id === 'approved' ? t('Approved Cut') : p ? passName(p) : id
+  return id === 'working' ? t('Working Cut') + versionAfter(shown) : id === 'approved' ? t('Approved Cut') : p ? passName(p) : id
 }
 const fileUrl = cutFileUrl
 
@@ -354,7 +355,7 @@ export function Cut({
     ? ''
     : rng
       ? `${rng.track === 'music' ? t('Music') + ' ' : ''}${(rng.a / fps).toFixed(2)}–${((rng.b + 1) / fps).toFixed(2)} s · ${pa?.item.id ?? ''}${pb && pb.item.id !== pa?.item.id ? ' → ' + pb.item.id : ''}`
-      : `${cutName(v, pick)} · ${pa?.item.id ?? ''} v${pa?.item.version ?? ''} · ${t('frame {f}', { f: (pa?.item.in ?? 0) + (pa?.offset ?? 0) })}`
+      : `${cutName(v, pick, c)} · ${pa?.item.id ?? ''} v${pa?.item.version ?? ''} · ${t('frame {f}', { f: (pa?.item.in ?? 0) + (pa?.offset ?? 0) })}`
   const shots = v.cuts.working?.items ?? []
   const approvedN = shots.filter(x => v.scenes[x.id]?.approved).length
   const info =
@@ -496,7 +497,7 @@ export function Cut({
                       const r = await host()
                         .act(v.id, { op: 'export-cut', cut: pick as 'working' | 'approved', key: c.key })
                         .finally(() => setAsking(false))
-                      if (r.error) setSavedNote({ text: r.error, cut: cutName(v, pick), exportKey, failed: true })
+                      if (r.error) setSavedNote({ text: r.error, cut: cutName(v, pick, c), exportKey, failed: true })
                     }}
                   >
                     {t('Export full quality…')}
@@ -526,7 +527,7 @@ export function Cut({
             onSeeked={() => src && (setFrame(fr()), syncB(true))}
           />
           <span className="lbl">
-            {cutName(v, pick)}
+            {cutName(v, pick, c)}
             {c?.frames ? ` · ${(c.frames / fps).toFixed(2)} s` : ''}
           </span>
         </div>
@@ -556,7 +557,7 @@ export function Cut({
         ) : null}
         {!src ? <div className="cut-empty">{pick === 'approved' ? t('Nothing approved yet. Approve a scene version in the Working Cut.') : v.problem ? v.problem : t('Rendering the first versions…')}</div> : null}
       </div>
-      {other && c ? <Differences v={v} a={c} b={other} aName={cutName(v, pick)} bName={cutName(v, cmp)} older={isOlder(v, pick, cmp)} onSeek={f => (a.current?.pause(), seekTo(f))} /> : null}
+      {other && c ? <Differences v={v} a={c} b={other} aName={cutName(v, pick, c)} bName={cutName(v, cmp)} older={isOlder(v, pick, cmp)} onSeek={f => (a.current?.pause(), seekTo(f))} /> : null}
       <Timeline
         v={v}
         c={c}

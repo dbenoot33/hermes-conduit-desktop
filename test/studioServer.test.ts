@@ -1138,13 +1138,33 @@ describe('clip scenes', () => {
     expect(describeAnchor(j)).toMatch(/^the join from a into b, /)
     // the whole film
     const f = await p.addChange({ where: 'film', kind: 'change', text: 'warmer overall' })
-    expect(f).toMatchObject({ film: true, cut: 'working', cutKey: first.key })
-    expect(describeAnchor(f)).toBe('the whole film (the Working Cut)')
+    expect(f).toMatchObject({ film: true, cut: 'working', cutKey: first.key, cutVersion: first.version })
+    expect(describeAnchor(f)).toBe(`the whole film (the Working Cut, version ${first.version})`)
     // a newer Working Cut (the shots swapped) doesn't move what the person saw on the one still shown
     p.setPlan({ page: null, scenes: [{ id: 'b', file: 'b.mp4' }, { id: 'a', file: 'a.mp4' }], music: null })
     for (let i = 0; i < 300 && p.view('', null).cuts.working?.items[0]?.id !== 'b'; i++) await new Promise(r => setTimeout(r, 100))
     const seen = await p.addChange({ where: 'cut', cut: 'working', cutKey: first.key, frame: 70, kind: 'change', text: 'on the blue' })
     expect(seen.cutKey).toBe(first.key)
+    // each Working Cut has its own number, and a note says the one the person was watching, not the newest
+    const newer = p.view('', null).cuts.working!
+    expect(newer.version).toBeGreaterThan(first.version!)
+    expect(seen.cutVersion).toBe(first.version)
+    expect(describeAnchor(seen)).toContain(`of the Working Cut, version ${first.version} (`)
+    const agent = p.join({ kind: 'mcp', name: 'Tester' })
+    await p.submit([seen.id], agent.id)
+    const told = p.openNotes(agent.id) as { working_cut_version?: number; notes: { cut_version?: number }[] }
+    expect(told.working_cut_version).toBe(newer.version)
+    expect(told.notes[0].cut_version).toBe(first.version)
+    expect(await p.framesFor({ at_s: 0 })).toMatchObject({ cut: 'the Working Cut', cut_version: newer.version })
+    // the first order back is the first cut back, under its own number, and approved it's still that version
+    p.setPlan({ page: null, scenes: [{ id: 'a', file: 'a.mp4' }, { id: 'b', file: 'b.mp4' }], music: null })
+    for (let i = 0; i < 300 && p.view('', null).cuts.working?.key !== first.key; i++) await new Promise(r => setTimeout(r, 100))
+    expect(p.view('', null).cuts.working?.version).toBe(first.version)
+    p.approveCut(first.key)
+    for (let i = 0; i < 300 && p.view('', null).cuts.approved?.key !== first.key; i++) await new Promise(r => setTimeout(r, 100))
+    expect(p.view('', null).cuts.approved?.version).toBe(first.version)
+    p.setPlan({ page: null, scenes: [{ id: 'b', file: 'b.mp4' }, { id: 'a', file: 'a.mp4' }], music: null })
+    for (let i = 0; i < 300 && p.view('', null).cuts.working?.items[0]?.id !== 'b'; i++) await new Promise(r => setTimeout(r, 100))
     expect(seen.sceneParts).toEqual([expect.objectContaining({ scene: 'b', from_frame: 10, to_frame: 10 })])
     const now = await p.addChange({ where: 'cut', cut: 'working', frame: 70, kind: 'change', text: 'on the newest' })
     expect(now.sceneParts![0].scene).toBe('a')

@@ -116,7 +116,7 @@ the music). The **Stage** plays a scene live and shows each save, or each
 regenerated clip, within a second; pause on a frame, click a thing or drag
 around a region, and say what should change. The **Cut** is the whole film,
 rendered by Studio from each saved version: the Working Cut (newest of every
-scene), the Approved Cut and passes you save to compare. Mark a range on the
+scene, each one numbered, so you and your agents mean the same version), the Approved Cut and passes you save to compare. Mark a range on the
 Cut or the music (its beats show on the music lane, and a range snaps to
 them; hold Alt to place it freely), pin what must stay as it is, or park a
 moment to look at later. Studio flips, crops, moves, retimes, shakes and

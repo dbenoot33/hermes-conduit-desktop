@@ -319,6 +319,9 @@ export interface CutMix {
 
 export interface CutState {
   key?: string
+  /** Which Working Cut this is, counted up through the film's life, as the person and agents name it ("version 8"). The
+   * same cut has the same number wherever it shows (approved, kept as a pass); none on an Approved Cut that no Working Cut was. */
+  version?: number
   file?: string
   frames?: number
   /** The frame rate it was assembled at (STUDIO_FPS when none): its frames, starts and items count in it. */
@@ -379,6 +382,8 @@ export interface Anchor {
   /** Which Cut ('working', 'approved' or a pass id) and its key then. */
   cut?: string
   cutKey?: string
+  /** That Cut's number then (CutState.version). */
+  cutVersion?: number
   /** First and last frame selected in that Cut. */
   cutFrames?: [number, number]
   /** The Cut's frame rate then, which its frames count in (STUDIO_FPS when none); for a shelf clip, the clip's own rate. */
@@ -987,7 +992,8 @@ export function describeAnchor(c: Anchor): string {
     const at = typeof c.t === 'number' ? `${moment(c.t)} of ` : ''
     return `${on}${at}${c.asset.title} v${c.asset.version} from the shelf`
   }
-  if (c.film) return `the whole film (${c.seenIn ?? 'the Cut'})`
+  const seenIn = `${c.seenIn ?? 'the Cut'}${c.cutVersion ? `, version ${c.cutVersion}` : ''}`
+  if (c.film) return `the whole film (${seenIn})`
   if (c.cutFrames) {
     const [a, b] = c.cutFrames
     const named = c.sounds?.length ? `the sound${c.sounds.length > 1 ? 's' : ''} ${c.sounds.map(x => x.id ?? x.file).join(', ')} at ` : 'the sound at '
@@ -996,7 +1002,7 @@ export function describeAnchor(c: Anchor): string {
     const when = a === b ? `${secs(a, fps)} s` : `${secs(a, fps)}–${secs(b + 1, fps)} s`
     const parts = (c.sceneParts ?? []).map(p => `${p.scene} v${p.version} frames ${p.from_frame}${p.to_frame > p.from_frame ? '–' + p.to_frame : ''}`).join(', ')
     const what = c.join ? `the join from ${c.join[0]} into ${c.join[1]}, ` : c.mark ? `${describeMark(c.mark)} on the frame at ` : ''
-    return `${what}${track}${when} of ${c.seenIn ?? 'the Cut'}${parts ? ` (${parts})` : ''}`
+    return `${what}${track}${when} of ${seenIn}${parts ? ` (${parts})` : ''}`
   }
   return `${c.object || (c.box ? 'a region' : 'the frame')} at ${(c.t ?? 0).toFixed(2)} s of ${c.scene} v${c.sceneVersion} on the Stage`
 }
