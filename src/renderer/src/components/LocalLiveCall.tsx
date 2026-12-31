@@ -69,11 +69,15 @@ import {
   STATUS_PATH,
   agentConfigure,
   agentFrame,
-  frontModel,
+  agentNote,
+  audioStateFrame,
   lateResultText,
   localLiveAgent,
   localLivePersona,
+  localStatus,
   toolResult,
+  videoDataFrame,
+  videoStateFrame,
   type AgentFrame
 } from '../state/localLive'
 import { ANSWER_APPROVAL, ANSWER_QUESTION, answerApproval, answerQuestion, openQuestion, plainDecision, requestUpdate, severalWaiting } from '../state/liveRequests'
@@ -98,6 +102,8 @@ import { NO_CALL_BROWSER, callBrowserBlock, callTool, loadCallBrowser, withCallB
 import { ECHO_TAIL_MS, SpeakerGate, echoDelay, micLatency, talksOver } from '../state/speakerGate'
 import { ReplyRecord } from '../state/replyRecord'
 import { applyCorrections } from '../state/dictationVocabulary'
+import { LocalLiveVideoSession, listVideoCameras, type LiveVideoSource, type VideoCameraDevice } from '../state/localLiveVideo'
+import { CallVideoButton, CallVideoPreview } from './CallVideoControls'
 
 interface Props {
   profile?: string
@@ -240,6 +246,15 @@ export function LocalLiveCall({
   const askFirst = useRef(new AskFirst(liveAsksFirst()))
   const [asking, setAsking] = useState(askFirst.current.on)
   const [agentMode, setAgentMode] = useState(false)
+  const [chatEscalating, setChatEscalating] = useState(false)
+  const [videoSupported, setVideoSupported] = useState(false)
+  const videoSupportedRef = useRef(false)
+  const [liveVideoSource, setLiveVideoSource] = useState<LiveVideoSource | null>(null)
+  const [liveVideoStream, setLiveVideoStream] = useState<MediaStream | null>(null)
+  const [liveVideoLabel, setLiveVideoLabel] = useState<string>('')
+  const [liveVideoDeviceId, setLiveVideoDeviceId] = useState<string | null>(null)
+  const [videoCameras, setVideoCameras] = useState<VideoCameraDevice[]>([])
+  const videoSession = useRef<LocalLiveVideoSession | null>(null)
   // The microphone, for the orb's level.
   const [micStream, setMicStream] = useState<MediaStream | null>(null)
   const [lines, setLines] = useState<Line[]>([])
@@ -255,6 +270,7 @@ export function LocalLiveCall({
   const chatRequest = useRef<CallWork | null>(null)
   const syncWork = () => {
     chatRequest.current = withSession(chatRequest.current, live.current.requestChatId)
+    setChatEscalating(chatRequest.current !== null)
     callbacks.current?.sync([...(jobs.current?.jobs ?? []).map(jobWork), ...(chatRequest.current ? [chatRequest.current] : [])])
   }
   // The call's background jobs: a settled one is told at the next quiet moment.
@@ -268,6 +284,15 @@ export function LocalLiveCall({
       list => (setJobList(list), syncWork()),
       notice => {
         if (!ended.current) updates.current.push(notice)
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      note => {
+        if (!ended.current && ready.current && agent.current) send(agentNote(note))
       }
     )
     jobs.current = kept
@@ -412,6 +437,8 @@ export function LocalLiveCall({
   }
 
   const teardown = () => {
+    videoSession.current?.stop()
+    videoSession.current = null
     gap.current.cancel()
     leaving.current.cancel()
     save()
@@ -629,7 +656,7 @@ export function LocalLiveCall({
       case INTERRUPT_JOB:
         void askFirst.current
           .withWords(event.args.message ?? '')
-          .then(message => jobs.current?.followUp(event.args.job_id ?? '', message) ?? { status: 'error', error: 'No jobs.' })
+          .then(message => jobs.current?.followUp(event.args.job_id ?? '', message, event.args.kind === 'add') ?? { status: 'error', error: 'No jobs.' })
           .then(result => !ended.current && answer(event.id, event.name, result, true))
         return
       case FIND_CHAT:
@@ -861,6 +888,13 @@ export function LocalLiveCall({
     trace.current?.step(agent.current ? 'Session ready (agent mode, server VAD)' : 'Session ready (Hermes answers each turn, server VAD)')
     setPhase('listening')
     deliverGap()
+    const activeVideoSource = videoSession.current?.active ? videoSession.current.currentSource : null
+    if (activeVideoSource && videoSupportedRef.current) {
+      send(videoStateFrame(true, activeVideoSource, videoSession.current?.currentLabel))
+    }
+    if (mutedRef.current) {
+      send(audioStateFrame(true))
+    }
     // A server that never ends the check's response mustn't hide the call's own replies.
     // Not a later connection's: that one has a check of its own.
     const id = connection.current
@@ -1123,10 +1157,16 @@ export function LocalLiveCall({
         setMicStream(stream)
         const ctx = new AudioContext({ sampleRate: SAMPLE_RATE })
         context.current = ctx
-        if (localLiveAgent()) {
-          // Agent mode when the host has a fast model; without one, Hermes answers each turn.
-          const status = await gateway.http('GET', dashboardProfilePath(STATUS_PATH, profile), undefined, 30_000).catch(() => null)
-          if (frontModel(status)?.available) {
+        const statusBody = await gateway.http('GET', dashboardProfilePath(STATUS_PATH, profile), undefined, 30_000).catch(() => null)
+        const parsedStatus = statusBody ? localStatus(statusBody, null) : null
+        if (parsedStatus?.video) {
+          videoSupportedRef.current = true
+          setVideoSupported(true)
+        }
+        if (localLiveAgent() || parsedStatus?.omniDirect) {
+          // Agent mode when the host has a fast model or a speech server whose own model answers.
+          // Direct-omni hosts have no separate speech server, so they always require conduit.agent.
+          if (parsedStatus?.ownModel || parsedStatus?.front?.available || parsedStatus?.omniDirect) {
             const persona = localLivePersona() ? await gateway.http('GET', withProfile(PERSONALITY_PATH, profile)).then(personaText, () => '') : ''
             const turns = (seed ?? live.current.items).flatMap((item): { role: 'user' | 'assistant'; text: string }[] =>
               item.kind === 'user' || item.kind === 'assistant' ? [{ role: item.kind, text: item.text }] : []
@@ -1304,6 +1344,7 @@ export function LocalLiveCall({
     setMuted(next)
     mutedRef.current = next
     gap.current.setMuted(next)
+    if (!ended.current && ready.current) send(audioStateFrame(next))
     // A muted microphone sends nothing: a short silence ends the user's turn now.
     if (next && ready.current) send(audioAppend(SILENCE))
   }
@@ -1321,10 +1362,83 @@ export function LocalLiveCall({
           ? t('Speaking')
           : t('Interrupted')
 
-  // A picture on the call's chat: Local Live sees none, so it hears that Hermes has it.
+  // A picture on the call's chat: vision-capable Local Live calls receive it as a pinned video frame.
   useEffect(() => {
-    if (pictureNote && !ended.current) updates.current.push(pictureNoteText(pictureNote, false))
+    if (!pictureNote || ended.current) return
+    const seen = pictureNote.change === 'shown' && !!pictureNote.frame && videoSupportedRef.current && ready.current && !!socket.current
+    if (seen) {
+      send(videoDataFrame(pictureNote.frame!, pictureNote.kind === 'screenshot' ? 'screenshot' : 'photo', true))
+    }
+    updates.current.push(pictureNoteText(pictureNote, seen))
   }, [pictureNote?.id])
+
+  const [videoError, setVideoError] = useState<string | null>(null)
+  const videoButtonRef = useRef<HTMLButtonElement | null>(null)
+  const attemptingVideoSource = useRef<LiveVideoSource>('camera')
+
+  const liveVideoErrorText = (err: unknown, source: LiveVideoSource): string | null => {
+    if (source === 'screen') {
+      if (err instanceof DOMException && err.name === 'AbortError') return null
+      if (err instanceof DOMException && err.name === 'NotAllowedError') {
+        return t('Screen sharing didn’t start.')
+      }
+      if (err instanceof DOMException && err.name === 'SecurityError') {
+        return window.conduit.platform === 'darwin'
+          ? t('Conduit couldn’t capture the screen. On a Mac, allow Screen Recording for Conduit in System Settings, then try again.')
+          : t('Could not start live video.')
+      }
+      return t('Could not start live video.')
+    }
+    if (err instanceof DOMException && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) {
+      return t("Conduit can't use the camera. Allow it for Conduit in your computer's privacy settings, then try again.")
+    }
+    if (err instanceof DOMException && err.name === 'NotFoundError') {
+      return t('No camera found.')
+    }
+    return t('Could not start live video.')
+  }
+
+  const refreshVideoCameras = () => {
+    void listVideoCameras().then(list => {
+      if (!ended.current) setVideoCameras(list)
+    })
+  }
+
+  const startLiveVideo = (source: LiveVideoSource, deviceId?: string) => {
+    setVideoError(null)
+    attemptingVideoSource.current = source
+    videoSession.current ??= new LocalLiveVideoSession(
+      (active, src, stream, label) => {
+        setLiveVideoSource(active ? src : null)
+        setLiveVideoStream(stream)
+        setLiveVideoLabel(active ? (label ?? '') : '')
+        setLiveVideoDeviceId(active && src === 'camera' ? (videoSession.current?.currentDeviceId ?? null) : null)
+        if (active) {
+          setVideoError(null)
+          if (src === 'camera') refreshVideoCameras()
+        }
+        if (!ended.current && ready.current) send(videoStateFrame(active, src, label))
+      },
+      (jpegB64, src) => {
+        if (!ended.current && ready.current && videoSupportedRef.current) {
+          send(videoDataFrame(jpegB64, src, false))
+        }
+      },
+      err => {
+        if (!ended.current) setVideoError(liveVideoErrorText(err, attemptingVideoSource.current))
+      }
+    )
+    void videoSession.current.start(source, deviceId)
+  }
+
+  const stopLiveVideo = () => {
+    setVideoError(null)
+    videoSession.current?.stop()
+  }
+
+  const runningJob = jobList.find(job => job.status === 'running') ?? null
+  const escalatedToHermes = agentMode && (chatEscalating || runningJob !== null)
+  const escalationDetail = runningJob?.step ? ` · ${runningJob.step}` : ''
 
   return (
     <>
@@ -1335,12 +1449,36 @@ export function LocalLiveCall({
           <div className="voice-call-words">
             <strong>{status}</strong>
             {problem ? <span className="voice-call-problem">{problem}</span> : modeMenu ? null : <span className="meta">{t('Local Live')}</span>}
+            {escalatedToHermes ? (
+              <span className="call-escalation-badge" role="status">
+                {`${t('Working in Hermes')}${escalationDetail}`}
+              </span>
+            ) : null}
             {modeMenu}
           </div>
         </div>
+        {videoError ? (
+          <div className="voice-call-problem" role="alert">
+            {videoError}
+          </div>
+        ) : null}
+        <CallVideoPreview stream={liveVideoStream} source={liveVideoSource} label={liveVideoLabel} focusTargetRef={videoButtonRef} onStop={stopLiveVideo} />
         <CallLines lines={lines} />
         <div className="voice-call-buttons">
           {pictureControls}
+          {videoSupported ? (
+            <CallVideoButton
+              activeSource={liveVideoSource}
+              activeDeviceId={liveVideoDeviceId}
+              cameras={videoCameras}
+              canShareScreen={window.conduit.hasScreenPicker === true}
+              disabled={phase === 'failed' || phase === 'starting'}
+              buttonRef={videoButtonRef}
+              onOpenMenu={refreshVideoCameras}
+              onStart={startLiveVideo}
+              onStop={stopLiveVideo}
+            />
+          ) : null}
           {agentMode ? (
             <AskFirstButton
               on={asking}

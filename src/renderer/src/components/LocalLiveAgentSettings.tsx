@@ -12,7 +12,10 @@ import {
   localLivePersona,
   setLocalLiveAgent,
   setLocalLivePersona,
-  type FrontModel
+  withLocalLiveOmni,
+  type FrontModel,
+  type LocalLiveOmniChange,
+  type LocalOmniStatus
 } from '../state/localLive'
 import { Select } from './Select'
 
@@ -27,11 +30,16 @@ const http: Http = (method, path, body) => gateway.http(method, path, body)
 export function LocalLiveAgentSettings({
   profile,
   front,
+  omni = null,
+  omniDirect = false,
   ownModel,
   onSaved
 }: {
   profile?: string
   front: FrontModel | null
+  omni?: LocalOmniStatus | null
+  /** Direct-omni servers always run with the fast model answering first. */
+  omniDirect?: boolean
   /** The speech server's own model switch as the host has it; null hides it (an older plugin). */
   ownModel: boolean | null
   onSaved: () => void
@@ -42,6 +50,9 @@ export function LocalLiveAgentSettings({
   const [model, setModel] = useState(front?.model ?? '')
   const [key, setKey] = useState('')
   const [thinking, setThinking] = useState(front?.reasoningEffort ?? '')
+  const [audioInput, setAudioInput] = useState(omni?.audioInput ?? false)
+  const [vision, setVision] = useState(omni?.vision ?? false)
+  const [speechUrl, setSpeechUrl] = useState(omni?.speechUrl ?? '')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /** The own model switch as clicked, while its save is on the way. */
@@ -54,11 +65,21 @@ export function LocalLiveAgentSettings({
     setThinking(front?.reasoningEffort ?? '')
   }, [front?.baseUrl, front?.model, front?.reasoningEffort])
 
-  const write = async (values: Record<string, string>) => {
+  useEffect(() => {
+    setAudioInput(omni?.audioInput ?? false)
+    setVision(omni?.vision ?? false)
+    setSpeechUrl(omni?.speechUrl ?? '')
+  }, [omni?.audioInput, omni?.vision, omni?.speechUrl])
+
+  const write = async (values: Record<string, string>, omniChange?: LocalLiveOmniChange) => {
     setSaving(true)
     setError(null)
     try {
-      await updateConfig(http, profile ?? 'default', config => Object.entries(values).reduce((next, [k, v]) => withValue(next, k, v), config))
+      await updateConfig(http, profile ?? 'default', config => {
+        let next = Object.entries(values).reduce((acc, [k, v]) => withValue(acc, k, v), config)
+        if (omniChange) next = withLocalLiveOmni(next, omniChange)
+        return next
+      })
       setKey('')
       onSaved()
     } catch (e) {
@@ -92,8 +113,18 @@ export function LocalLiveAgentSettings({
 
   const save = () => {
     const values = frontModelChanges(front, { url, model, key, reasoningEffort: thinking })
-    if (Object.keys(values).length) void write(values)
+    const omniChange: LocalLiveOmniChange = {}
+    if (omni) {
+      if (audioInput !== omni.audioInput) omniChange.audioInput = audioInput
+      if (vision !== omni.vision) omniChange.vision = vision
+      if (speechUrl.trim() !== (omni.speechUrl ?? '')) omniChange.speechUrl = speechUrl.trim()
+    }
+    if (Object.keys(values).length || Object.keys(omniChange).length) {
+      void write(values, Object.keys(omniChange).length ? omniChange : undefined)
+    }
   }
+
+  const effectiveAgent = omniDirect || agent
 
   return (
     <div className="local-live-agent">
@@ -101,7 +132,8 @@ export function LocalLiveAgentSettings({
       <label className="toggle">
         <input
           type="checkbox" role="switch"
-          checked={agent}
+          checked={effectiveAgent}
+          disabled={omniDirect}
           onChange={e => {
             setAgent(e.target.checked)
             setLocalLiveAgent(e.target.checked)
@@ -110,9 +142,11 @@ export function LocalLiveAgentSettings({
         {t('Your fast model answers first')}
       </label>
       <p className="meta settings-caption">
-        {t("Your fast model answers right away and sends real work to Hermes as the chat's next message. Off, Hermes answers each turn itself.")}
+        {omniDirect
+          ? t('This server always answers with your fast model first and hands real work to Hermes.')
+          : t("Your fast model answers right away and sends real work to Hermes as the chat's next message. Off, Hermes answers each turn itself.")}
       </p>
-      {agent ? (
+      {effectiveAgent ? (
         <>
           {ownModel !== null ? (
             <>
@@ -165,6 +199,33 @@ export function LocalLiveAgentSettings({
                   <p className="meta settings-caption">
                     {t(
                       "For a model that thinks before it answers. Off starts talking soonest, and higher levels think longer. If your model's server refuses the setting, keep Model default."
+                    )}
+                  </p>
+                </>
+              ) : null}
+              {omni ? (
+                <>
+                  <label className="toggle">
+                    <input type="checkbox" role="switch" checked={audioInput} onChange={e => setAudioInput(e.target.checked)} />
+                    {t('Send audio directly to model')}
+                  </label>
+                  <p className="meta settings-caption">
+                    {t('Sends your spoken audio directly to an omni fast model, such as MiniCPM-o, instead of text alone.')}
+                  </p>
+                  <label className="toggle">
+                    <input type="checkbox" role="switch" checked={vision} onChange={e => setVision(e.target.checked)} />
+                    {t('See live video and photos')}
+                  </label>
+                  <p className="meta settings-caption">
+                    {t('Lets an omni fast model see live 1 fps camera video and photos you share during the call.')}
+                  </p>
+                  <label className="local-live-field">
+                    <span className="meta">{t('Speech address')}</span>
+                    <input value={speechUrl} placeholder="http://192.168.1.20:8011/v1" spellCheck={false} onChange={e => setSpeechUrl(e.target.value)} />
+                  </label>
+                  <p className="meta settings-caption">
+                    {t(
+                      'Optional. An OpenAI-compatible /audio/speech server, such as a local speech model, so your fast model can talk without a separate WebSocket speech server.'
                     )}
                   </p>
                 </>

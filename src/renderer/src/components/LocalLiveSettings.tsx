@@ -77,6 +77,10 @@ export function LocalLiveSettings({ profile }: { profile?: string }) {
           <p className="meta settings-caption">
             {t("This server's own model answers Live calls, and the Conduit plugin runs every other call's turns on it, so there's nothing to set up on it.")}
           </p>
+        ) : ready.omniDirect && ready.available ? (
+          <p className="meta settings-caption">
+            {t('Your fast model listens and speaks directly, so no separate speech server setup is needed.')}
+          </p>
         ) : ready.drivesTurns && ready.available ? (
           <p className="meta settings-caption">
             {t("Hermes answers on this server, so there's nothing to set up on it. The Conduit plugin runs each turn and has the server read the reply aloud.")}
@@ -123,10 +127,19 @@ export function LocalLiveSettings({ profile }: { profile?: string }) {
           </div>
         ) : null
       ) : null}
-      {ready && (!ready.available || (!ready.modelAddress && !ready.drivesTurns)) ? (
+      {ready && (!ready.available || (!ready.modelAddress && !ready.drivesTurns && !ready.omniDirect)) ? (
         <p className="meta settings-caption voice-call-problem">{ready.reason ?? t("Your Hermes host didn't send a key.")}</p>
       ) : null}
-      {ready ? <LocalLiveAgentSettings profile={profile} front={ready.front} ownModel={ready.ownModelSetting} onSaved={() => setLoad(n => n + 1)} /> : null}
+      {ready ? (
+        <LocalLiveAgentSettings
+          profile={profile}
+          front={ready.front}
+          omni={ready.omni}
+          omniDirect={ready.omniDirect}
+          ownModel={ready.ownModelSetting}
+          onSaved={() => setLoad(n => n + 1)}
+        />
+      ) : null}
     </>
   )
 }

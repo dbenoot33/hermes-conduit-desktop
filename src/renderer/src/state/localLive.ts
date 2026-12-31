@@ -122,6 +122,16 @@ export function stopsPlayback(text: string): boolean {
 
 // MARK: Status
 
+export interface LocalOmniStatus {
+  audioInput: boolean
+  vision: boolean
+  speechUrl: string | null
+  speechModel: string | null
+  speechVoice: string | null
+  speechAvailable: boolean
+  speechReason: string | null
+}
+
 export interface LocalStatus {
   available: boolean
   reason: string | null
@@ -138,6 +148,25 @@ export interface LocalStatus {
   answersAlone: boolean
   /** Agent mode's fast model on the host; null from a plugin without it. */
   front: FrontModel | null
+  /** Multimodal & direct-speech capabilities of Local's fast model; null from an older plugin. */
+  omni: LocalOmniStatus | null
+  omniDirect: boolean
+  video: boolean
+}
+
+export function localOmni(response: unknown): LocalOmniStatus | null {
+  const raw = ((response ?? {}) as Row).omni
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const r = raw as Row
+  return {
+    audioInput: r.audio_input === true,
+    vision: r.vision === true,
+    speechUrl: str(r.speech_url),
+    speechModel: str(r.speech_model),
+    speechVoice: str(r.speech_voice),
+    speechAvailable: r.speech_available === true,
+    speechReason: str(r.speech_reason)
+  }
 }
 
 /** `base` (the dashboard, maybe with a path prefix) joined with the route's path. */
@@ -165,7 +194,10 @@ export function localStatus(response: unknown, dashboard: string | null | undefi
     ownModel,
     ownModelSetting: typeof server.own_model === 'boolean' ? server.own_model : null,
     answersAlone: r.answers_alone === true,
-    front: frontModel(r)
+    front: frontModel(r),
+    omni: localOmni(r),
+    omniDirect: r.omni_direct === true,
+    video: r.video === true
   }
 }
 
@@ -499,8 +531,55 @@ export function frontModelChanges(
   return values
 }
 
+export interface LocalLiveOmniChange {
+  audioInput?: boolean
+  vision?: boolean
+  speechUrl?: string
+}
+
+/**
+ * Writes multimodal front-model settings under `voice.local_live.front_model`,
+ * persisting explicit `false` and `""` when cleared so Hermes' merging PUT
+ * never leaves old values behind (app issue 3153).
+ */
+export function withLocalLiveOmni(config: Row, change: LocalLiveOmniChange): Row {
+  const voice: Row = { ...((config.voice && typeof config.voice === 'object' ? config.voice : {}) as Row) }
+  const localLive: Row = { ...((voice.local_live && typeof voice.local_live === 'object' ? voice.local_live : {}) as Row) }
+  const front: Row = { ...((localLive.front_model && typeof localLive.front_model === 'object' ? localLive.front_model : {}) as Row) }
+  if (change.audioInput !== undefined) front.audio_input = change.audioInput
+  if (change.vision !== undefined) front.vision = change.vision
+  if (change.speechUrl !== undefined) front.speech_url = change.speechUrl.trim()
+  localLive.front_model = front
+  voice.local_live = localLive
+  return { ...config, voice }
+}
+
 /** Sent before the session.update, so the plugin answers every utterance after the readiness check with the fast model. */
 export const agentConfigure = (instructions: string, tools: unknown[]): Row => ({ type: 'conduit.agent', instructions, tools })
+
+/** Quiet context note kept by the fast model or speech server without answering aloud. */
+export const agentNote = (text: string): Row => ({ type: 'conduit.agent.note', text })
+
+/** Tells `/local-live/socket` whether 1 fps live camera or screen video is active and which device/source is used. */
+export const videoStateFrame = (active: boolean, source: 'camera' | 'screen', label?: string): Row => {
+  const clean = label?.trim()
+  return clean ? { type: 'conduit.video.state', active, source, label: clean } : { type: 'conduit.video.state', active, source }
+}
+
+/** Tells `/local-live/socket` whether the user's microphone is muted. */
+export const audioStateFrame = (muted: boolean): Row => ({
+  type: 'conduit.audio.state',
+  muted
+})
+
+/** Sends one 1 fps live video frame or a pinned one-shot picture/screenshot (`pinned: true`). */
+export const videoDataFrame = (base64: string, source: 'camera' | 'screen' | 'photo' | 'screenshot', pinned = false): Row => ({
+  type: 'conduit.video.frame',
+  data: base64,
+  mime_type: 'image/jpeg',
+  pinned,
+  source
+})
 
 /** A tool's answer; `speak` asks for it to be said even if the fast model stopped waiting. */
 export const toolResult = (callId: string, result: Record<string, string>, speak = false): Row => ({
@@ -557,6 +636,7 @@ export function lateResultText(name: string, result: Record<string, string>): st
 /** Added to the shared live instructions in agent mode (written for the model, so not translated). */
 export const AGENT_INSTRUCTIONS =
   "\nYou answer first on this call and Hermes does the real work, but to the user you are one assistant: never call yourself a front, a relay or a go-between, and never say you're passing something on. You can't see the user's email, messages, calendar and schedule, to-dos, health, bank or other accounts, files or systems yourself; Hermes can. Whenever the user asks you to check, read, find, send or do anything there (\"what's on my plate today?\" included), call ask_thread with their request instead of saying you can't, and never answer it from guesses." +
+  '\nWhile Hermes is working on a job or chat turn, keep the conversation natural: if a missing detail from the user or something newly shown on live video would help that running work, gather it briefly and pass it in with interrupt_job or ask_thread using kind "add" so Hermes folds it into its current work without starting over.' +
   "\nOn this call ask_thread answers as soon as Hermes has the request. Never say anything was started, sent or done unless a tool's result said so; if a tool returns an error, tell the user plainly. Tools are only ever function calls: never speak a tool call, its name or its arguments."
 
 /** Public facts go to Hermes: the fast model has no web of its own here. */

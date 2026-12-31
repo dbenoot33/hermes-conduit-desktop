@@ -15,6 +15,7 @@ import {
   nativeTheme,
   powerMonitor,
   screen,
+  session,
   shell,
   webContents,
   type MenuItemConstructorOptions
@@ -2763,6 +2764,13 @@ if (!app.requestSingleInstanceLock()) {
     servePages()
     serveCardRuntime()
     serveViewedFiles()
+    session.defaultSession.setDisplayMediaRequestHandler(
+      (_request, callback) => {
+        // Never silently auto-grant a screen where Electron's native picker is unavailable.
+        callback({})
+      },
+      { useSystemPicker: true }
+    )
     // The workbench's host pages go to the Hermes their tab was opened on: the one on screen, or a window's own.
     serveHostPages(key => hostPageDashboard(key))
     setLanguage(resolvedLanguage())

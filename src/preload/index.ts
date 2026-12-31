@@ -92,6 +92,7 @@ class RpcError extends Error {
 
 const api: ConduitApi = {
   platform: process.platform as Platform,
+  hasScreenPicker: process.platform === 'darwin' && Number(process.getSystemVersion?.().split('.')[0] ?? 0) >= 15,
   systemVersion: process.getSystemVersion(),
   language: ipcRenderer.sendSync(IPC.language) as ConduitApi['language'],
   setLanguage: choice => ipcRenderer.send(IPC.setLanguage, choice),

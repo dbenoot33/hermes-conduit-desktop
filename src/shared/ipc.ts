@@ -351,6 +351,8 @@ export type ScreenshotPick = { kind: 'taken'; url: string } | { kind: 'cancelled
 
 export interface ConduitApi {
   platform: Platform
+  /** True when Electron's native OS screen/window picker (`useSystemPicker`) is available (macOS 15+). */
+  hasScreenPicker?: boolean
   /** The OS's own version ("27.0.0" on macOS 27): its window buttons' size follows it. */
   systemVersion?: string
   /** What the user picked in Settings, and the language that gives. */

@@ -228,7 +228,24 @@ export interface VoiceJob {
   told?: boolean
   /** Brought back from the saved ledger: an earlier call started it. */
   restored?: boolean
+  /** Latest live execution step observed on Hermes' tool stream. */
+  step?: string
+  /** Last quiet background progress note timestamp (ms). */
+  lastProgressAt?: number
 }
+
+export function progressStepLabel(rawToolName: string | undefined): string {
+  const name = (rawToolName ?? '').trim().toLowerCase()
+  if (name.includes('terminal') || name.includes('bash') || name.includes('exec')) return 'running terminal commands'
+  if (name.includes('search') || name.includes('web') || name.includes('browser')) return 'searching and browsing'
+  if (name.includes('read') || name.includes('grep') || name.includes('find')) return 'inspecting files'
+  if (name.includes('write') || name.includes('edit') || name.includes('patch')) return 'editing files'
+  if (name.includes('delegate') || name.includes('subagent') || name.includes('agent')) return 'coordinating subagents'
+  return name ? `running ${name}` : 'working'
+}
+
+export const backgroundProgressNote = (title: string, step: string) =>
+  `[Background progress only — do not speak or interrupt the user for this note. Hermes job "${title}" is currently ${step}. Use this only if the user asks how it's going or adds details for it.]`
 
 // MARK: Saved ledger
 
@@ -383,9 +400,17 @@ export function statusSummary(jobs: VoiceJob[]): string {
     .join(' ')
 }
 
-export function listResult(jobs: VoiceJob[]): Record<string, string> {
+export function listResult(jobs: VoiceJob[], now = Date.now()): Record<string, string> {
   const result: Record<string, string> = { summary: statusSummary(jobs) }
-  jobs.forEach((job, i) => (result[`job_${i + 1}`] = `id=${job.id}; title=${job.title}; status=${job.status}`))
+  jobs.forEach((job, i) => {
+    let line = `id=${job.id}; title=${job.title}; status=${job.status}`
+    if (job.status === 'running' && job.step) line += `; step=${job.step}`
+    if (job.status === 'running' && typeof job.sentAt === 'number') {
+      const elapsed = Math.max(0, Math.floor((now - job.sentAt) / 1000))
+      if (elapsed > 0) line += `; elapsed=${elapsed}s`
+    }
+    result[`job_${i + 1}`] = line
+  })
   return result
 }
 
@@ -434,7 +459,8 @@ export class VoiceJobs {
       call?: string | null
     ) => Promise<boolean> = adoptJob,
     private tag: typeof tagVoiceSession = tagVoiceSession,
-    private surface: { report: typeof reportTurnSurface; discard: typeof discardTurnSurface } = { report: reportTurnSurface, discard: discardTurnSurface }
+    private surface: { report: typeof reportTurnSurface; discard: typeof discardTurnSurface } = { report: reportTurnSurface, discard: discardTurnSurface },
+    private onProgress?: (note: string, job: VoiceJob) => void
   ) {
     this.unsubscribe = listen(event => this.event(event))
   }
@@ -679,6 +705,20 @@ export class VoiceJobs {
       return
     }
     this.heard.add(job.id)
+    if (event.type === 'tool.start') {
+      const toolName = str(payload.tool_name) ?? str(payload.name) ?? str(payload.tool)
+      const step = progressStepLabel(toolName)
+      const now = Date.now()
+      const shouldNotify =
+        job.lastProgressAt == null
+          ? now - (job.sentAt ?? now) >= 12_000
+          : now - job.lastProgressAt >= 20_000
+      this.update(job.id, { step, ...(shouldNotify ? { lastProgressAt: now } : {}) })
+      if (shouldNotify) {
+        this.onProgress?.(backgroundProgressNote(job.title, step), { ...job, step, lastProgressAt: now })
+      }
+      return
+    }
     if (event.type === 'message.delta') {
       this.text.set(job.id, (this.text.get(job.id) ?? '') + (str(payload.text) ?? ''))
       return
