@@ -296,6 +296,10 @@ export function Composer({
   const [quotes, setQuotes] = useState<ReplyReference[]>([])
   /** The quote whose comment is open, by its place among the chips. */
   const [editingQuote, setEditingQuote] = useState<number | null>(null)
+  /** Brief screen-reader announcement when a quote is added quietly without opening QuoteEditor. */
+  const [quoteAnnouncement, setQuoteAnnouncement] = useState<{ id: number; text: string } | null>(null)
+  const quoteAnnouncementSeq = useRef(0)
+  const quoteAnnouncementTimer = useRef<number | null>(null)
   const manyQuotes = !wrapReply
   const quotesRef = useRef(quotes)
   quotesRef.current = quotes
@@ -395,6 +399,11 @@ export function Composer({
     setAttachments(kept?.attachments ?? [])
     setReferences(kept?.references ?? [])
     setNotice(null)
+    if (quoteAnnouncementTimer.current) {
+      clearTimeout(quoteAnnouncementTimer.current)
+      quoteAnnouncementTimer.current = null
+    }
+    setQuoteAnnouncement(null)
     // An offer to remember a correction belongs to the chat it was sent in.
     setCorrectionOffer([])
     setQuotes(kept?.quotes ?? [])
@@ -453,6 +462,7 @@ export function Composer({
 
   // A quote lands once per request.
   const quoted = useRef<number | null>(null)
+  const sendNowRef = useRef<(nextQuotes: ReplyReference[]) => boolean>(() => false)
   useEffect(() => {
     if (!quote || quote.id === quoted.current) return
     quoted.current = quote.id
@@ -464,6 +474,28 @@ export function Composer({
       // A chat's quotes add up, numbered in order, and the new one's comment opens to write in (issue 1672).
       const next = manyQuotes ? addingQuote(quotesRef.current, quote.reply) : [quote.reply]
       setQuotes(next)
+      if (quote.sendNow) {
+        setEditingQuote(null)
+        if (sendNowRef.current(next)) {
+          area.current?.focus({ preventScroll: true })
+          return
+        }
+        // Not sendable yet (e.g. empty comment and empty draft, or composer disabled): keep the quote accumulated.
+        area.current?.focus({ preventScroll: true })
+        return
+      }
+      if (quote.quiet) {
+        setEditingQuote(null)
+        const n = quoteIndex(next, quote.reply) + 1
+        setQuoteAnnouncement({ id: ++quoteAnnouncementSeq.current, text: t('Quote {n}', { n: n > 0 ? n : next.length }) })
+        if (quoteAnnouncementTimer.current) clearTimeout(quoteAnnouncementTimer.current)
+        quoteAnnouncementTimer.current = window.setTimeout(() => {
+          quoteAnnouncementTimer.current = null
+          setQuoteAnnouncement(null)
+        }, 1500)
+        area.current?.focus({ preventScroll: true })
+        return
+      }
       if (manyQuotes) {
         setEditingQuote(quoteIndex(next, quote.reply))
         return
@@ -925,6 +957,13 @@ export function Composer({
   // Send waits while a dictation runs, until its words are in the draft to read over (Eric, 2026-10-26).
   const dictating = recorder.recording || transcribing
   const canSend = !disabled && hasContent && staging === 0 && !dictating
+  const sendEnabled = !disabled && staging === 0 && !dictating
+  useLayoutEffect(() => {
+    quoteDesk?.publishSendState(sendEnabled, hasContent)
+  }, [quoteDesk, sendEnabled, hasContent])
+  useEffect(() => () => {
+    if (quoteAnnouncementTimer.current) clearTimeout(quoteAnnouncementTimer.current)
+  }, [])
   // Offered only where a mode means something: a chat's turn is running, the message can go, its files (if any) can stop
   // the reply, and it is not a slash command (its send drops the mode; with files it goes as a message). A reply takes
   // no files, so those never steer.
@@ -975,49 +1014,73 @@ export function Composer({
     area.current?.focus()
     send(mode)
   }
-  function send(mode?: BusyMode) {
-    if (!canSend) return
+  function send(mode?: BusyMode, overrideQuotes?: ReplyReference[]): boolean {
+    const activeQuotes = overrideQuotes ?? quotes
+    const activeHasContent = text.trim().length > 0 || attachments.length > 0 || references.length > 0 || activeQuotes.some(q => q.comment?.trim())
+    const activeCanSend = !disabled && activeHasContent && staging === 0 && !dictating
+    if (!activeCanSend) return false
     const problem = attachments.length ? (checkAttachments?.(attachments) ?? null) : null
     if (problem) {
       setNotice(problem)
-      return
+      return false
     }
     // A Hermes Desktop plugin's `composer.middleware` reads the words first: it may rewrite them, or stop the send, and
     // then the draft stays. Nothing goes if the draft (its words, files, references or reply) or the chat changed while
     // it was reading, or the composer closed. A handler that never answers is passed over after a few seconds
     // (plugins/composerPieces.ts), so the wait always ends.
     const contributions = $contributions.get()
-    if (!hasComposerMiddleware(contributions)) return sendWords(text, storeKey, mode)
-    if ([...pluginsReading.current].some(each => each.key === storeKey)) return
+    if (!hasComposerMiddleware(contributions)) {
+      sendWords(text, storeKey, mode, activeQuotes)
+      return true
+    }
+    if ([...pluginsReading.current].some(each => each.key === storeKey)) return false
     const reading = { key: storeKey }
     pluginsReading.current.add(reading)
+    if (overrideQuotes) held.current = { ...held.current, quotes: activeQuotes }
     // What this call saw, not what the composer holds by now: the two must still agree when the plugins have answered.
-    const asked = { text, storeKey, attachments, references, quotes }
+    const asked = { text, storeKey, attachments, references, quotes: activeQuotes }
     void runComposerMiddleware(contributions, { text })
       .catch(() => ({ text }))
       .then(next => {
         const key = reading.key
         pluginsReading.current.delete(reading)
-        if (next && stillTheDraftAsked({ ...asked, storeKey: key }, held.current)) sendWords(next.text, key, mode)
+        if (next && stillTheDraftAsked({ ...asked, storeKey: key }, held.current)) sendWords(next.text, key, mode, activeQuotes)
       })
       .catch(error => console.error('[composer] a send after the plugins read it failed', error))
+    return true
+  }
+  sendNowRef.current = (nextQuotes: ReplyReference[]) => {
+    const activeHasContent = text.trim().length > 0 || attachments.length > 0 || references.length > 0 || nextQuotes.some(q => q.comment?.trim())
+    const activeCanSend = !disabled && activeHasContent && staging === 0 && !dictating
+    const activeMode: BusyMode | undefined =
+      activeCanSend && chooseBusyMode && running
+        ? hasFiles
+          ? filesInterrupt && busyMode === 'interrupt'
+            ? busyMode
+            : 'queue'
+          : !looksLikeSlashCommand(text)
+            ? busyMode
+            : undefined
+        : undefined
+    return send(activeMode, nextQuotes)
   }
 
   /**
    * Sends the draft as `outgoing`: the draft's own words, or a plugin's rewrite of them. `sentKey` is the draft's key now,
    * which a send that waited on the plugins passes, since this render's may have moved.
    */
-  function sendWords(outgoing: string, sentKey = storeKey, mode?: BusyMode) {
-    const replying = quotes.length > 0 && carriesReply(text, attachments.length > 0)
+  function sendWords(outgoing: string, sentKey = storeKey, mode?: BusyMode, overrideQuotes?: ReplyReference[]) {
+    const activeQuotes = overrideQuotes ?? quotes
+    const replying = activeQuotes.length > 0 && carriesReply(text, attachments.length > 0)
     // With an attachment, a slash-prefixed draft goes as a message. Only a dispatched command leaves references staged.
     const sendingReferences = attachments.length || !looksLikeSlashCommand(text) ? references : []
-    const sent: ComposerDraft = { text, attachments, references: sendingReferences, quotes }
+    const sent: ComposerDraft = { text, attachments, references: sendingReferences, quotes: activeQuotes }
     const message = appendWorkspacePaths(outgoing, sendingReferences)
     const words = address ? address(message) : message
     const noted = noteSent(sentKey, text)
     setCorrectionOffer(takeCorrections(sentKey, text))
-    const reply = replying && wrapReply ? quotes[0] : undefined
-    const wrapped = replying ? (wrapReply ? wrapReply(quotes[0]!, words.trim()) : quotedMessage(quotes, words.trim())) : words
+    const reply = replying && wrapReply ? activeQuotes[0] : undefined
+    const wrapped = replying ? (wrapReply ? wrapReply(activeQuotes[0]!, words.trim()) : quotedMessage(activeQuotes, words.trim())) : words
     const extras: SendExtras = { ...(reply?.threadId ? { replyThreadId: reply.threadId } : {}), ...(mode ? { busyMode: mode } : {}) }
     const outcome = mode ? onSend(wrapped, attachments, extras) : reply?.threadId ? onSend(wrapped, attachments, { replyThreadId: reply.threadId }) : onSend(wrapped, attachments)
     // A refused send (a bot chat's reset with attachments) gives the draft back too, attachments included.
@@ -1593,6 +1656,11 @@ export function Composer({
           </div>
         ) : null}
         {showsSlashNote ? <div className="composer-notice" role="note">{slashNote}</div> : null}
+        {quoteAnnouncement ? (
+          <span key={quoteAnnouncement.id} className="sr-only" role="status" aria-live="polite">
+            {quoteAnnouncement.text}
+          </span>
+        ) : null}
         {quotes.length && editingQuote !== null && quotes[editingQuote] ? (
           <QuoteEditor
             key={editingQuote}
@@ -1605,6 +1673,12 @@ export function Composer({
               area.current?.focus()
             }}
             onDone={() => {
+              setEditingQuote(null)
+              area.current?.focus()
+            }}
+            canSend={canSend}
+            onSend={() => {
+              if (!send(plainMode)) return
               setEditingQuote(null)
               area.current?.focus()
             }}
@@ -2227,10 +2301,10 @@ function SuggestionTray({ items, onPick }: { items: SuggestionItem[] | null; onP
 
 /**
  * A quote's comment, opened from its chip or its mark in the transcript (issue 1672): the whole quote to read, the
- * comment to write under it, and Remove. Enter or Escape closes it, Shift Enter adds a line, and the comment is kept as
- * it's typed.
+ * comment to write under it, and Remove. Enter or Escape closes it, Shift Enter adds a line, ⌘/Ctrl Enter sends right
+ * away, and the comment is kept as it's typed.
  */
-function QuoteEditor({ n, quote, onComment, onRemove, onDone }: { n: number; quote: ReplyReference; onComment: (comment: string) => void; onRemove: () => void; onDone: () => void }) {
+function QuoteEditor({ n, quote, onComment, onRemove, onDone, canSend, onSend }: { n: number; quote: ReplyReference; onComment: (comment: string) => void; onRemove: () => void; onDone: () => void; canSend?: boolean; onSend?: () => void }) {
   const field = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
     const el = field.current
@@ -2255,6 +2329,12 @@ function QuoteEditor({ n, quote, onComment, onRemove, onDone }: { n: number; quo
         onChange={e => onComment(e.target.value)}
         onKeyDown={e => {
           if (e.nativeEvent.isComposing) return
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && onSend && canSend) {
+            e.preventDefault()
+            e.stopPropagation()
+            onSend()
+            return
+          }
           if (e.key === 'Escape' || (e.key === 'Enter' && !e.shiftKey)) {
             e.preventDefault()
             e.stopPropagation()
@@ -2264,7 +2344,8 @@ function QuoteEditor({ n, quote, onComment, onRemove, onDone }: { n: number; quo
       />
       <div className="quote-editor-actions">
         <button className="link-button" onClick={onRemove}>{t('Remove')}</button>
-        <button className="primary" onClick={onDone}>{t('Done')}</button>
+        <button className="secondary" onClick={onDone}>{t('Done')}</button>
+        {onSend ? <button className="primary" disabled={!canSend} onClick={onSend}>{t('Send')}</button> : null}
       </div>
     </div>
   )

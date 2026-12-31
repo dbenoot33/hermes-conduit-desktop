@@ -15776,6 +15776,131 @@ button.secondary.danger {
   left: 0;
 }
 
+/* Floating quick-reply pill and inline comment popover for text selected in a reply. */
+.selection-reply-pill {
+  position: fixed;
+  z-index: 50;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: linear-gradient(var(--composer), var(--composer)), var(--backdrop);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+}
+
+.selection-reply-btn {
+  height: 26px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.selection-reply-btn:hover {
+  background: var(--surface-hover);
+}
+
+.selection-reply-btn.primary-pill {
+  background: var(--accent-fill);
+  color: var(--accent-ink);
+}
+
+.selection-reply-btn.primary-pill:hover {
+  filter: brightness(1.06);
+}
+
+.selection-reply-popover {
+  position: fixed;
+  z-index: 55;
+  width: min(360px, calc(100vw - 16px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: linear-gradient(var(--composer), var(--composer)), var(--backdrop);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.selection-reply-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.selection-reply-quote {
+  margin: 0;
+  padding: 4px 8px;
+  border-left: 3px solid var(--accent);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text-2);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: pre-wrap;
+}
+
+.selection-reply-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 44px;
+  max-height: 160px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg, transparent);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  zoom: var(--chat-scale, 1);
+}
+
+.selection-reply-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.selection-reply-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.selection-reply-hint {
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 14px;
+}
+
+.selection-reply-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.selection-reply-actions .secondary,
+.selection-reply-actions .primary {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 14px;
+}
+
 /* A pinned passage, marked for a moment when the bar or the list goes to it. */
 ::highlight(pinned-passage) {
   background-color: color-mix(in srgb, var(--accent) 40%, transparent);
@@ -23682,6 +23807,8 @@ html[data-window='voice'][data-platform='linux'] .voice-strip {
 @media (forced-colors: active) {
   .shortcuts-sheet,
   .host-menu,
+  .selection-reply-pill,
+  .selection-reply-popover,
   .conduit-select-menu,
   .slash-suggestions {
     background: Canvas !important;

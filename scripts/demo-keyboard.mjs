@@ -288,6 +288,38 @@ await check('Keyboard Shortcuts keeps Tab inside and goes back to the message bo
   expect((await focus()).startsWith('textarea'), `after it the keyboard is on ${await focus()}`)
 })
 
+await check('selection quick-reply popover traps Tab, closes on Escape, and puts focus in the message box on Enter', async () => {
+  const para = page.locator('.assistant p', { hasText: 'Want me to put it in your calendar' }).first()
+  await para.scrollIntoViewIfNeeded()
+  await para.waitFor()
+  const rect = await para.boundingBox()
+  if (!rect) throw new Error('reply paragraph has no bounding box')
+  await page.mouse.dblclick(rect.x + 40, rect.y + 10)
+  const pill = page.locator('.selection-reply-pill')
+  await pill.waitFor()
+  await pill.getByRole('button', { name: 'Reply to selection' }).click()
+  const popover = page.locator('.selection-reply-popover')
+  await popover.waitFor()
+  expect((await focus()).startsWith('textarea: Comment on selection'), `popover opened with focus on ${await focus()}`)
+  await press('Tab', 6)
+  expect(await page.evaluate(() => !!document.activeElement?.closest('.selection-reply-popover')), `Tab left quick-reply popover for ${await focus()}`)
+  await press('Escape')
+  await popover.waitFor({ state: 'detached' })
+  expect((await focus()).startsWith('textarea'), `after Escape the keyboard is on ${await focus()}`)
+  // Re-open, add a comment, press Enter -> quote accumulates and focus lands in the composer textarea.
+  const rect2 = await para.boundingBox()
+  if (!rect2) throw new Error('reply paragraph has no bounding box on reopen')
+  await page.mouse.dblclick(rect2.x + 40, rect2.y + 10)
+  await pill.waitFor()
+  await pill.getByRole('button', { name: 'Reply to selection' }).click()
+  await popover.waitFor()
+  await page.keyboard.type('Quick note')
+  await press('Enter')
+  await popover.waitFor({ state: 'detached' })
+  expect((await focus()).startsWith('textarea'), `after Enter the keyboard is on ${await focus()}`)
+  await page.locator('.quote-chip .staged-remove').first().click()
+})
+
 await check('a file opened over the window takes the keyboard, keeps Tab in it with its text and controls, and leaves it in the message box', async () => {
   await box.focus()
   const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='

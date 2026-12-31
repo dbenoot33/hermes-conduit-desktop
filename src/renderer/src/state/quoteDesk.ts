@@ -17,18 +17,39 @@ export interface QuoteMark {
   at: number
 }
 
+/** Whether the composer can send right now and whether it already holds sendable content outside a new inline comment. */
+export interface QuoteSendState {
+  enabled: boolean
+  hasContent: boolean
+}
+
 const NONE: QuoteMark[] = []
+const DEFAULT_SEND: QuoteSendState = { enabled: true, hasContent: false }
 
 export class QuoteDesk {
   private marks: QuoteMark[] = NONE
+  private sendState: QuoteSendState = DEFAULT_SEND
   private listeners = new Set<() => void>()
+  private sendListeners = new Set<() => void>()
   private editors = new Set<(n: number) => void>()
 
   readonly get = (): QuoteMark[] => this.marks
+  readonly getSendState = (): QuoteSendState => this.sendState
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
+  }
+
+  readonly subscribeSendState = (listener: () => void): (() => void) => {
+    this.sendListeners.add(listener)
+    return () => this.sendListeners.delete(listener)
+  }
+
+  publishSendState(enabled: boolean, hasContent: boolean): void {
+    if (this.sendState.enabled === enabled && this.sendState.hasContent === hasContent) return
+    this.sendState = { enabled, hasContent }
+    for (const listener of this.sendListeners) listener()
   }
 
   /**
@@ -64,9 +85,16 @@ export function useQuoteDesk(): QuoteDesk {
 
 const noSubscribe = () => () => {}
 const noMarks = () => NONE
+const defaultSendState = () => DEFAULT_SEND
 
 /** The marks a transcript draws now; none without a desk. */
 export function useQuoteMarks(desk: QuoteDesk | undefined): QuoteMark[] {
   const get = desk?.get ?? noMarks
   return useSyncExternalStore(desk?.subscribe ?? noSubscribe, get, get)
+}
+
+/** Whether the paired composer can send and whether it already holds sendable content. */
+export function useQuoteSendState(desk: QuoteDesk | undefined): QuoteSendState {
+  const get = desk?.getSendState ?? defaultSendState
+  return useSyncExternalStore(desk?.subscribeSendState ?? noSubscribe, get, get)
 }

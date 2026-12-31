@@ -437,7 +437,7 @@ function passageMatch(reply: string, passage: string): { at?: number } | null {
  */
 export type QuoteRequest =
   | { id: number; text: string }
-  | { id: number; reply: ReplyReference }
+  | { id: number; reply: ReplyReference; quiet?: true; sendNow?: true }
   | { id: number; draft: string; quotes?: ReplyReference[] }
   /** Words put in at the caret, as typed: a file's path. */
   | { id: number; insert: string }

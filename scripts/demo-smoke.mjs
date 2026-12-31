@@ -119,6 +119,42 @@ await check('a typed message streams its reply and card', async () => {
   await see('Saturday by the coast', 15000)
   await see('Want me to put it in your calendar', 15000)
 })
+await check('selecting text in a reply offers quick reply: Enter accumulates and Cmd/Ctrl+Enter sends right away', async () => {
+  // Wait for the previous turn's streamed reply to finish so auto-scroll doesn't move the selection.
+  await page.locator('button[aria-label="Send"]').waitFor({ timeout: 15000 })
+  const para = page.locator('.assistant p', { hasText: 'Saturday looks perfect' }).first()
+  await para.waitFor()
+  // Double-click selects a word and shows the floating pill.
+  const box = await para.boundingBox()
+  if (!box) throw new Error('reply paragraph has no bounding box')
+  await page.mouse.dblclick(box.x + 24, box.y + 10)
+  const pill = page.locator('.selection-reply-pill')
+  await pill.waitFor()
+  if (shots) await page.screenshot({ path: join(shots, 'selection-quick-reply-pill.png') })
+  // Clicking Reply opens the inline quick-reply popover right at the selection.
+  await pill.getByRole('button', { name: 'Reply to selection' }).click()
+  const popover = page.locator('.selection-reply-popover')
+  await popover.waitFor()
+  await page.keyboard.type('Tell me more about this')
+  if (shots) await page.screenshot({ path: join(shots, 'selection-quick-reply-popover.png') })
+  // Enter accumulates the quote + comment to the composer.
+  await page.keyboard.press('Enter')
+  await popover.waitFor({ state: 'detached' })
+  await page.locator('.quote-chip').first().waitFor()
+  if (shots) await page.screenshot({ path: join(shots, 'selection-quick-reply-accumulated.png') })
+  // Triple-click selects the whole paragraph, opens Reply, and Ctrl+Enter sends right away.
+  const box2 = await para.boundingBox()
+  if (!box2) throw new Error('reply paragraph has no bounding box after quote chip')
+  await page.mouse.click(box2.x + 80, box2.y + 10, { clickCount: 3 })
+  await pill.waitFor()
+  await pill.getByRole('button', { name: 'Reply to selection' }).click()
+  await popover.waitFor()
+  await page.keyboard.type('Yes, add it to my calendar!')
+  await page.keyboard.press('Control+Enter')
+  await popover.waitFor({ state: 'detached' })
+  await page.locator('.quoted-part').first().waitFor({ timeout: 8000 })
+  if (shots) await page.screenshot({ path: join(shots, 'selection-quick-reply-sent.png') })
+})
 await check('the chat list opens a chat with its card', async () => {
   await rail('Chats')
   // A day and two hours old: just after midnight that's two days back, in
