@@ -68,6 +68,7 @@ import {
   AGENT_LOOKUPS,
   FREEZE_SNAPSHOT_PROMPT,
   REQUEST_PHOTO,
+  photoSent,
   REQUEST_PHOTO_TOOL,
   STATUS_PATH,
   agentConfigure,
@@ -263,8 +264,8 @@ export function LocalLiveCall({
   const photoRequestRef = useRef<{ callId: string; reason: string } | null>(null)
   photoRequestRef.current = photoRequest
   const [photoRequestBusy, setPhotoRequestBusy] = useState(false)
-  const photoRequestBusyRef = useRef(false)
-  photoRequestBusyRef.current = photoRequestBusy
+  // The request whose picture is being taken: its own answer says how that went.
+  const snappingRequest = useRef<string | null>(null)
   const observedTurnsDone = useRef(turnsDone)
   const claimedTurnsDone = useRef(turnsDone)
   const videoSupportedRef = useRef(false)
@@ -676,7 +677,7 @@ export function LocalLiveCall({
       case REQUEST_PHOTO: {
         const reason = (event.args.reason ?? '').trim() || t('to get a clearer look')
         const displaced = photoRequestRef.current
-        if (displaced && displaced.callId !== event.id && !photoRequestBusyRef.current) {
+        if (displaced && displaced.callId !== event.id && displaced.callId !== snappingRequest.current) {
           answer(displaced.callId, REQUEST_PHOTO, { status: 'superseded', message: 'A newer photo request replaced this one.' }, false)
         }
         setPhotoRequest({ callId: event.id, reason })
@@ -1166,6 +1167,8 @@ export function LocalLiveCall({
         gate.current.replyEnded()
         keepHeard()
         setPhase('reconnecting')
+        // Its buttons go with it: the keyboard keeps a place in the call.
+        if (document.activeElement?.closest('.call-photo-request')) muteButtonRef.current?.focus()
         setPhotoRequest(null)
         setPhotoRequestBusy(false)
         leaving.current.pause()
@@ -1538,8 +1541,10 @@ export function LocalLiveCall({
     if (!req) return
     setVideoError(null)
     setPhotoRequestBusy(true)
+    snappingRequest.current = req.callId
     try {
       let ok = false
+      let seen = videoSupportedRef.current
       const prompt = `[Requested snapshot — ${req.reason}. Reply [SILENT] unless you need to answer now.]`
       const usedLiveVideo = videoSession.current?.active === true
       if (usedLiveVideo) {
@@ -1551,6 +1556,8 @@ export function LocalLiveCall({
           ok = await onSendSnapshot(shot, 'screenshot', prompt)
           if (ok && relayFrame && !ended.current && ready.current && videoSupportedRef.current) {
             send(videoDataFrame(relayFrame, 'screenshot', true))
+          } else {
+            seen = false
           }
         }
       }
@@ -1559,9 +1566,10 @@ export function LocalLiveCall({
         if (photoRequestRef.current?.callId === req.callId) {
           setPhotoRequest(null)
         }
-        answer(req.callId, REQUEST_PHOTO, ok ? { status: 'sent', message: 'Sent a high-resolution snapshot to Hermes.' } : { status: 'failed', message: 'Could not capture a snapshot.' }, true)
+        answer(req.callId, REQUEST_PHOTO, ok ? photoSent(seen) : { status: 'failed', message: 'Could not capture a snapshot.' }, true)
       }
     } finally {
+      if (snappingRequest.current === req.callId) snappingRequest.current = null
       if (!ended.current) setPhotoRequestBusy(false)
     }
   }

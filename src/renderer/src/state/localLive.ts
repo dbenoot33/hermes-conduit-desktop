@@ -576,6 +576,12 @@ export const REQUEST_PHOTO_TOOL: Row = {
   }
 }
 
+/** The answer to request_photo once the chat has the picture; `seen`: the fast model was sent it too. */
+export const photoSent = (seen: boolean) => ({
+  status: 'sent',
+  message: seen ? 'Sent a high-resolution snapshot to Hermes.' : 'Sent a high-resolution snapshot to Hermes. You were not shown it, so do not describe it: Hermes can.'
+})
+
 export const FREEZE_SNAPSHOT_PROMPT =
   '[Live video snapshot — high-resolution frame shared for reference; no question was asked. Reply [SILENT] unless I explicitly asked you to act on it.]'
 

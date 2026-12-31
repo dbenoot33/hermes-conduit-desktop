@@ -6,6 +6,7 @@ import { accessibilityViolations } from './axe'
 import { speechServerPresets, speechServerStatus, speechServerTest, withSpeechServer } from '../src/renderer/src/state/speechServer'
 import {
   FREEZE_SNAPSHOT_PROMPT,
+  photoSent,
   REQUEST_PHOTO,
   REQUEST_PHOTO_TOOL,
   agentNote,
@@ -432,6 +433,8 @@ describe('MiniCPM Local Live settings, video capture and background sync', () =>
 
     expect(REQUEST_PHOTO_TOOL.name).toBe(REQUEST_PHOTO)
     expect(FREEZE_SNAPSHOT_PROMPT).toContain('[SILENT]')
+    expect(photoSent(true).message).not.toContain('not shown')
+    expect(photoSent(false)).toMatchObject({ status: 'sent', message: expect.stringContaining('You were not shown it') })
     expect(formatAskThreadStatus(10_000, 25_000)).toBe('running (elapsed=15s)')
     const oob = outOfBandChatNote('Check cluster', 'All 5 workers are healthy.')
     expect(oob).toContain('Background only')
