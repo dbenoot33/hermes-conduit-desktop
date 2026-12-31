@@ -7,6 +7,7 @@ import { SummaryHost } from '../state/useStepSummaries'
 import { MAX_TURN_S, callStep, type CallPhase } from '../state/call'
 import { CallLevelBars } from './CallLevelBars'
 import { speechOutput } from '../state/speechOutput'
+import { talksOver } from '../state/speakerGate'
 import { speakHere } from '../state/speechServerSpeech'
 import { hermesSpeech } from '../state/hermesSpeechStream'
 import { ReplySpeech, replyParts } from '../state/replySpeech'
@@ -130,6 +131,12 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, home,
   const [holdToTalk] = useState(pushToTalk)
   const [pauseMs] = useState(turnPauseMs)
   const [continuous] = useState(continuousConversation)
+  /** "Talk over it on the speaker": the microphone waits for you while a reply plays. Holding to talk stops replies its own way. */
+  const [talkOver] = useState(() => talksOver() && !pushToTalk())
+  /** The microphone waits for a voice over the reply. */
+  const waiting = useRef(false)
+  /** This computer's own voice speaks: the app can't cancel its echo, so the microphone stays off. */
+  const [ownVoice, setOwnVoice] = useState(false)
   /** The microphone button is held down (push to talk). */
   const holding = useRef(false)
   /** Why Hermes called is still to be said, before the reply that was running as the call opened. */
@@ -141,16 +148,25 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, home,
   const selfStarted = useRef<number | null>(null)
   const sayWaitingNow = useRef<() => void>(() => undefined)
 
+  const stopWaiting = () => {
+    if (!waiting.current) return
+    waiting.current = false
+    recorder.cancel()
+  }
+
+  const wordsAsHeard = (turn: { claimed: boolean }) => ({ host, profile, onPartial: (words: string) => {
+    if (capture.current === turn && !turn.claimed) setHeard(words)
+  } })
+
   const listen = async () => {
     if (ended.current || (capture.current && !capture.current.claimed)) return
+    stopWaiting()
     const turn = { claimed: false }
     capture.current = turn
     voice.current = { heard: false, loudAt: 0, quietSince: performance.now() }
     setPhase('listening')
     // Each turn streams to Hermes as it's said, its words shown as they come; the recording goes up when they don't.
-    const opened = await recorder.start({ live: { host, profile, onPartial: words => {
-      if (capture.current === turn && !turn.claimed) setHeard(words)
-    } } })
+    const opened = await recorder.start({ live: wordsAsHeard(turn) })
     if (capture.current !== turn || turn.claimed) return
     if (!opened) {
       capture.current = null
@@ -223,6 +239,35 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, home,
       micLevel.current = 0
     }
   }, [phase, recorder.recording, recorder.onLevel])
+
+  // Talking over a reply stops it, as Interrupt does, and what was said is the next turn, first words included.
+  const talkedOver = (forget: () => void) => {
+    if (!waiting.current || ended.current || mutedNow.current) return
+    // Between a reply's sentences, or over words on the way to more work, there's no answer to stop.
+    if (phase !== 'speaking' || live.current?.speech.onTheWay) return forget()
+    waiting.current = false
+    cutSpeech()
+    const turn = { claimed: false }
+    capture.current = turn
+    const at = performance.now()
+    voice.current = { heard: true, loudAt: at, quietSince: 0 }
+    if (!recorder.take(wordsAsHeard(turn))) {
+      capture.current = null
+      void listen()
+      return
+    }
+    setPhase('listening')
+  }
+  const talkedOverNow = useRef(talkedOver)
+  talkedOverNow.current = talkedOver
+  // Through the pauses between a streamed reply's sentences too, so the microphone isn't opened again for each.
+  const waits = talkOver && !muted && !ownVoice && (phase === 'speaking' || (phase === 'thinking' && !!live.current))
+  useEffect(() => {
+    if (!waits || ended.current) return
+    waiting.current = true
+    void recorder.start({ onVoice: forget => talkedOverNow.current(forget) })
+    return stopWaiting
+  }, [waits])
 
   async function finishTurn() {
     const turn = capture.current
@@ -303,8 +348,12 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, home,
     const stale = () => ended.current || generation !== speechGeneration.current
     setPhase('speaking')
     const output = speechOutput(profile)
+    setOwnVoice(output === 'computer')
     if (output !== 'hermes') {
-      const spoken = speakHere(words, output, profile)
+      // A speech server that fails hands its words to this computer's voice.
+      const spoken = speakHere(words, output, profile, () => {
+        if (!stale()) setOwnVoice(true)
+      })
       stopComputer.current = spoken.stop
       spoken.done
         .catch(e => {
@@ -342,6 +391,7 @@ export function VoiceCall({ profile, onSay, running, turnsDone, lastReply, home,
 
   /** Has Hermes speak the running reply as its words come (hermes-conduit-desktop issue 2527). */
   function speakLive(asker: string) {
+    setOwnVoice(false)
     const mine = (then: () => void) => () => {
       if (!ended.current && live.current?.speech === speech) then()
     }

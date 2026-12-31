@@ -238,13 +238,25 @@ export function fakeMic() {
     level: (_value: number) => {},
     recording: true,
     error: null,
-    start: vi.fn(async () => true),
+    /** While the microphone waits for a voice over a reply: that voice. */
+    over: null as null | ((forget: () => void) => void),
+    start: vi.fn(async (options?: { onVoice?: (forget: () => void) => void }) => {
+      mic.over = options?.onVoice ?? null
+      return true
+    }),
+    take: vi.fn(() => {
+      if (!mic.over) return false
+      mic.over = null
+      return true
+    }),
     stop: vi.fn(async () => ({ live: Promise.resolve(mic.words), duration: 1 })),
     onLevel: (callback: (level: number) => void) => {
       mic.level = callback
       return () => {}
     },
-    cancel: vi.fn()
+    cancel: vi.fn(() => {
+      mic.over = null
+    })
   }
   return mic
 }
