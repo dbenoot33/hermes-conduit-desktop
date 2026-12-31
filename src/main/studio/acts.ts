@@ -4,6 +4,7 @@
  * home is there. `actOn` does every one that needs no window or local app: a file dialog, the folder in Explorer,
  * Codex and Claude Code, and the Room's docked chat stay with the window, and `actOn` answers NOT_HERE for those.
  */
+import type { RoomChoices } from '../../shared/roomChoices'
 import { basename } from 'node:path'
 import { t } from '../../shared/i18n'
 import type { ChangeKind, FrameMark, Plan, ShelfApproval, Track } from '../../shared/studio'
@@ -61,6 +62,8 @@ export type Act =
   | { op: 'agent-looks'; fresh?: boolean }
   | { op: 'move-to-host' }
   | { op: 'move-here' }
+  /** How the person keeps this film's Room: Conduit's own, never sent to the film. */
+  | { op: 'room'; room: RoomChoices }
 
 /** An act only the window can do (a dialog, the folder, Codex or Claude Code). */
 export const NOT_HERE: unique symbol = Symbol('not here')

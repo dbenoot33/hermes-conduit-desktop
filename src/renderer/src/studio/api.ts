@@ -1,4 +1,5 @@
 /** What the Studio window's preload offers (src/preload/studio.ts), and small helpers its parts share. */
+import type { RoomChoices } from '../../../shared/roomChoices'
 import type { ChangeKind, CutState, FrameMark, Pass, Plan, ProductionCard, ShelfApproval, StudioView, Track } from '@shared/studio'
 import type { BrowserPlace } from '@shared/sharedBrowser'
 import { t } from '@shared/i18n'
@@ -55,6 +56,8 @@ export type Act =
   | { op: 'agent-looks'; fresh?: boolean }
   | { op: 'move-to-host' }
   | { op: 'move-here' }
+  /** How the person keeps this film's Room: Conduit's own, never sent to the film. */
+  | { op: 'room'; room: RoomChoices }
 
 export interface StudioHost {
   list(): Promise<ProductionCard[]>

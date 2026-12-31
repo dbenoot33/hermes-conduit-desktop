@@ -140,7 +140,9 @@ changes the moment you send them; other clients pick them up on their next
 turn. Studio can also start Claude Code or Codex itself in the production's
 folder (Bring in an agent): Claude Code runs on your own Claude sign-in,
 edits only inside that folder and runs no commands, and both hear your
-changes at once and pick up where they left off after a restart. Renders need FFmpeg on the computer (`winget install Gyan.FFmpeg`,
+changes at once and pick up where they left off after a restart. **Agents in Room**
+sets which agent a production opens on, their order, and the ones to hide;
+your phone's Studio shares it, and hiding deletes nothing. Renders need FFmpeg on the computer (`winget install Gyan.FFmpeg`,
 `brew install ffmpeg`, or your package manager).
 
 Right-click a chat to archive it; open **Filter > Archived** to search,

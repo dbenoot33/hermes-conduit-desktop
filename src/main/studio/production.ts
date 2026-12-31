@@ -147,6 +147,8 @@ interface State {
   agents: Record<string, Agent>
   /** `cut`: the last Working Cut's number (none until a film from before they were counted is opened). */
   seq: { note: number; change: number; batch: number; pass: number; cut?: number }
+  /** The numbers Working Cuts were given, by the Cut's key, so one that comes back has its own again. */
+  cutNumbers?: Record<string, number>
   log: { t: number; m: string }[]
   /** batches whose "after" pass waits for the agent to close them and the Working Cut to settle. */
   after?: string[]
@@ -295,20 +297,33 @@ interface ExportClips {
   made: Map<string, { file: string; frames: number; stamp: string }>
 }
 
+/** How many Cuts' numbers a film remembers, the last given. */
+const MAX_CUT_NUMBERS = 500
+
 /**
  * A film from before its Cuts were counted: the cuts it kept are numbered in the order they were kept, then the Working
- * Cut, so the count goes on from there.
+ * Cut, so the count goes on from there, and what was said on one of them says its number too.
  */
 function numberCuts(s: State): State {
-  if (s.seq.cut !== undefined) return s
+  if (s.seq.cut !== undefined && s.cutNumbers) return s
   const numbers = new Map<string, number>()
-  for (const c of [...s.passes, s.cuts.working]) if (c?.key && !numbers.has(c.key)) numbers.set(c.key, numbers.size + 1)
+  const counted = s.seq.cut !== undefined
+  for (const c of [...s.passes, s.cuts.working]) {
+    if (!c?.key || numbers.has(c.key)) continue
+    const n = counted ? c.version : numbers.size + 1
+    if (n) numbers.set(c.key, n)
+  }
   // an undo may have brought back a cut kept earlier: it keeps that number
   for (const c of [...s.passes, s.cuts.working, s.cuts.approved]) {
     const n = c?.key ? numbers.get(c.key) : undefined
     if (c && n) c.version = n
   }
-  s.seq = { ...s.seq, cut: numbers.size }
+  for (const n of [...s.notes, ...s.changes]) {
+    const version = n.cutKey ? numbers.get(n.cutKey) : undefined
+    if (version) n.cutVersion ??= version
+  }
+  if (!counted) s.seq = { ...s.seq, cut: numbers.size }
+  s.cutNumbers = Object.fromEntries(numbers)
   return s
 }
 
@@ -3169,14 +3184,15 @@ export class Production extends EventEmitter {
   }
 
   /**
-   * The number of the Cut `key`: the one it already has (an undo brings the same cut back under its own number), else
-   * the next for a Working Cut. An Approved Cut no Working Cut was has none.
+   * The number of the Cut `key`: the one it was given before (an undo brings the same cut back under its own number),
+   * else the next for a Working Cut. An Approved Cut no Working Cut was has none.
    */
   private versionOf(kind: 'working' | 'approved', key: string): number | undefined {
-    const { working, approved } = this.s.cuts
-    const known = [working, approved, ...this.earlier, ...this.s.passes].find(c => c?.key === key && c.version)?.version
+    const known = this.s.cutNumbers?.[key]
     if (known || kind === 'approved') return known
     const next = (this.s.seq.cut = (this.s.seq.cut ?? 0) + 1)
+    this.s.cutNumbers = Object.fromEntries([...Object.entries(this.s.cutNumbers ?? {}), [key, next]].slice(-MAX_CUT_NUMBERS))
+    const { approved } = this.s.cuts
     if (approved?.key === key) approved.version = next
     return next
   }
@@ -3814,15 +3830,22 @@ export class Production extends EventEmitter {
     this.push()
   }
 
-  /** Who a batch that names nobody goes to (a phone's Send all): as the window picks, an agent Studio can wake, else one still here. */
-  private agentToSendTo(): string | null {
-    const here = Object.values(this.s.agents).map(a => ({ id: a.id, c: this.deps.reach.capabilities(a) })).filter(x => !x.c.gone)
-    return (here.find(x => x.c.live) ?? here[0])?.id ?? null
+  /**
+   * Who a batch that names nobody can go to (a phone's Send all), the best first: the agents Studio can wake, else the
+   * ones still here, the one heard from last before the others (a bot that joined again under a new id, say).
+   */
+  private agentsToSendTo(): string[] {
+    const here = Object.values(this.s.agents)
+      .sort((a, b) => b.lastCall - a.lastCall)
+      .map(a => ({ id: a.id, c: this.deps.reach.capabilities(a) }))
+      .filter(x => !x.c.gone)
+    const live = here.filter(x => x.c.live)
+    return (live.length ? live : here.slice(0, 1)).map(x => x.id)
   }
 
   /** Sends the given drafts (default: all with words) as one batch: one note each, one poke for all. */
   async submit(ids: string[] | null, named: string | null): Promise<string | null> {
-    const to = named ?? this.agentToSendTo()
+    const [to = null, ...others] = named ? [named] : this.agentsToSendTo()
     const list = this.s.changes.filter(c => (!ids || ids.includes(c.id)) && c.kind === 'change' && c.status === 'draft' && c.text.trim())
     if (!list.length) return null
     const batch = `B-${++this.s.seq.batch}`
@@ -3839,15 +3862,26 @@ export class Production extends EventEmitter {
     this.log(`${batch} sent: ${notes.length} change${notes.length > 1 ? 's' : ''}`)
     // the cut those changes were made on, as the window showed it
     this.passBefore(batch, notes.find(n => n.cut === 'working' && n.cutKey)?.cutKey)
-    await this.deliver(notes)
+    // kept before it goes out: an agent never hears of notes a stop here would lose
+    this.push()
+    let reached = await this.deliver(notes)
+    // nobody was named, so one that couldn't be woken (its chat was deleted, say) doesn't hold it up
+    for (const other of others) {
+      if (reached) break
+      for (const n of notes) Object.assign(n, { to: other, pokes: 0 })
+      reached = await this.deliver(notes)
+    }
+    if (!reached) for (const n of notes) n.to = to
     this.push()
     return batch
   }
 
-  private async deliver(ns: Note[], answer?: string): Promise<void> {
+  /** Tells the notes' agent about them; true when it was woken. */
+  private async deliver(ns: Note[], answer?: string): Promise<boolean> {
     const n = ns[0]
-    if (!n) return
-    const set = (d: string) => ns.forEach(x => (x.delivery = d))
+    if (!n) return false
+    const set = (d: string) => (ns.forEach(x => (x.delivery = d)), false)
+    let reached = false
     const a = n.to ? this.s.agents[n.to] : undefined
     if (!a) return set('waiting for an agent to be picked')
     const caps = this.deps.reach.capabilities(a)
@@ -3871,10 +3905,12 @@ export class Production extends EventEmitter {
         r = { ok: false, why: pokeReason(e) }
       }
       ns.forEach(x => (x.pokes = (x.pokes || 0) + 1))
+      reached = r.ok
       set(r.ok ? 'sent to the session' : `queued (${r.why}); the agent gets it when it next checks`)
       if (shown && !r.ok) this.chatLine(a.id, 'studio', `Not delivered yet: ${r.why}. ${a.name} gets it when it next checks.`)
     } else set(`queued: ${caps.why || `${a.name} gets it when it next checks`}`)
     this.log(`${n.batch ?? n.id} to ${a.name}: ${n.delivery}`)
+    return reached
   }
 
   /** Notes sent to this agent earlier and never closed (a poke that didn't reach it, say): named too, so none is left open. */

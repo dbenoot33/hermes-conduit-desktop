@@ -9,6 +9,8 @@
  * 2026-12-10): a selection on the Cut, the music or the Stage composes a
  * change, collected with the others and sent together, or at once.
  */
+import type { RoomChoices } from './roomChoices'
+
 
 /** The Cut's frame rate when the plan names none (every production before rates were a setting). */
 export const STUDIO_FPS = 30
@@ -819,6 +821,8 @@ export interface StudioView {
   scenes: Record<string, SceneState>
   plan: Plan
   cuts: { working?: CutState; approved?: CutState }
+  /** How the person keeps this film's Room; the window's own, never in the film or its copy on the host. */
+  room?: RoomChoices
   passes: Pass[]
   notes: Note[]
   changes: Change[]

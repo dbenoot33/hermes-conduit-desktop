@@ -2,6 +2,8 @@
  * The Studio window: the productions the person opened, and one production
  * with its Stage, its Cut and the person's changes beside them.
  */
+import { RoomAgentsSheet } from './RoomAgents'
+import { NO_CHOICES, listed, opener, type RoomChoices } from '../../../shared/roomChoices'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { STUDIO_FPS, isTechnicalRole, onWork, shownState, type AgentView, type Anchor, type CutState, type StudioView } from '@shared/studio'
 import { t } from '@shared/i18n'
@@ -247,6 +249,7 @@ function Production({ id, onHome }: { id: string; onHome: () => void }) {
   const [to, setTo] = useState<string | undefined>()
   const [agents, setAgents] = useState(false)
   const [activity, setActivity] = useState(false)
+  const [arranging, setArranging] = useState(false)
   const [setup, setSetup] = useState(false)
   const [more, setMore] = useState(false)
   // the side panel folds away so the footage gets the width; the choice stays
@@ -313,10 +316,21 @@ function Production({ id, onHome }: { id: string; onHome: () => void }) {
   }
   // until the person picks, changes go to an agent Studio can wake (a bot, Claude Code, a Codex it started), not a chat that only checks when told
   const [picked, setPicked] = useState(false)
-  const reachable = live.find(a => a.live) ?? live[0]
+  // never one the person hid; the one they have the Room open on comes before any other
+  const keeps = v?.room ?? NO_CHOICES
+  const offered = listed(keeps, live)
+  // chosen among all of them, so one that ended is never swapped for another of its name
+  const chosen = opener(keeps, v?.agents ?? [])
+  const first = offered.find(a => a.id === chosen?.id)
+  const reachable = first ?? offered.find(a => a.live) ?? offered[0]
   useEffect(() => {
-    if (!to || !live.some(a => a.id === to) || (!picked && reachable && reachable.id !== to && !live.find(a => a.id === to)?.live)) setTo(reachable?.id)
-  }, [live, to, picked, reachable])
+    if (!to || !offered.some(a => a.id === to) || (!picked && reachable && reachable.id !== to && (first || !offered.find(a => a.id === to)?.live))) setTo(reachable?.id)
+  }, [offered, to, picked, reachable, first])
+  // changing how the Room is kept never moves the person off the conversation they're in
+  const keepRoom = async (room: RoomChoices) => {
+    setPicked(true)
+    return (await host().act(id, { op: 'room', room })).error
+  }
   const pickTo = (id: string) => (setPicked(true), setTo(id))
   const looks = useLooks(v)
 
@@ -540,9 +554,10 @@ function Production({ id, onHome }: { id: string; onHome: () => void }) {
             }}
           />
         )}
-        {sideSeen ? <Side v={v} to={to} here={shown === 'stage' ? here : null} onTo={pickTo} onJump={jump} onAgents={() => setAgents(true)} onCompare={compareBatch} onShelf={openShelf} onWidth={widen} shownKey={shownCut?.key} away={!sideOpen} /> : <span />}
+        {sideSeen ? <Side v={v} to={to} here={shown === 'stage' ? here : null} onTo={pickTo} onJump={jump} onAgents={() => setAgents(true)} onArrange={() => setArranging(true)} onCompare={compareBatch} onShelf={openShelf} onWidth={widen} shownKey={shownCut?.key} away={!sideOpen} /> : <span />}
       </main>
       {agents ? <AgentsSheet id={v.id} onClose={() => setAgents(false)} /> : null}
+      {arranging ? <RoomAgentsSheet v={v} onRoom={keepRoom} onClose={() => setArranging(false)} /> : null}
       {activity ? <ActivitySheet log={v.log} onClose={() => setActivity(false)} /> : null}
       {own.dragging ? (
         <div className="drop-over" aria-hidden="true">

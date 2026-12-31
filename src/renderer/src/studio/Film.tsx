@@ -222,7 +222,7 @@ export function Film({ v, to, focus, onHere, onShown, toggle }: { v: StudioView;
     : held && here
       ? t('Holding shot {n} v{v} at {time}', { n: here.i + 1, v: here.item.version, time: `${timecode(frame, fps).clock}:${timecode(frame, fps).frames}` }) + versionAfter(c)
       : working
-        ? t('Live · {name}: {status}', { name: working.name, status: working.status! })
+        ? t('Live · {name}: {status}', { name: working.name, status: working.status! }) + versionAfter(c)
         : t('Playing the Working Cut') + versionAfter(c)
 
   return (

@@ -7,6 +7,8 @@
  * 2026-12-12: one real chat per film; a real composer too). What happened
  * (the log) is kept behind More > Activity, not here.
  */
+import { NO_CHOICES, isHidden, listed } from '../../../shared/roomChoices'
+import { stateWord } from './RoomAgents'
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { STUDIO_FPS, clipFrame, lastSaid, roomTalk, type AgentView, onWork, passAfter, passBefore, shelfState, shownState, stepCount, studioFileUrl, type Anchor, type Change, type Note, type ShelfItem, type ShelfMark, type StudioView } from '@shared/studio'
 import { t } from '@shared/i18n'
@@ -94,6 +96,7 @@ export function Side({
   onTo,
   onJump,
   onAgents,
+  onArrange,
   onCompare,
   onShelf,
   onWidth,
@@ -108,6 +111,8 @@ export function Side({
   onTo: (id: string) => void
   onJump: (ch: Anchor) => void
   onAgents: () => void
+  /** Opens Agents in Room. */
+  onArrange: () => void
   onCompare: (before: string, after: string, frames: [number, number]) => void
   onShelf: (id: string, t?: number, note?: string) => void
   /** The panel's width as the person drags its edge (null: back to the usual width). */
@@ -122,8 +127,12 @@ export function Side({
   const kept = open.filter(c => c.kind === 'keep')
   const looks = open.filter(c => c.kind === 'look')
   const ready = drafts.filter(c => c.text.trim()).length
-  const live = v.agents.filter(a => a.state !== 'gone')
-  const gone = v.agents.filter(a => a.state === 'gone')
+  const keeps = v.room ?? NO_CHOICES
+  const present = v.agents.filter(a => a.state !== 'gone')
+  // the Room lists the agents in the person's order, without the ones they hid; a hidden one's threads still answer
+  const live = listed(keeps, present)
+  const gone = v.agents.filter(a => a.state === 'gone' && !isHidden(keeps, a))
+  const allHidden = !live.length && !!present.length
   const [error, setError] = useState('')
   // the person's pick stays; until they pick, open changes come first
   const [picked, setPicked] = useState<'changes' | 'room' | null>(() => (localStorage.getItem(TAB) as 'changes' | 'room' | null) ?? null)
@@ -205,7 +214,7 @@ export function Side({
         </div>
       </div>
     ) : (
-      <Thread key={x.key} v={v} n={x.n} live={live} nameOf={nameOf} onJump={onJump} onCompare={onCompare} onMark={x.n.asset ? m => onShelf(x.n.asset!.id, m.t, x.n.id) : undefined} />
+      <Thread key={x.key} v={v} n={x.n} live={present} nameOf={nameOf} onJump={onJump} onCompare={onCompare} onMark={x.n.asset ? m => onShelf(x.n.asset!.id, m.t, x.n.id) : undefined} />
     )
   // beside a bot's film chat: what the shelf got, and other agents' whole-film threads (the bot's own are in its chat)
   const beside = chatWith || streamWith ? feed.filter(x => x.kind === 'shelf' || (x.n.by ?? x.n.to) !== (chatWith ?? streamWith)!.id).slice(-60) : []
@@ -264,7 +273,6 @@ export function Side({
 
   const agentLine = (a: StudioView['agents'][number]) =>
     `${a.kind === 'claude-code' ? 'Claude Code' + (a.version ? ' ' + a.version : '') : a.kind === 'hermes' ? t('Hermes bot') : a.kind === 'codex' ? 'Codex' : t('MCP client')} · ${a.live ? t('changes reach it at once') : a.why}`
-  const stateWord = (s: string) => (s === 'working' ? t('working') : s === 'waiting' ? t('has open changes') : s === 'idle' ? t('idle') : t('session ended'))
 
   const agentCard = (a: AgentView) => (
     <div
@@ -310,6 +318,14 @@ export function Side({
       </div>
     </div>
   )
+
+  const arrange =
+    v.agents.length > 1 || v.agents.some(a => isHidden(keeps, a)) ? (
+      <button className="ghost room-arrange" onClick={onArrange}>
+        <Ic n="people" s={13} />
+        {t('Agents in Room')}
+      </button>
+    ) : null
 
   return (
     <aside className={'side' + (away ? ' away' : '')} aria-label={t('Your changes and the room')} inert={away || undefined}>
@@ -369,13 +385,16 @@ export function Side({
             ) : null}
             {threads.length ? <div className="group">{t('Sent and suggested')}</div> : null}
             {threads.map(n => (
-              <Thread key={n.id} v={v} n={n} live={live} nameOf={nameOf} onJump={onJump} onCompare={onCompare} onMark={n.asset ? m => onShelf(n.asset!.id, m.t, n.id) : undefined} />
+              <Thread key={n.id} v={v} n={n} live={present} nameOf={nameOf} onJump={onJump} onCompare={onCompare} onMark={n.asset ? m => onShelf(n.asset!.id, m.t, n.id) : undefined} />
             ))}
           </div>
         ) : null}
         {roomKept ? (
           <div className={'side-room' + (roomAway ? ' away' : '')} role="tabpanel" inert={roomAway || undefined}>
-            <div className="room-agents">{live.map(agentCard)}</div>
+            <div className="room-agents">
+              {arrange}
+              {live.map(agentCard)}
+            </div>
             {chatWith ? <FilmChat key={chatWith.id} v={v} agent={chatWith} shown={!roomAway && !away} /> : <AgentChat key={streamWith!.id} v={v} agent={streamWith!} />}
             {beside.length ? (
               <details className="room-also">
@@ -386,8 +405,11 @@ export function Side({
           </div>
         ) : tab === 'room' ? (
           <div className="side-scroll" role="tabpanel" ref={room} onScroll={e => (atEnd.current = e.currentTarget.scrollHeight - e.currentTarget.scrollTop - e.currentTarget.clientHeight < 40)}>
+            {arrange}
             {live.length ? (
               live.map(agentCard)
+            ) : allHidden ? (
+              <div className="dim empty">{t('Every agent is hidden.')}</div>
             ) : (
               <div className="agent none">
                 <div className="grow dim">{t('No agent is in this production yet.')}</div>

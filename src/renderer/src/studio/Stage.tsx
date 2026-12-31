@@ -372,6 +372,7 @@ function LivePage({ v, to, focus, toggle }: { v: StudioView; to: string | undefi
         <input
           className="scrub"
           type="range"
+          aria-label={t('Timeline')}
           min={0}
           max={1000}
           value={size.dur ? Math.round((time / size.dur) * 1000) : 0}

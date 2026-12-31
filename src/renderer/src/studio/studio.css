@@ -1818,6 +1818,27 @@ body.sizing-side .film-chat {
 .small {
   font-size: 11.5px;
 }
+.room-arrange {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px auto;
+}
+.room-sheet ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.room-sheet li {
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--hair);
+}
+.room-sheet [aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: default;
+}
 .ended {
   display: flex;
   flex-wrap: wrap;
@@ -4529,4 +4550,7 @@ button.approve[aria-disabled='true']:not([data-busy], [aria-busy]) {
   .approve-spin {
     animation: none;
   }
+}
+.room-sheet p {
+  margin-top: 10px;
 }

@@ -201,6 +201,15 @@ export class HostFilms {
     return this.films.has(id)
   }
 
+  /** The dashboard a host film was read from, and its bots' profiles there as its record last named them. */
+  homeOf(id: string): { host: string; profiles: string[] } | null {
+    const f = this.films.get(id)
+    if (!f) return null
+    const agents = this.records.get(id)?.record.view?.agents
+    const bots = Array.isArray(agents) ? (agents as { kind?: string; profile?: string }[]).filter(a => a?.kind === 'hermes') : []
+    return { host: f.host, profiles: bots.map(a => (typeof a.profile === 'string' ? a.profile : '')) }
+  }
+
   list(): HostFilm[] {
     return [...this.films.values()].sort((a, b) => b.updated - a.updated)
   }
