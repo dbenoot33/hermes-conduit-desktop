@@ -102,8 +102,8 @@ interface Props {
   sideChatId?: string | null
   /** The chat the call's requests run in: its side chat once that is made (null before), else the chat. */
   requestChatId?: string | null
-  /** Sends a request as the chat's next message; `contextLeft` is called when the words went without the context sent with them. */
-  onSay: (text: string, contextLeft?: () => void) => Promise<boolean>
+  /** Sends a request as the chat's next message; `contextLeft` is called when the words went without the context sent with them, or without `lines` of it. */
+  onSay: (text: string, contextLeft?: (lines?: string[]) => void) => Promise<boolean>
   /** A reply is running in the chat. */
   running: boolean
   /** Counts the chat's finished turns: the next one after a send is its reply. */
@@ -292,7 +292,7 @@ export function GptLiveCall({
   // And what the next request brings from the conversation: what Hermes hasn't got.
   const kept = useRef(new KeptWords())
   // Requests for Hermes, one at a time in the chat.
-  const queue = useRef<{ id: string; request: string; refused: () => void; leftBehind: () => void }[]>([])
+  const queue = useRef<{ id: string; request: string; refused: () => void; leftBehind: (lines?: string[]) => void }[]>([])
   const active = useRef<{ id: string; from: number; at: number; started: boolean } | null>(null)
   /** The finished-turn count while a turn the call didn't start was running: until the count moves past it, that turn's end is still to be counted. */
   const uncounted = useRef<number | null>(null)
@@ -827,6 +827,7 @@ export function GptLiveCall({
           askFirst.current.unsent()
           refused()
         } else if (routed.leftContext) leftBehind()
+        else if (routed.leftLines) leftBehind(routed.leftLines)
         append(routed.message, 'speakable', id)
         return
       }

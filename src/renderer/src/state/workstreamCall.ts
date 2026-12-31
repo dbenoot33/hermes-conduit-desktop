@@ -20,6 +20,8 @@ export interface WorkstreamSendResult {
   leftPicture?: boolean
   /** The words went alone, as the answer to its question: what the call sent with them for context stayed behind. */
   leftContext?: boolean
+  /** Lines of that context its send had no room for: they wait for the call's next request. */
+  leftLines?: string[]
 }
 
 export const WORKSTREAM_CALL_SENT =
@@ -69,13 +71,13 @@ export function workstreamSendMayHaveLanded(error: unknown): boolean {
 const WORKSTREAM_SEND_BYTES = 15_000
 
 /**
- * `text` with its oldest context lines left out until a workstream takes it. What the user said that Hermes may never
- * have got goes in first (the phone's AppState.fittedToWorkstream).
+ * `text` with the newest context lines a workstream's send has room for, and the ones left out. What the user said that
+ * Hermes may never have got goes in first (the phone's AppState.fittedToWorkstream).
  */
-export function fitWorkstreamSend(text: string): string {
+export function fitWorkstreamSend(text: string): { text: string; left: string[] } {
   const size = (value: string) => new TextEncoder().encode(JSON.stringify(value)).length
   const at = text.indexOf(CALL_CONTEXT_MARKER)
-  if (at < 0) return text
+  if (at < 0) return { text, left: [] }
   const words = text.slice(0, at)
   let room = WORKSTREAM_SEND_BYTES - size(words + CALL_CONTEXT_MARKER)
   const lines = text.slice(at + CALL_CONTEXT_MARKER.length).trim().split('\n')
@@ -84,12 +86,16 @@ export function fitWorkstreamSend(text: string): string {
     for (let index = lines.length - 1; index >= 0; index--) {
       if (lines[index]!.startsWith(HANDLED) !== handled) continue
       const cost = size(lines[index]!)
-      if (cost > room) break
+      if (cost > room) continue
       room -= cost
       kept.add(index)
     }
   }
-  return kept.size ? `${words}${CALL_CONTEXT_MARKER}${lines.filter((_, index) => kept.has(index)).join('\n')}\n` : words
+  const sent = lines.filter((_, index) => kept.has(index))
+  return {
+    text: sent.length ? `${words}${CALL_CONTEXT_MARKER}${sent.join('\n')}\n` : words,
+    left: lines.filter((line, index) => line && !kept.has(index))
+  }
 }
 
 /** Sends `text` into the workstream `ref`, after the phone's workstreamCallSent/Unknown/LeftPicture answers. */
@@ -99,7 +105,9 @@ export async function sendWorkstreamRequest(
   text: string,
   leftPicture = false
 ): Promise<WorkstreamSendResult> {
-  const words = fitWorkstreamSend(text).trim()
+  const fitted = fitWorkstreamSend(text)
+  const words = fitted.text.trim()
+  const leftLines = fitted.left.length ? { leftLines: fitted.left } : {}
   if (!words) return { message: WORKSTREAM_CALL_NO_WORDS, passedOn: false }
   try {
     await gateway.http('POST', workPath(`${WORK}/${encodeURIComponent(ref)}/send`, profile), { text: words }, 15_000)
@@ -108,6 +116,7 @@ export async function sendWorkstreamRequest(
       return {
         message: WORKSTREAM_CALL_UNKNOWN + (leftPicture ? ` ${WORKSTREAM_CALL_LEFT_PICTURE}` : ''),
         passedOn: true,
+        ...leftLines,
         ...(leftPicture ? { leftPicture: true } : {})
       }
     }
@@ -115,7 +124,8 @@ export async function sendWorkstreamRequest(
   }
   return {
     message: WORKSTREAM_CALL_SENT + (leftPicture ? ` ${WORKSTREAM_CALL_LEFT_PICTURE}` : ''),
-    passedOn: true
+    passedOn: true,
+    ...leftLines
   }
 }
 

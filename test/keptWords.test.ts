@@ -100,24 +100,45 @@ describe('the conversation since the last request (Eric, 2026-12-30)', () => {
     expect(lines.at(-1)).toMatch(/^Assistant: 99 /)
     expect(lines.slice(1).join('').length).toBeLessThanOrEqual(CALL_CONTEXT_CHARACTERS)
     expect(lines.length).toBeGreaterThan(40)
+    // What had no room waits for the next request; what went doesn't go again.
+    const next = context(kept.take('Go on.', turns).text)
+    expect(next.at(-1)).toBe(`Assistant: ${99 - (lines.length - 1)} ${'word '.repeat(100).trim()}`)
+    expect(next).not.toContain(lines.at(-1))
+  })
+
+  it('brings the lines a workstream had no room for next time, and only those', () => {
+    const kept = new KeptWords()
+    kept.keep('Three raised beds.')
+    const turns = [voice('How deep?'), voice('And how wide?')]
+    kept.take('Save it.', turns).leftBehind(['User (handled separately): Three raised beds.', 'Assistant: How deep?'])
+    expect(context(kept.take('Now.', turns).text)).toEqual(['User (handled separately): Three raised beds.', 'Assistant: How deep?'])
+    expect(kept.take('Go.', turns).text).toBe('Go.')
   })
 })
 
 describe('what a workstream takes', () => {
   it('leaves out the oldest lines past what its send holds, never the request', () => {
     const lines = Array.from({ length: 200 }, (_, i) => `Assistant: ${i} ${'é'.repeat(100)}`)
-    const sent = fitWorkstreamSend(`Save it.${CALL_CONTEXT_MARKER}${lines.join('\n')}\n`)
+    const { text: sent, left } = fitWorkstreamSend(`Save it.${CALL_CONTEXT_MARKER}${lines.join('\n')}\n`)
     expect(new TextEncoder().encode(JSON.stringify({ text: sent })).length).toBeLessThan(16 * 1024)
     expect(sent.startsWith(`Save it.${CALL_CONTEXT_MARKER}`)).toBe(true)
     expect(sent).toContain('Assistant: 199 ')
     expect(sent).not.toContain('Assistant: 0 ')
-    expect(fitWorkstreamSend('Save it.')).toBe('Save it.')
+    expect(left[0]).toBe(lines[0]!.trim())
+    expect(left).not.toContain(lines.at(-1))
+    expect(fitWorkstreamSend('Save it.')).toEqual({ text: 'Save it.', left: [] })
 
     // Words Hermes never got aren't pushed out by newer talk.
     const unsent = 'User (handled separately): the raised beds'
-    const retry = fitWorkstreamSend(`Try again.${CALL_CONTEXT_MARKER}${[unsent, ...lines].join('\n')}\n`)
+    const retry = fitWorkstreamSend(`Try again.${CALL_CONTEXT_MARKER}${[unsent, ...lines].join('\n')}\n`).text
     expect(retry.startsWith(`Try again.${CALL_CONTEXT_MARKER}${unsent}\n`)).toBe(true)
     expect(retry.trim().endsWith(lines.at(-1)!)).toBe(true)
-    expect(new TextEncoder().encode(retry).length).toBeLessThan(16 * 1024)
+    expect(new TextEncoder().encode(JSON.stringify({ text: retry })).length).toBeLessThan(16 * 1024)
+
+    // Two long ones don't fit together: the older waits, a short one goes.
+    const long = ['a', 'b'].map(letter => `User (handled separately): ${letter.repeat(8000)}`)
+    const both = fitWorkstreamSend(`Try again.${CALL_CONTEXT_MARKER}${[unsent, ...long].join('\n')}\n`)
+    expect(both.left).toEqual([long[0]])
+    expect(both.text).toContain(`${unsent}\n${long[1]}`)
   })
 })
