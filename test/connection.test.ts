@@ -1386,6 +1386,24 @@ describe('Needs you requests', () => {
     await expect(answered).resolves.toBe(true)
   })
 
+  it('fences a denial before the authority broadcasts settlement without a choice', async () => {
+    const heard: GatewayEventMessage[] = []
+    const h = harness({ onEvent: e => heard.push(e) })
+    await h.connection.signIn({ url: 'https://h', method: 'token', token: 'tok' })
+    await tick()
+    const socket = h.sockets[0]!
+    socket.serverSends(event('approval.request', { kind: 'approval', prompt_id: 'p', execution_generation: 5, command: 'make', choices: ['once', 'deny'] }))
+    const answered = h.connection.answerRequest('p', { choice: 'deny' })
+    socket.serverSends(event('approval.settled', { prompt_id: 'p', execution_generation: 5 }))
+    await replyTo(socket, 'approval.respond', { status: 'resolved', prompt_id: 'p' })
+    await expect(answered).resolves.toBe(true)
+    expect(heard.slice(-3)).toMatchObject([
+      { type: 'conduit.approval.denial', session_id: 'live-1', payload: { id: 'p', state: 'sending' } },
+      { type: 'approval.settled' },
+      { type: 'conduit.approval.denial', session_id: 'live-1', payload: { id: 'p', state: 'sent' } }
+    ])
+  })
+
   it("answers the authority's approval with approval.respond; one answered elsewhere reads as gone", async () => {
     const h = await open()
     const socket = h.sockets[0]!

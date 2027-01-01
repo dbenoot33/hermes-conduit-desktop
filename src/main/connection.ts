@@ -391,10 +391,28 @@ export class Connection {
     if (this.settleAsk(id, result)) return true
     const pending = this.pending.get(id)
     if (!pending) return false
-    if (pending.prompt) return this.answerPrompt(pending.entry, pending.prompt, result)
-    pending.request.respond(result)
-    this.dropRequest(id)
-    return true
+    // Settlement can precede the RPC reply and carries no choice. Fence
+    // progress for this prompt in every window before sending a denial.
+    const denying = pending.entry.method === 'approval' && result.choice === 'deny'
+    const client = this.client
+    const denial = (state: string) => {
+      if (denying && this.client === client) this.deps.onEvent({
+        type: 'conduit.approval.denial', session_id: pending.entry.sessionId, payload: { id, state }
+      })
+    }
+    denial('sending')
+    let sent = false
+    try {
+      if (pending.prompt) sent = await this.answerPrompt(pending.entry, pending.prompt, result)
+      else {
+        pending.request.respond(result)
+        this.dropRequest(id)
+        sent = true
+      }
+      return sent
+    } finally {
+      denial(sent ? 'sent' : 'unconfirmed')
+    }
   }
 
   /** The authority's prompt answered with its own verb, fenced by the turn that asked. */
