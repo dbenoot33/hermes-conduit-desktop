@@ -33,16 +33,28 @@ export function liveSendDecision(buffered: number, data: string | Uint8Array): '
 /** One live socket's sends: `liveSendDecision`, with dropped audio that goes on too long read as a stopped socket. */
 export class LiveUplink {
   /** The dropping run going on: when it began, and what the socket held then. */
-  private dropping: { since: number; held: number } | null = null
+  private dropping: { since: number; held: number; last: number } | null = null
 
   decide(buffered: number, data: string | Uint8Array, now: number): 'send' | 'drop' | 'stalled' {
     const decision = liveSendDecision(buffered, data)
+    // The camera adds a frame every second, not evidence that the previous
+    // one left. While speech is being dropped, skip replaceable frames rather
+    // than letting them keep restarting the timeout. Never skip pinned stills.
+    // A single silence frame on mute must not pause video indefinitely.
+    if (
+      decision === 'send' && this.dropping && now - this.dropping.last <= 1000 &&
+      buffered > AUDIO_BACKLOG_BYTES && typeof data === 'string' &&
+      data.startsWith('{"type":"conduit.video.frame",') && data.includes('"pinned":false')
+    ) {
+      return 'drop'
+    }
     if (decision !== 'drop') {
       // Audio goes out again, or a turn or a picture was added: a big one gets its own time to leave.
       this.dropping = null
       return decision
     }
-    if (!this.dropping || buffered < this.dropping.held) this.dropping = { since: now, held: buffered }
+    if (!this.dropping || buffered < this.dropping.held) this.dropping = { since: now, held: buffered, last: now }
+    else this.dropping.last = now
     return now - this.dropping.since >= STALLED_AUDIO_MS ? 'stalled' : 'drop'
   }
 }
