@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { t } from '@shared/i18n'
 import { gateway } from '../gateway'
 import { updateConfig, withValue, type Http } from '../state/profileConfig'
+import { savingVideoSetting } from '../state/localLiveVideo'
 import { withSpeechServer } from '../state/speechServer'
 import { reasoningTitle, shownLevels } from '../state/models'
 import {
@@ -75,11 +76,14 @@ export function LocalLiveAgentSettings({
     setSaving(true)
     setError(null)
     try {
-      await updateConfig(http, profile ?? 'default', config => {
+      const saveConfig = () => updateConfig(http, profile ?? 'default', config => {
         let next = Object.entries(values).reduce((acc, [k, v]) => withValue(acc, k, v), config)
         if (omniChange) next = withLocalLiveOmni(next, omniChange)
         return next
       })
+      if (omniChange?.vision !== undefined || FRONT_MODEL_KEYS.baseUrl in values || FRONT_MODEL_KEYS.model in values) {
+        await savingVideoSetting(profile, saveConfig)
+      } else await saveConfig()
       setKey('')
       onSaved()
     } catch (e) {

@@ -289,3 +289,46 @@ export class LocalLiveVideoSession {
     }
   }
 }
+
+// Local saves invalidate a running call synchronously, even while the
+// settings write waits behind another one. Only a fresh host read can grant.
+const saving = new Map<string, number>()
+const listeners = new Set<(profile: string) => void>()
+export async function savingVideoSetting<T>(profile: string | undefined, save: () => Promise<T>): Promise<T> {
+  const key = profile || 'default'
+  saving.set(key, (saving.get(key) ?? 0) + 1)
+  listeners.forEach(listener => listener(key))
+  try {
+    return await save()
+  } finally {
+    const left = (saving.get(key) ?? 1) - 1
+    if (left) saving.set(key, left)
+    else saving.delete(key)
+    listeners.forEach(listener => listener(key))
+  }
+}
+
+/** One live connection, not the lifetime of the call sheet. Host edits on
+ * other devices also take effect. A failed read stops video, never audio. */
+export function watchVideoSetting(profile: string | undefined, read: () => Promise<boolean>, apply: (allowed: boolean) => void) {
+  const key = profile || 'default'
+  let revision = 0
+  let timer: number | undefined
+  const check = async () => {
+    const ticket = ++revision
+    window.clearTimeout(timer)
+    if (saving.has(key)) return apply(false)
+    const allowed = await read().catch(() => false)
+    if (ticket !== revision) return
+    apply(allowed)
+    timer = window.setTimeout(check, allowed ? 1000 : 5000)
+  }
+  const changed = (name: string) => { if (key === name) void check() }
+  listeners.add(changed)
+  void check()
+  return () => {
+    ++revision
+    window.clearTimeout(timer)
+    listeners.delete(changed)
+  }
+}

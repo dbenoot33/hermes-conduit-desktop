@@ -23,6 +23,8 @@ export interface CallPicture {
 
 /** What a call hears about the picture waiting on its chat. */
 export interface PictureNote {
+  /** Consent when preparation started, not when the image finished encoding. */
+  videoGrant?: symbol | null
   id: number
   kind: PictureKind
   /** shown: a new picture; removed: taken off before a request carried it. */

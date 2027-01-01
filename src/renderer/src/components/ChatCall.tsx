@@ -512,6 +512,7 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
   const [pictureNote, setPictureNote] = useState<PictureNote | null>(null)
   const [pictureBusy, setPictureBusy] = useState(false)
   const pictureIds = useRef(0)
+  const videoGrant = useRef<symbol | null>(null)
   const waitingPicture = useRef<CallPicture | null>(null)
   waitingPicture.current = callPicture
   useEffect(() => {
@@ -519,7 +520,7 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
     setCallPicture(null)
     setPictureNote(null)
   }, [calling])
-  const showPicture = async (file: Blob & { name?: string }, kind: PictureKind) => {
+  const showPicture = async (file: Blob & { name?: string }, kind: PictureKind, grant = videoGrant.current) => {
     setPictureBusy(true)
     try {
       const id = ++pictureIds.current
@@ -530,7 +531,7 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
         return
       }
       setCallPicture({ id, kind, attachment, frame })
-      setPictureNote({ id, kind, change: 'shown', frame })
+      setPictureNote({ id, kind, change: 'shown', frame, videoGrant: grant })
     } catch {
       tell(t('Conduit couldn’t load that picture. Try again.'))
     } finally {
@@ -539,13 +540,14 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
   }
   const screenshotForCall = async () => {
     setPictureBusy(true)
+    const grant = videoGrant.current
     const shot = await window.conduit.screenshot().catch(() => null)
     setPictureBusy(false)
     if (!shot) {
       tell(t('Conduit couldn’t capture the screen. On a Mac, allow Screen Recording for Conduit in System Settings, then try again.'))
       return
     }
-    await showPicture(dataUrlBlob(shot), 'screenshot')
+    await showPicture(dataUrlBlob(shot), 'screenshot', grant)
   }
   const sendSnapshotToChat = async (dataUrl: string, kind: PictureKind, prompt: string): Promise<boolean> => {
     try {
@@ -895,6 +897,7 @@ export function useChatCall(options: ChatCallOptions): ChatCallState {
       <GrokLiveCall key={callMode} {...live} />
     ) : calling && callMode === 'local' ? (
       <LocalLiveCall
+        videoGrant={videoGrant}
         key={callMode}
         {...live}
         liveId={side ? sideData?.liveId ?? null : liveId}
