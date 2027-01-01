@@ -14,7 +14,8 @@ import {
   showLatest,
   startAt,
   WINDOW_PAGE,
-  WINDOW_ROWS
+  WINDOW_ROWS,
+  windowRows
 } from '../src/renderer/src/state/rowWindow'
 import type { Row } from '../src/renderer/src/state/runs'
 import type { ToolItem, TranscriptItem } from '../src/renderer/src/state/transcript'
@@ -29,10 +30,15 @@ describe('a windowed transcript (desktop#291)', () => {
     expect(rowWindow(1_018, null)).toEqual({ start: 1_018 - WINDOW_ROWS, end: 1_018 })
   })
 
+  it('holds enough rows to fill a tall screen and scroll, whatever they draw', () => {
+    expect(windowRows(900)).toBe(WINDOW_ROWS)
+    expect(windowRows(2_160) * 16).toBeGreaterThanOrEqual(2_160)
+  })
+
   it('takes on the rows above as the reader scrolls up, and gives them up at its start', () => {
     expect(olderStart(null, 1_018)).toBe(1_018 - WINDOW_ROWS - WINDOW_PAGE)
     expect(rowWindow(1_018, olderStart(null, 1_018))).toEqual({ start: 1_018 - (WINDOW_ROWS + WINDOW_PAGE), end: 1_018 })
-    expect(olderStart(100, 1_018)).toBe(0)
+    expect(olderStart(WINDOW_PAGE - 10, 1_018)).toBe(0)
     expect(olderStart(0, 1_018)).toBe(0)
   })
 
@@ -228,7 +234,7 @@ describe("the transcript's scroll listener (desktop#467)", () => {
 
   it('takes on the rows above near the top, and asks for the stored page once it holds the first row', () => {
     expect(scrollStep({ ...at, scrollTop: 100 })).toEqual({ follows: false, start: 300 - WINDOW_PAGE })
-    expect(scrollStep({ ...at, scrollTop: 100, start: 120 })).toEqual({ follows: false, start: 0 })
+    expect(scrollStep({ ...at, scrollTop: 100, start: WINDOW_PAGE - 10 })).toEqual({ follows: false, start: 0 })
     expect(scrollStep({ ...at, scrollTop: 0, start: 0 })).toEqual({ follows: false, older: true })
   })
 

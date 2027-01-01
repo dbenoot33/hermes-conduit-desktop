@@ -3,6 +3,7 @@
  * profile, newest activity first), with the gateway's `session.list` as the
  * fallback an older dashboard needs, grouped the way the phone groups them.
  */
+import { isBotChatTitle } from './botChatTitle'
 import { noteChatLength } from './chatLength'
 import { formatDate, t } from '../../../shared/i18n'
 import { cleanTitle, previewText } from './text'
@@ -13,6 +14,11 @@ import { inboundDMAuthorName } from './inboundDMAuthor'
 export interface ChatRow {
   id: string
   title: string
+  /**
+   * Hermes itself titled this row "Bot Chat": the bot's own Bot Chat. `title` can't say so, since an untitled chat's is
+   * its first message, which may read the same (desktop#2586).
+   */
+  botChat?: true
   preview?: string
   /** Last activity, in milliseconds. */
   activeAt?: number
@@ -47,6 +53,8 @@ export interface ChatRow {
    * channel, a local chat, and a row whose listing carried no origin, which are never labelled.
    */
   inboundDMAuthor?: string
+  /** The guest who started this Shared chat, null once they were removed; none for any other chat (guests.ts withGuestStarter). */
+  guestStarter?: string | null
   /** Input plus output tokens of the row's session, from the list; none before it ran (desktop#1159). */
   tokens?: number
   /** What the session cost, from the list; none when no call was priced, never $0 (see rowCost). */
@@ -267,6 +275,7 @@ export function rowsFromResponse(body: unknown): ChatRow[] {
     rows.push({
       id,
       title: title || preview || t('Untitled chat'),
+      ...(typeof obj.title === 'string' && isBotChatTitle(obj.title) ? { botChat: true as const } : {}),
       preview: title && preview && preview !== title ? preview : undefined,
       activeAt,
       profile: typeof obj.profile === 'string' ? obj.profile : undefined,

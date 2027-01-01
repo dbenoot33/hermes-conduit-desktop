@@ -1,6 +1,8 @@
 /** What the Studio window's preload offers (src/preload/studio.ts), and small helpers its parts share. */
+import type { RoomChoices } from '../../../shared/roomChoices'
 import type { ChangeKind, CutState, FrameMark, Pass, Plan, ProductionCard, ShelfApproval, StudioView, Track } from '@shared/studio'
 import type { BrowserPlace } from '@shared/sharedBrowser'
+import { t } from '@shared/i18n'
 
 export type Act =
   | { op: 'configure'; title?: string; sceneUrl?: string }
@@ -54,6 +56,8 @@ export type Act =
   | { op: 'agent-looks'; fresh?: boolean }
   | { op: 'move-to-host' }
   | { op: 'move-here' }
+  /** How the person keeps this film's Room: Conduit's own, never sent to the film. */
+  | { op: 'room'; room: RoomChoices }
 
 export interface StudioHost {
   list(): Promise<ProductionCard[]>
@@ -90,6 +94,9 @@ export function cutOf(v: StudioView | null, id: string): CutState | Pass | undef
   if (!v) return undefined
   return id === 'working' || id === 'approved' ? v.cuts[id] : v.passes.find(p => p.id === id)
 }
+
+/** ` · Version 8` after a Working Cut's name, from the cut on screen, so one revision is never taken for another ('' when it has no number). */
+export const versionAfter = (c: CutState | undefined): string => (c?.version ? ` · ${t('Version {number}', { number: c.version })}` : '')
 
 /** Where the window plays one of the production's sources: Studio's server serves only the files the production lists. */
 export function sourceUrl(v: Pick<StudioView, 'files'>, file: string): string {

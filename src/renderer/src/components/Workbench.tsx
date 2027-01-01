@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { glyphs } from '../state/shortcuts'
 import { t } from '@shared/i18n'
 import { hostPageParts, hostPageUrl, localLink, shownAddress } from '@shared/browserAddress'
@@ -32,6 +32,9 @@ import { Icon } from './icons'
 export function Workbench({
   root,
   codeHost,
+  codeBotPicker,
+  account,
+  windowChoices,
   profile,
   host,
   refreshKey,
@@ -46,6 +49,11 @@ export function Workbench({
   root: string
   /** In Code, the same drawer takes the whole pane. Name the host above the shell. */
   codeHost?: string
+  /** Picks whose terminals Code shows, in place of the bot's name. */
+  codeBotPicker?: ReactNode
+  /** The user name signed in with. */
+  account?: string
+  windowChoices?: Map<string, string>
   /** Another chat is opening and its folder isn't known yet: the bench keeps its place, its contents faded. */
   waiting?: boolean
   profile?: string
@@ -279,7 +287,7 @@ export function Workbench({
   return (
     <aside className={`bench${code ? ' bench-code' : ''}${waiting ? ' waiting' : ''}`} aria-label={code ? t('Code') : t('Workbench')} aria-busy={waiting || undefined} inert={waiting || undefined} ref={bench}>
       <div className="bench-head">
-        {code ? <span className="meta">{codeHost} · {profile || 'default'}</span> : null}
+        {code ? <><span className="meta">{codeBotPicker ? codeHost : `${codeHost} · ${profile || 'default'}`}</span>{codeBotPicker}</> : null}
         <Icon name="folder" />
         <span className="bench-title" title={root}>
           {code ? root : baseName(root) || root}
@@ -350,8 +358,10 @@ export function Workbench({
           {code || drawer.folded ? null : <div className="bench-drawer-line" role="separator" aria-orientation="horizontal" aria-label={t('Terminal height')} onPointerDown={startDrag} />}
           <div className="bench-drawer-frame" style={code || drawer.folded ? undefined : { height: drawer.height }}>
             <TerminalDrawer
-              key={JSON.stringify([host, profile, root])}
+              key={JSON.stringify([host, profile, root, account])}
               hostKey={host}
+              account={account}
+              windowChoices={windowChoices}
               root={root}
               profile={profile}
               code={code}

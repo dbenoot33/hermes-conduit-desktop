@@ -2,7 +2,8 @@ import { useDashboardProfiles } from '../state/useDashboardProfiles'
 import { glyphs, shortcutFor } from '../state/shortcuts'
 import { pressRecord } from '../state/recordKey'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ConnectionStatus } from '@shared/ipc'
+import type { ConnectionStatus, QuickAskWords } from '@shared/ipc'
+import { forgetReplacedChat, noteReplacedChat } from '../state/newChatReset'
 import { useChat } from '../state/useChat'
 import { useTranscript } from '../state/transcriptStore'
 import { useTurnSurfaceHost } from '../state/useTurnSurfaceHost'
@@ -23,7 +24,7 @@ import { gateway } from '../gateway'
 import { useBots } from '../state/useBots'
 import { parseProjects, type Project } from '../state/projects'
 import { newChatProjects, projectFor } from '../state/projectFolders'
-import { aimedPlace, keepQuickAskPlace, keptQuickAskPlace, placeStillThere, type QuickAskPlace } from '../state/quickAskPlace'
+import { aimedPlace, handedNext, keepQuickAskPlace, keptQuickAskPlace, placeStillThere, type QuickAskPlace } from '../state/quickAskPlace'
 import { measurePickerChip } from '../state/quickAskPicker'
 import { popOutRequest } from '../state/chatLineage'
 import { HeaderMenu, useHeaderMenu, type HeaderMenuItem } from './HeaderMenu'
@@ -53,6 +54,9 @@ export function quickAskKey(event: KeyboardEvent, state: { running: boolean; pic
   return true
 }
 
+/** Voice Control's question on its way to a new chat, past the one shown before it (onNew draws the chat again). */
+let handed: QuickAskWords | null = null
+
 export function QuickAsk() {
   const [status, setStatus] = useState<ConnectionStatus | null>(null)
   const [round, setRound] = useState(0)
@@ -78,7 +82,12 @@ export function QuickAsk() {
       </div>
     )
   }
-  return <QuickChat key={`${round}-${status.url}`} status={status} onNew={() => setRound(r => r + 1)} />
+  // Every new question shares one draft key, so a /new before it that never sent isn't this one's.
+  const onNew = () => {
+    forgetReplacedChat(undefined)
+    setRound(r => r + 1)
+  }
+  return <QuickChat key={`${round}-${status.url}`} status={status} onNew={onNew} />
 }
 
 function QuickChat({ status, onNew }: { status: ConnectionStatus; onNew: () => void }) {
@@ -122,6 +131,32 @@ function QuickChat({ status, onNew }: { status: ConnectionStatus; onNew: () => v
   const pane = useRef<HTMLDivElement>(null)
   running.current = transcript.running
 
+  const [quote, setQuote] = useState<QuoteRequest | null>(null)
+  // A question said to Voice Control, sent once its bot and project are the ones picked here. When it can't be sent to
+  // them, it's left in the field instead of going to another bot.
+  const [asked, setAsked] = useState<{ words: QuickAskWords; aimed: boolean } | null>(null)
+  useEffect(() => {
+    if (!handed) return
+    const words = handed
+    handed = null
+    setAsked({ words, aimed: false })
+  }, [])
+  useEffect(() => {
+    if (!asked || !connected) return
+    const { text, profile, folder } = asked.words
+    const next = handedNext(asked.words, place, asked.aimed)
+    if (next === 'pick') {
+      setAsked({ ...asked, aimed: true })
+      pick({ ...(profile ? { profile } : {}), ...(folder ? { folder } : {}) })
+      return
+    }
+    setAsked(null)
+    const keep = () => setQuote(prefillRequest(text, 'Hermes'))
+    if (next === 'keep') return keep()
+    void send(text, []).then(went => went === false && keep(), keep)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- pick keeps what it sets
+  }, [asked, connected, place, send])
+
   // Opened from a popped-out pet: it asks that pet's bot, a new question if this one already started with another.
   const aimRef = useRef({ place, bots, started: false })
   // The aim is taken from the main process, as it shows and as this page first mounts (a window just made).
@@ -136,10 +171,19 @@ function QuickChat({ status, onNew }: { status: ConnectionStatus; onNew: () => v
         keepQuickAskPlace(host, next)
         onNew()
       })
+    const takeWords = () =>
+      void window.conduit.quickAskWords?.().then(words => {
+        if (!words) return
+        handed = words
+        // Always a chat of its own: the one shown may be another bot's, or still answering.
+        onNew()
+      })
     takeAim()
+    takeWords()
     return window.conduit.onQuickAskShown(() => {
       setShown(n => n + 1)
       takeAim()
+      takeWords()
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reads the latest through aimRef
   }, [])
@@ -277,7 +321,6 @@ function QuickChat({ status, onNew }: { status: ConnectionStatus; onNew: () => v
   }
   // Staged files need the taller window too.
   const [staged, setStaged] = useState(false)
-  const [quote, setQuote] = useState<QuoteRequest | null>(null)
   const quoteDesk = useQuoteDesk()
   const commands = useCommands(undefined, connected)
   // Before a reply, staged files grow the window only as far as the field
@@ -349,7 +392,10 @@ function QuickChat({ status, onNew }: { status: ConnectionStatus; onNew: () => v
           if (!looksLikeSlashCommand(text) || attachments.length) return send(text, attachments, undefined, extras).then(went => went !== false)
           // A command that never ran gives its words back to the field.
           return command(text, commands).then(outcome => {
-            if (outcome.kind === 'new') onNew()
+            if (outcome.kind === 'new') {
+              onNew()
+              noteReplacedChat(undefined, chat.liveId) // After onNew, which forgets the last one.
+            }
             else if (outcome.kind === 'prefill') setQuote(prefillRequest(outcome.text, 'Hermes'))
             // Quick Ask has no Settings: it asks in place, as a chat window does.
             else if (outcome.kind === 'restart') void confirmGatewayRestart(status.url ?? '')

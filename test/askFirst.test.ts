@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { AskFirst, DelegatedAskFirst, DROPPED, HELD_FOR_OK, NOTHING_WAITING, WAITING_FOR_ANSWER, adding, modeMarker, switchedNote } from '../src/renderer/src/state/askFirst'
+import { REQUEST_WORDS_MARKER } from '../src/renderer/src/state/requestWords'
 import { briefing } from '../src/renderer/src/state/gptLive'
 import { liveInstructions } from '../src/renderer/src/state/liveCall'
 
@@ -121,5 +122,13 @@ describe('asking first, GPT-Live', () => {
     expect(ask.mode('d2', 'Mode: ask first')).toMatchObject({ kind: 'reply' })
     expect(ask.on).toBe(true)
     expect(ask.mode('d3', 'Book a table')).toBeNull()
+  })
+
+  it("sends a drop's words as the user's own beside the model's wording", async () => {
+    const ask = new AskFirst(false)
+    ask.dropped()
+    ask.heardInDrop('Book a table for four')
+    const asked = await ask.ask('ask_thread', 'Reserve a table for four at eight, outside')
+    expect('request' in asked && asked.request).toContain(`${REQUEST_WORDS_MARKER}Book a table for four`)
   })
 })

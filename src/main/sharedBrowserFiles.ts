@@ -181,6 +181,32 @@ export function withoutPicker<T>(contents: WebContents, step: () => Promise<T>, 
 /** The file field the hands found (sharedBrowserHands.ts fileFieldScript), as the protocol names it. */
 const FIELD = 'window.__conduitActHolder && window.__conduitActHolder.uploadField'
 
+/**
+ * That field as a handle for the protocol. The hands keep it in a world of their own (sharedBrowser.ts HANDS_WORLD),
+ * which the protocol names only by the contexts it lists, so each one but the page's own is asked; one the page's
+ * scripts set themselves is never read.
+ */
+async function handsField(send: Send, on: (listener: (method: string, params: Record<string, unknown>) => void) => () => void): Promise<string | null> {
+  const contexts: number[] = []
+  const off = on((method, params) => {
+    if (method !== 'Runtime.executionContextCreated') return
+    const context = params.context as { id?: unknown; auxData?: { isDefault?: unknown } } | undefined
+    if (typeof context?.id === 'number' && context.auxData?.isDefault === false) contexts.push(context.id)
+  })
+  try {
+    // Lists every context there is before it answers.
+    await send('Runtime.enable')
+    for (const contextId of contexts) {
+      const found = (await send('Runtime.evaluate', { expression: FIELD, contextId, returnByValue: false }).catch(() => null)) as { result?: { objectId?: string; subtype?: string } } | null
+      if (found?.result?.objectId && found.result.subtype === 'node') return found.result.objectId
+    }
+    return null
+  } finally {
+    off()
+    await send('Runtime.disable').catch(() => undefined)
+  }
+}
+
 /** A tab's way to take the bot's files: its fields and its pickers, through the DevTools protocol. */
 export function pageFiles(contents: () => WebContents | null): HandsFiles {
   const tab = (): WebContents => {
@@ -190,10 +216,9 @@ export function pageFiles(contents: () => WebContents | null): HandsFiles {
   }
   return {
     toField: files =>
-      withProtocol(tab(), async send => {
-        const found = (await send('Runtime.evaluate', { expression: FIELD, returnByValue: false })) as { result?: { objectId?: string; subtype?: string } }
-        const objectId = found.result?.objectId
-        if (!objectId || found.result?.subtype !== 'node') throw new Error('The file field is gone from the page.')
+      withProtocol(tab(), async (send, on) => {
+        const objectId = await handsField(send, on)
+        if (!objectId) throw new Error('The file field is gone from the page.')
         try {
           await send('DOM.setFileInputFiles', { files, objectId })
         } finally {

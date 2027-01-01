@@ -7,11 +7,12 @@
  * then counts as read; Mark All as Read marks what the list showed, never a
  * report filed since.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { formatDate, locale, t } from '@shared/i18n'
 import { dashboardHttp } from '../gateway'
 import { ask, tell, useFrontDialog } from '../state/dialogs'
 import {
+  INBOX_DOTS,
   PUSHES,
   SEVERITIES,
   feedAddress,
@@ -20,6 +21,7 @@ import {
   feedRows,
   feedStoreKey,
   feedsBackoffTicks,
+  feedsBadge,
   feedsPath,
   feedsUnread,
   folderNames,
@@ -39,11 +41,14 @@ import {
   reportLinkOpens,
   reportPrompt,
   sameFeedStores,
+  shownBody,
   shownReports,
   storesToPage,
   type FeedBind,
+  type FeedInboxDot,
   type FeedListener,
   type FeedPush,
+  type FeedReport,
   type FeedRow,
   type FeedSeverity,
   type FeedStore,
@@ -56,10 +61,12 @@ import {
 } from '../state/feeds'
 import { hostName } from '../state/hostNames'
 import { relativeTime } from '../state/pulseLook'
+import { reportSpoken, stopReadingOf, useReadAloud } from '../state/readAloud'
 import { farProfiles } from './LivePages'
 import { Icon } from './icons'
 import { Markdown } from './Markdown'
 import { PageLoading } from './PageLoading'
+import { ReadProblem, ReportReadButton, ReportVoice } from './ReportReadButton'
 import { Select, inSelectMenu } from './Select'
 
 const FEEDS_POLL_MS = 60_000
@@ -80,6 +87,7 @@ const http = (store: FeedStore) => dashboardHttp(store.host)
 
 export const severityTitle = (severity: FeedSeverity) => (severity === 'critical' ? t('Critical') : severity === 'warning' ? t('Warning') : t('Info'))
 const pushTitle = (push: FeedPush) => (push === 'off' ? t('Off') : push === 'badge' ? t('Badge only') : push === 'notify' ? t('Notify') : t('Time-sensitive'))
+const inboxDotTitle = (dot: FeedInboxDot) => (dot === 'all' ? t('All reports') : dot === 'warning' ? t('Warning and critical') : dot === 'critical' ? t('Critical only') : t('Never'))
 const days = (count: number) => new Intl.NumberFormat(locale(), { style: 'unit', unit: 'day', unitDisplay: 'long' }).format(count)
 
 // --- The feeds of every store -----------------------------------------------------------
@@ -230,6 +238,7 @@ export const useFeeds: UseFeeds = (connected, own, ownServed, farHosts) => {
     loading,
     failure,
     unread: feedsUnread(rows),
+    badge: feedsBadge(rows),
     reload,
     replace,
     remove,
@@ -289,9 +298,16 @@ export function FeedReports({ feeds, scope, onAsk, onSettings }: ReportsProps) {
     return [...found.values()]
   }, [feedRow, feeds.rows, loaded])
   const sourcesKey = sources.map(feedStoreKey).join('\n')
-  // A new report anywhere it reads reads the list again; marking one read doesn't.
+  // A new report in any of the feeds it reads reads the list again; marking one read doesn't.
+  // Like the phone, compare each feed's latest report, not their global maximum:
+  // a faster dashboard's clock must not hide new reports from a slower one.
   const newest = useMemo(
-    () => Math.max(0, ...feeds.rows.filter(row => (feedRow ? row.key === feedRow.key : !row.feed.muted)).map(row => row.feed.latest?.at ?? 0)),
+    () => JSON.stringify(
+      feeds.rows
+        .filter(row => row.feed.latest && (feedRow ? row.key === feedRow.key : !row.feed.muted))
+        .map(row => [row.key, row.feed.latest!.at] as const)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    ),
     [feeds.rows, feedRow]
   )
   const scopeKey = feedRow ? feedRow.key : 'all'
@@ -520,7 +536,8 @@ export function FeedReports({ feeds, scope, onAsk, onSettings }: ReportsProps) {
                     <span className="inbox-row-time">{relativeTime(new Date(row.report.at * 1000), now)}</span>
                   </span>
                   {all ? <span className="inbox-row-preview feed-report-feed">{[row.report.feedName, row.store.label].filter(Boolean).join(' · ')}</span> : null}
-                  {row.report.body ? <span className="inbox-row-preview">{plainPreview(row.report.body)}</span> : null}
+                  {row.report.byHermes ? <span className="inbox-row-preview feed-report-feed">{filedBy(row.report)}</span> : null}
+                  {preview(row.report)}
                 </span>
               </button>
               <button
@@ -545,6 +562,15 @@ export function FeedReports({ feeds, scope, onAsk, onSettings }: ReportsProps) {
   )
 }
 
+/** "Filed by Hermes" for a report Hermes filed itself; nothing for a script's. */
+const filedBy = (report: FeedReport) => (report.byHermes ? t('Filed by Hermes') : '')
+
+/** The start of a report's text in its row, as one plain line. */
+function preview(report: FeedReport) {
+  const body = shownBody(report)
+  return body ? <span className="inbox-row-preview">{plainPreview(body)}</span> : null
+}
+
 function SeverityMark({ severity }: { severity: FeedSeverity }) {
   return <span className={`feed-severity ${severity}`}>{severityTitle(severity)}</span>
 }
@@ -563,25 +589,34 @@ function FeedReportView({ row, now, onBack, onAsk, onRead }: { row: ReportRow; n
   const { report } = row
   const [copied, setCopied] = useState(false)
   const intro = t('About this report from my {name} feed:', { name: report.feedName })
-  const plain = [report.title, report.body.trim(), ...report.links.map(link => link.url)].filter(Boolean).join('\n\n')
+  const body = shownBody(report)
+  // A script's words, not a bot's: in the voice of the profile in use, whichever store or dashboard keeps the report.
+  const voice = useContext(ReportVoice)
+  const key = `feed:${row.key}`
+  const read = useReadAloud(key, () => reportSpoken(report.title, body), voice === null ? row.store.profile : voice)
+  // The list it goes back to has no Stop.
+  useEffect(() => () => stopReadingOf(key), [key])
+  const plain = [report.title, filedBy(report), body.trim(), ...report.links.map(link => link.url)].filter(Boolean).join('\n\n')
   return (
     <section className="feed-report">
       <div className="feed-reports-head">
         <button className="round" aria-label={t('Back')} title={t('Back')} onClick={onBack}>
           <Icon name="back" />
         </button>
-        <span className="meta">{[report.feedName, row.store.label].filter(Boolean).join(' · ')}</span>
+        <span className="meta">{[report.feedName, row.store.label, filedBy(report)].filter(Boolean).join(' · ')}</span>
         <span className="spacer" />
+        <ReportReadButton read={read} className="round" />
         <button className="secondary" onClick={() => onRead(!report.read)}>
           {report.read ? t('Mark as Unread') : t('Mark as Read')}
         </button>
         <button className="secondary" onClick={() => void navigator.clipboard.writeText(plain).then(() => setCopied(true), () => undefined)}>
           {copied ? t('Copied') : t('Copy')}
         </button>
-        <button className="primary" onClick={() => onAsk(row.store, reportPrompt(report, intro, severityTitle(report.severity)))}>
+        <button className="primary" onClick={() => onAsk(row.store, reportPrompt(report, intro, severityTitle(report.severity), filedBy(report)))}>
           {t('Ask Hermes')}
         </button>
       </div>
+      <ReadProblem problem={read.problem} />
       <h2 className="feed-report-title">
         {report.severity !== 'info' ? <SeverityMark severity={report.severity} /> : null}
         {report.title}
@@ -589,10 +624,10 @@ function FeedReportView({ row, now, onBack, onAsk, onRead }: { row: ReportRow; n
       <div className="meta" title={formatDate(report.at * 1000, { dateStyle: 'medium', timeStyle: 'short' })}>
         {relativeTime(new Date(report.at * 1000), now)}
       </div>
-      {report.body.trim() ? (
+      {body.trim() ? (
         // Only the web, as the report's links: a sender's Markdown link never opens another app.
         <div className="feed-report-body" onClickCapture={guardLink} onAuxClickCapture={guardLink}>
-          <Markdown text={report.body} sent />
+          <Markdown text={body} sent />
         </div>
       ) : null}
       {report.links.length ? (
@@ -795,6 +830,11 @@ export function FeedSettingsSheet({ feeds, row, dashboardUrl, onClose }: { feeds
   useEffect(() => {
     done.current?.focus()
   }, [])
+  // As the host has it now: Hermes may have been let file, or stopped, in a chat since the last read.
+  useEffect(() => {
+    feeds.reload()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   // A change the host took (here, from the phone, or a read after a save) shows in the fields.
   useEffect(() => setName(feed.name), [feed.name])
   useEffect(() => setGroup(feed.group), [feed.group])
@@ -809,6 +849,9 @@ export function FeedSettingsSheet({ feeds, row, dashboardUrl, onClose }: { feeds
     } catch (error) {
       setFailure(feedFailure(error))
       return false
+    } finally {
+      // Refused or unanswered, the host may still have taken it; taken, a read from before it must not undo it here.
+      feeds.reload()
     }
   }
   const saveText = async () => {
@@ -909,6 +952,22 @@ export function FeedSettingsSheet({ feeds, row, dashboardUrl, onClose }: { feeds
             {t('Muted')}
           </label>
           <p className="meta">{t('A muted feed sends no notifications and stays out of All unread.')}</p>
+          {/* Only where the feed's plugin keeps the choice. */}
+          {feed.inboxDot ? (
+            <>
+              <label className="field">
+                {t('Inbox badge')}
+                <Select value={feed.inboxDot} onChange={value => void save({ inbox_dot: value })}>
+                  {INBOX_DOTS.map(dot => (
+                    <option key={dot} value={dot}>
+                      {inboxDotTitle(dot)}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+              <p className="meta">{t("Which unread reports the badge on Inbox counts. The feed's own count and its notifications don't change.")}</p>
+            </>
+          ) : null}
           <label className="field">
             {t('Notifications')}
             <Select value={feed.push} onChange={value => void save({ push: value })}>
@@ -927,6 +986,16 @@ export function FeedSettingsSheet({ feeds, row, dashboardUrl, onClose }: { feeds
               <span className="meta">{days(Number(keepDays) || feed.keepDays)}</span>
             </span>
           </label>
+          {/* Only where the feed's plugin can file Hermes' own reports. */}
+          {feed.hermesReports !== null ? (
+            <>
+              <label className="toggle">
+                <input type="checkbox" role="switch" checked={feed.hermesReports} onChange={e => void save({ hermes_reports: e.target.checked })} />
+                {t('Let Hermes file reports')}
+              </label>
+              <p className="meta">{t('Hermes can add its own reports to this feed without asking each time, from chats and scheduled jobs. Turn this off to stop it.')}</p>
+            </>
+          ) : null}
 
           <h3>{t('Sending reports')}</h3>
           {address ? (

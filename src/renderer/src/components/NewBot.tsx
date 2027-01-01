@@ -341,7 +341,7 @@ export function NewBot({
   const color = keptColor(faceHex(starterFace(face)));
 
   return (
-    <main className="settings bot-editor">
+    <main aria-label={t('New Agent')} className="settings bot-editor">
       <div className="pset">
         <div className="pulse-head">
           <button

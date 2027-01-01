@@ -258,4 +258,42 @@ describe('a film whose home is the Hermes host', () => {
     expect(STUDIO_HOST_FILE_PATH.test(`${BASE}/studio/films/${FILM}/preview?f=posters%2Fa.jpg`)).toBe(true)
     for (const near of [`${BASE}/studio/films/${FILM}/files?f=a`, `${BASE}/studio/films/../file?f=a`, `/api/status?${BASE}/studio/films/${FILM}/file?f=a`]) expect(STUDIO_HOST_FILE_PATH.test(near)).toBe(false)
   })
+
+  it('keeps a slow record read from putting the older film back over a newer one the window may already show', async () => {
+    const link = new FakeHost()
+    const base = 'http://127.0.0.1:9/h/x/file?k=k'
+    const withAgents = (updated: number, name: string) => {
+      const r = record(updated)
+      return { ...r, view: { ...r.view, agents: [{ id: name, name, kind: 'hermes', state: 'idle' }] } }
+    }
+    const earlier = withAgents(100, 'Editor')
+    const later = withAgents(101, 'Coordinator')
+    let release!: () => void
+    const held = new Promise<void>(r => (release = r))
+    let reads = 0
+    const plain = link.http.bind(link)
+    link.http = (async (method: string, path: string, body?: unknown): Promise<unknown> => {
+      if (method === 'GET' && path === `${BASE}/studio/films/${FILM}`) {
+        if (reads++ === 0) {
+          await held
+          return { film: earlier }
+        }
+        return { film: later }
+      }
+      return plain(method, path, body)
+    }) as unknown as HermesLink['http']
+    const { films } = hostFilms(link)
+    await films.refresh()
+    const slow = films.view(FILM, base)
+    // the film moved on while the first read was still out; the next read answers at once
+    link.films[0].updated = 101
+    await films.refresh()
+    expect((await films.view(FILM, base))!.agents.map(a => a.name)).toEqual(['Coordinator'])
+    release()
+    // the slow read answers with the film as it was: it is neither handed out nor kept
+    expect((await slow)!.agents.map(a => a.name)).toEqual(['Coordinator'])
+    expect(reads).toBe(2)
+    expect((await films.view(FILM, base))!.agents.map(a => a.name)).toEqual(['Coordinator'])
+    expect(reads).toBe(2)
+  })
 })

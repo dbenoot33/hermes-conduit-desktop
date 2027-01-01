@@ -469,7 +469,7 @@ export function RoomView({ room: givenRoom, storesFiles = false, readsStoredFile
   const [roomGallery] = useState(() => () => galleryRead.current());
   return (
     <PictureGallery.Provider value={roomGallery}>
-    <main className="chat room" ref={pane}>
+    <main aria-label={room.name} className="chat room" ref={pane}>
       <div className="chat-head">
         <div className="chat-title room-title" title={names.join(", ")}>
           <RoomFaces room={room} bots={bots} size={20} looks={looks} />

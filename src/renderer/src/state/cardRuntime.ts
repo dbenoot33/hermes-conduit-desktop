@@ -215,14 +215,17 @@ const STATE_TYPES = ['number', 'text', 'on', 'numbers', 'texts'] as const
 /** The runtime's caps on state values (runtime.js MAX_TEXT, MAX_NUMBERS, MAX_TEXTS, MAX_TEXTS_ITEM). */
 const STATE_LIMITS = { text: 500, numbers: 200, texts: 100, textsItem: 200 }
 
-/** card_state_store.card_key: its live name, else its title, else "card", as the host keeps it. */
-export function cardStateKey(card: Card): string {
+/** The name the host keeps a card's state or ticks under: its live name, else its title, else `otherwise`. */
+export function liveKey(card: Card, otherwise: string): string {
   for (const field of ['live', 'title'] as const) {
-    const value = card[field]
-    if (typeof value === 'string' && value.trim()) return cleanText(value).trim().slice(0, 80).trimEnd().toLowerCase()
+    const name = cut(cleanText(text(card[field])).trim(), 80).trimEnd()
+    if (name) return name.toLowerCase()
   }
-  return 'card'
+  return otherwise
 }
+
+/** card_state_store.card_key, as the host keeps it. */
+export const cardStateKey = (card: Card): string => liveKey(card, 'card')
 
 /** The card's declared state values and their types, in its order. */
 const stateTypes = (card: Card): [string, string][] =>

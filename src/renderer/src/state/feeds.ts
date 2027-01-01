@@ -19,6 +19,12 @@ export const SEVERITIES: readonly FeedSeverity[] = ['info', 'warning', 'critical
 /** How a feed's new reports reach the phone; a critical report notifies on Badge only too. */
 export type FeedPush = 'off' | 'badge' | 'notify' | 'time-sensitive'
 export const PUSHES: readonly FeedPush[] = ['off', 'badge', 'notify', 'time-sensitive']
+/**
+ * Which of a feed's unread reports the Inbox badge counts (the phone's Inbox dot), kept with the feed on its host
+ * (plugin field `inbox_dot`), so every device follows it. Apart from FeedPush, and no other count follows it.
+ */
+export type FeedInboxDot = 'all' | 'warning' | 'critical' | 'never'
+export const INBOX_DOTS: readonly FeedInboxDot[] = ['all', 'warning', 'critical', 'never']
 /** Where the host's one listener answers: like the dashboard, this host only, or the network. */
 export type FeedBind = 'auto' | 'local' | 'network'
 
@@ -54,6 +60,12 @@ export interface FeedSummary {
   reports: number
   unread: number
   criticalUnread: number
+  /** Null from a plugin without the setting (or with a choice this build doesn't know): its settings leave it out. */
+  inboxDot: FeedInboxDot | null
+  /** How many of its unread reports the Inbox badge counts, as the host counts them; every one without the setting. */
+  dotUnread: number
+  /** Whether the user lets Hermes file its own reports in it; null from a plugin without that. */
+  hermesReports: boolean | null
   latest: { title: string; severity: FeedSeverity; at: number } | null
   /** The path its senders post to; null when the listener can't reach its profile. */
   path: string | null
@@ -74,6 +86,8 @@ export interface FeedReport {
   severity: FeedSeverity
   links: FeedLink[]
   read: boolean
+  /** One Hermes filed itself, by the host's own mark (`by`), never by what the text says. */
+  byHermes: boolean
 }
 
 export interface FeedListener {
@@ -108,6 +122,9 @@ export function parseFeed(raw: unknown): FeedSummary | null {
     reports: num(raw.reports, 0),
     unread: num(raw.unread, 0),
     criticalUnread: num(raw.critical_unread, 0),
+    inboxDot: INBOX_DOTS.includes(raw.inbox_dot as FeedInboxDot) ? (raw.inbox_dot as FeedInboxDot) : null,
+    dotUnread: num(raw.dot_unread, num(raw.unread, 0)),
+    hermesReports: typeof raw.hermes_reports === 'boolean' ? raw.hermes_reports : null,
     latest: latest ? { title: str(latest.title), severity: severity(latest.severity), at: seconds(latest.at) ?? 0 } : null,
     path: typeof raw.path === 'string' && raw.path ? raw.path : null
   }
@@ -136,8 +153,20 @@ export function parseReport(raw: unknown): FeedReport | null {
     body: str(raw.body),
     severity: severity(raw.severity),
     links: (Array.isArray(raw.links) ? raw.links : []).map(parseLink).filter((link): link is FeedLink => link !== null),
-    read: raw.read === true
+    read: raw.read === true,
+    byHermes: raw.by === 'hermes'
   }
+}
+
+/** The line the host ends a report of Hermes' own with, for an app that doesn't know `by`. */
+const HERMES_SIGNED = '*Filed by Hermes*'
+const HERMES_FOOTER = `\n\n${HERMES_SIGNED}`
+
+/** A report's text as it's drawn: without that line, since the app says who filed it in its own words. */
+export function shownBody(report: FeedReport): string {
+  if (!report.byHermes) return report.body
+  if (report.body === HERMES_SIGNED) return ''
+  return report.body.endsWith(HERMES_FOOTER) ? report.body.slice(0, -HERMES_FOOTER.length) : report.body
 }
 
 export function parseListener(raw: unknown): FeedListener {
@@ -229,6 +258,8 @@ export interface FeedsHandle {
   failure: string | null
   /** All unread: every feed's but a muted one's. */
   unread: number
+  /** The rail's Inbox badge: the unread each feed's own setting lets it count, a muted one's left out. */
+  badge: number
   reload: () => void
   replace: (store: FeedStore, feed: FeedSummary) => void
   remove: (store: FeedStore, id: string) => void
@@ -288,8 +319,11 @@ export function feedRows(stores: readonly { store: FeedStore; feeds: readonly Fe
   return rows
 }
 
-/** What All unread counts, and the rail's badge with it: every feed's unread but a muted one's. */
+/** What All unread counts: every feed's unread but a muted one's. */
 export const feedsUnread = (rows: readonly FeedRow[]) => rows.reduce((sum, row) => sum + (row.feed.muted ? 0 : row.feed.unread), 0)
+
+/** What the rail's Inbox badge counts: the unread each feed's own setting lets it, a muted one's left out. */
+export const feedsBadge = (rows: readonly FeedRow[]) => rows.reduce((sum, row) => sum + (row.feed.muted ? 0 : row.feed.dotUnread), 0)
 
 /** The list's order, as the phone's: pinned, then the rest, then muted; within each, unread first, then by name. */
 export function orderedFeeds(rows: readonly FeedRow[]): FeedRow[] {
@@ -511,10 +545,11 @@ export const plainPreview = (body: string) =>
 /** A token shown in a list: its last four characters. */
 export const maskedToken = (token: string) => '•'.repeat(12) + token.slice(-4)
 
-/** Ask Hermes's draft about a report, as the phone's feedReportPrompt; `intro` is the translated first line, `severityTitle` the severity's name. */
-export function reportPrompt(report: FeedReport, intro: string, severityTitle: string): string {
+/** Ask Hermes's draft about a report, as the phone's feedReportPrompt; `intro` is the translated first line, `severityTitle` the severity's name, `filedBy` who filed it when that's Hermes. */
+export function reportPrompt(report: FeedReport, intro: string, severityTitle: string, filedBy = ''): string {
   const lines = [intro, '', `${report.title} (${severityTitle})`]
-  const body = report.body.trim()
+  if (filedBy) lines.push(filedBy)
+  const body = shownBody(report).trim()
   if (body) lines.push('', body.slice(0, 4000))
   for (const link of report.links) lines.push(link.title === link.url ? link.url : `${link.title}: ${link.url}`)
   lines.push('')

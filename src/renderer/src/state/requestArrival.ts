@@ -122,13 +122,18 @@ export function useRequestArrival(request: PendingRequest, target: RefObject<HTM
   // A layout effect: its cleanup runs while the card is still on the page, so it can tell it held the keyboard.
   useLayoutEffect(() => {
     const card = target.current?.closest('.ask')
+    const place = card?.closest('main, .beside-chat, .chat-window-chat')
     return () => {
       const doc = card?.ownerDocument
       if (!doc || !card?.contains(doc.activeElement)) return
       const back = from.current
       // After the card has left the page: a next question that came in meanwhile keeps the keyboard.
       setTimeout(() => {
-        if (back?.isConnected && (doc.activeElement === doc.body || !doc.activeElement)) back.focus()
+        if (doc.activeElement && doc.activeElement !== doc.body) return
+        // One that didn't take the keyboard as it came (a draft was being written) and was gone to by hand: back to
+        // the chat's message box, or on to what waits next in a list.
+        const to = back?.isConnected ? back : (place?.querySelector<HTMLElement>('.composer-wrap textarea') ?? place?.querySelector<HTMLElement>('.ask button, button'))
+        to?.focus()
       }, 0)
     }
   }, [])

@@ -11,9 +11,10 @@ export type PulseAvailability = 'unknown' | 'on' | 'off' | 'missing'
 /**
  * Pulse's feed: read on connect and every minute (every 15 s while its
  * screen is shown), so the rail can count what's new and the chat list can
- * leave Pulse's own chat out.
+ * leave Pulse's own chat out. `whileHidden`: also with the window hidden, for
+ * the app icon's number.
  */
-export function usePulse(connected: boolean, shown: boolean) {
+export function usePulse(connected: boolean, shown: boolean, whileHidden = false) {
   const [feed, setFeed] = useState<PulseFeed | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [availability, setAvailability] = useState<PulseAvailability>('unknown')
@@ -40,14 +41,18 @@ export function usePulse(connected: boolean, shown: boolean) {
   useEffect(() => {
     if (!connected) return
     void load()
+    let read = Date.now()
     const timer = setInterval(
       () => {
-        if (document.visibilityState === 'visible') void load()
+        // Hidden, a minute apart even on Pulse's page: nobody is looking at its cards.
+        if (document.visibilityState !== 'visible' && (!whileHidden || Date.now() - read < HIDDEN_MS - 1_000)) return
+        read = Date.now()
+        void load()
       },
       shown ? SHOWN_MS : HIDDEN_MS
     )
     return () => clearInterval(timer)
-  }, [connected, shown, load])
+  }, [connected, shown, whileHidden, load])
 
   const post = useCallback(
     async (path: string, body: Record<string, unknown>) => {

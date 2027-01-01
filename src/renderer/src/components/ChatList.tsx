@@ -1,14 +1,16 @@
 import { searchFold } from '../state/searchFold'
 import { glyphs } from '../state/shortcuts'
 import { opensInTab } from '../state/workspaceTabs'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { closestCenter } from '@dnd-kit/core'
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { DragArea, onlyVertical, reorderedIds, useSortableItem } from './Sortable'
 import { underSource } from '../state/voiceList'
 import { includedInAll, profileGroups, readClosedSections, readGroupByProfile, readLeftOut, shownInAll, writeClosedSections, writeGroupByProfile, writeLeftOut } from '../state/profileGroups'
 import { matchesBot } from '../state/botSearch'
+import { NO_GUEST_CHATS, guestStarterLine, withGuestStarter, type GuestChats } from '../state/guests'
 import { foldedKeyForSelection, sectionFolded, sectionRows, startOfDay, timeLabel, type ChatRow, type UnreadProfile } from '../state/chats'
+import { focusIfNowhere } from '../state/sectionFocus'
 import { keptRosters, type Bot } from '../state/bots'
 import { BotAvatar } from './BotsHome'
 import { t } from '@shared/i18n'
@@ -35,6 +37,9 @@ import { filterProjects, hiddenNow, hiddenProjectsSlot, projectIndex, readHidden
 import { hiddenSourcesReader, offeredSources, writeHiddenSources } from '../state/hiddenSources'
 import { inListScope, listHides, noteListHidingChanged } from '../state/listedChats'
 import type { Project } from '../state/projects'
+import { ChatsGroups, type ChatsGroupsSource } from './ChatsGroups'
+import { useGroupChatsShown } from '../state/groupChatsShown'
+import { GROUPS_KEY, groupsInView, groupsPlace } from '../state/chatsGroups'
 import { ProfileColumn } from './ProfileColumn'
 import { ProfileMenu } from './ProfileMenu'
 import { useProfileSwitch } from '../state/profileColumn'
@@ -48,6 +53,12 @@ import { fileChat } from '../state/chatMenu'
 import { hostName } from '../state/hostNames'
 import { CHAT_CATEGORY_RENAMED, CHAT_CATEGORY_RENAMED_STORAGE, ManageCategoriesSheet, promptDeleteChatCategory, promptRenameChatCategory } from './ManageCategoriesSheet'
 import { sessionReference } from '../state/sessionRef'
+
+/** A rename done or left by its key: the field goes, and its row has the keyboard again. */
+function backToRow(field: HTMLElement) {
+  const row = field.closest('.row-wrap')
+  focusIfNowhere(() => row?.querySelector<HTMLElement>('button.row'))
+}
 
 const EXPANDED_NESTS = 'conduit.expanded-nests'
 /** The Pinned section's key (sectionRows'): filed pins stay there and name no category. */
@@ -201,11 +212,15 @@ interface Props {
   searchScope?: string
   /** This dashboard's Private and Pulse chats stay out of message matches too. */
   hiddenSearchIds?: ReadonlySet<string>
+  /** Who started this dashboard's Shared guest chats, for a match no listed row (which carries it) stands for. */
+  guestChats?: GuestChats
   /**
    * The bots' workstreams, which the list leaves to their bots and the search finds (Eric, 2026-12-23): by name in a
    * section of their own, and by what was said in them. `sessions`: every workstream's chat on this dashboard.
    */
   work?: { bots: readonly WorkBot[]; onOpen: (match: WorkMatch) => void }
+  /** The group chats, listed over the chats (desktop#2649). */
+  groups?: ChatsGroupsSource
   /** Opens every pinned reply; left out while there are none. */
   onPinnedReplies?: () => void
   /** Move to Project: the projects a chat can move into (its profile's, each with its folder), read when asked. */
@@ -319,7 +334,9 @@ export function ChatList({
   onPinnedReplies,
   searchScope = '',
   hiddenSearchIds,
+  guestChats = NO_GUEST_CHATS,
   work,
+  groups,
   moveTargets,
   onMove,
   onOpenBeside,
@@ -852,9 +869,9 @@ export function ChatList({
             work ? hit => workOfHit(hit, work.bots) : undefined
           ).filter(m => !m.work || !workDrawn.some(found => found.key === m.work!.key)).filter(m =>
             isOther(m.row) ? !otherProfile || (m.row.host === otherProfile.host && sameProfile(m.row, otherProfile.name)) : !otherProfile && (!profile || sameProfile(m.row, profile))
-          )
+          ).map(m => (m.known || isOther(m.row) ? m : { ...m, row: withGuestStarter(m.row, guestChats) }))
         : [],
-    [knownId, hiddenSearchIds, content.hits, listed, listedOthers, rows, otherRows, allowed, profile, otherProfile, work, workDrawn]
+    [knownId, hiddenSearchIds, guestChats, content.hits, listed, listedOthers, rows, otherRows, allowed, profile, otherProfile, work, workDrawn]
   )
   // The column: shown with two or more profiles, every combined dashboard's counted, as the phone's strip is.
   // Settings › Appearance › Profiles in Chats can put them in a menu above the list instead (desktop#2341).
@@ -872,27 +889,58 @@ export function ChatList({
     }
     return { unread, waits }
   }, [rows, waitingIds, marks])
+  // Group chats: what the filters, the search and Settings leave of them.
+  const groupsHidden = !useGroupChatsShown(searchScope)
+  const groupsUnder = (filters: ChatFilterKey[], words: string) =>
+    groups && !(words && exact) ? groupsInView(groups.groups, { here: searchScope, profile, otherHost: otherProfile?.host, filters, query: words, openKey: groups.openKey, hidden: groupsHidden }) : []
+  const shownGroups = groupsUnder(otherProfile ? [] : active, trimmed)
+  const groupsAt = groupsPlace(sections, grouped)
+  const groupsSection = shownGroups.length ? (
+      <ChatsGroups
+        source={groups!}
+        groups={shownGroups}
+        bots={bots ?? []}
+        badgeFor={badgeFor}
+        closed={sectionFolded(GROUPS_KEY, closedSections, !!trimmed || looksUp)}
+        onToggle={() => toggleSection(GROUPS_KEY)}
+        showsAll={showingAll.has(GROUPS_KEY)}
+        onShowAll={
+          trimmed || looksUp
+            ? undefined
+            : all =>
+                setShowingAll(current => {
+                  const next = new Set(current)
+                  if (all) next.add(GROUPS_KEY)
+                  else next.delete(GROUPS_KEY)
+                  return next
+                })
+        }
+      />
+    ) : null
   // The Filter menu's counts: each choice beside the other groups' choices, alone in its own (the phone's facet).
   const choice = (key: ChatFilterKey, label: string): FilterChoice => ({
     key,
     label,
     // This dashboard's chats count only while Filter › Dashboards lists them.
-    count: filterOpen && filterContext && (!chosenHosts.size || chosenHosts.has(searchScope)) ? selectRows(inShown, facetOf(active, key), filterContext).length : 0
+    count:
+      (filterOpen && filterContext && (!chosenHosts.size || chosenHosts.has(searchScope)) ? selectRows(inShown, facetOf(active, key), filterContext).length : 0) +
+      (filterOpen ? groupsUnder(facetOf(active, key), '').length : 0)
   })
   // Filter › Dashboards' counts: this one's chats under the other filters; another's while nothing else narrows, as
-  // only then does the list show them.
+  // only then does the list show them. Its group chats too.
   const dashboardChoice = ({ host, name }: { host: string; name: string }): FilterChoice => ({
     key: `host:${host}`,
     label: name,
     count: !filterOpen
       ? 0
-      : host === searchScope
+      : groupsUnder([...narrowing, `host:${host}`], '').length +
+        (host === searchScope
         ? filterContext && narrowing.length
           ? selectRows(inShown, narrowing, filterContext).length
           : inShown.length
         : narrowing.length
           ? 0
-          : otherRows.filter(r => r.host === host).length
+          : otherRows.filter(r => r.host === host).length)
   })
   // The empty list's words: the phone's emptyStateFilter, Starred first, then In progress or Done, then a status.
   const emptyFilter =
@@ -1002,7 +1050,8 @@ export function ChatList({
   // Once per chat, when its row is first listed: folding the open chat's group afterwards keeps it folded.
   const unfoldedFor = useRef<string | null>(null)
   useEffect(() => {
-    if (!selectedId) unfoldedFor.current = null
+    // A group chat open over the chat leaves its group as it was, for the way back.
+    if (!selectedId && !groups?.openKey) unfoldedFor.current = null
     if (!listedAs || unfoldedFor.current === selectedId) return
     unfoldedFor.current = selectedId
     const key = foldedKeyForSelection(sections, listedAs)
@@ -1253,7 +1302,7 @@ export function ChatList({
                 : t('Hermes couldn’t read {profile}’s chats.', { profile: u.profile })}
           </div>
         ))}
-        {rows && sections.length === 0 && !query.trim() && !error && !(explained && emptyFilter === null) ? (
+        {rows && sections.length === 0 && !(looksUp && shownGroups.length) && !query.trim() && !error && !(explained && emptyFilter === null) ? (
           <div className="empty">
             {hidesEverything && hiddenProjects.size && hiddenSources.size
               ? t('The chats here are hidden in Filter > Projects and Filter > Sources > Show in Chats. Tick them again to show them.')
@@ -1312,8 +1361,10 @@ export function ChatList({
           }}
           onDragCancel={() => setDragging(null)}
         >
-        {sections.map(section => (
-          <SortableContext key={sectionKey(section)} items={canReorder ? section.rows.filter(r => r.pinned).map(rowKey) : []} strategy={verticalListSortingStrategy}>
+        {groupsAt < 0 ? groupsSection : null}
+        {sections.map((section, at) => (
+          <Fragment key={sectionKey(section)}>
+          <SortableContext items={canReorder ? section.rows.filter(r => r.pinned).map(rowKey) : []} strategy={verticalListSortingStrategy}>
           <div role="group" aria-label={section.title}>
             {(() => {
               const closed = sectionClosed(section)
@@ -1477,6 +1528,8 @@ export function ChatList({
             ) : null}
           </div>
           </SortableContext>
+          {at === groupsAt ? groupsSection : null}
+          </Fragment>
         ))}
         </DragArea>
         {query.trim() && (contentMatches.length || content.searching) ? (
@@ -1518,8 +1571,9 @@ export function ChatList({
                     value={renaming!.title}
                     onChange={e => rowHandlers.rename(match.row.id, e.target.value)}
                     onKeyDown={e => {
-                      if (e.key === 'Enter') rowHandlers.finishRename(true)
-                      else if (e.key === 'Escape') rowHandlers.finishRename(false)
+                      if (e.key !== 'Enter' && e.key !== 'Escape') return
+                      backToRow(e.currentTarget)
+                      rowHandlers.finishRename(e.key === 'Enter')
                     }}
                     onBlur={() => rowHandlers.finishRename(true)}
                   />
@@ -1539,7 +1593,7 @@ export function ChatList({
                     <span className="meta row-time">{timeLabel(match.row.activeAt, today)}</span>
                   </span>
                   <span className="meta content-snippet">
-                    {botName(match.row) ? `${botName(match.row)} · ` : ''}
+                    {[botName(match.row), guestStarterLine(match.row)].filter(Boolean).map(lead => `${lead} · `).join('')}
                     {match.snippet.map((run, i) => (run.match ? <mark key={i}>{run.text}</mark> : <span key={i}>{run.text}</span>))}
                   </span>
                 </button>
@@ -1580,7 +1634,7 @@ export function ChatList({
             ))}
           </div>
         ) : null}
-        {rows && query.trim() && !sections.length && !workFound.length && !contentMatches.length && !content.searching && !foundPages.length ? (
+        {rows && query.trim() && !sections.length && !shownGroups.length && !workFound.length && !contentMatches.length && !content.searching && !foundPages.length ? (
           <div className="empty">{t('No matching conversations')}</div>
         ) : null}
       </div>
@@ -2139,11 +2193,15 @@ const ChatRowItem = memo(function ChatRowItem({
   on: RowHandlers
 }) {
   const { compact, secondLine } = useChatRowLook()
-  const second = usageText(row, secondLine, [botName, category])
+  const starter = guestStarterLine(row)
+  const second = usageText(row, secondLine, [botName, category, starter])
+  // The line a compact row, a turn's state or Nothing leaves out.
+  const starterUnseen = starter && (compact || waits || running || !second)
   const description = rowDescription([
     compact && (waits ? t('Needs approval') : running ? `${t('Running')}${status ? ` · ${status}` : ''}` : null),
     compact && botName,
     compact && category,
+    starterUnseen && starter,
     !compact && !waits && !running && second?.tip
   ])
   return (
@@ -2170,8 +2228,9 @@ const ChatRowItem = memo(function ChatRowItem({
           value={renameTitle}
           onChange={e => on.rename(row.id, e.target.value)}
           onKeyDown={e => {
-            if (e.key === 'Enter') on.finishRename(true)
-            else if (e.key === 'Escape') on.finishRename(false)
+            if (e.key !== 'Enter' && e.key !== 'Escape') return
+            backToRow(e.currentTarget)
+            on.finishRename(e.key === 'Enter')
           }}
           onBlur={() => on.finishRename(true)}
         />
@@ -2286,12 +2345,13 @@ function OtherChatRowItem({
   onToggleMenu: (x: number, y: number) => void
 }) {
   const { compact, secondLine } = useChatRowLook()
-  const lead = !face && row.profile && row.profile !== 'default' ? row.profile : null
+  const starter = guestStarterLine(row)
+  const lead = [!face && row.profile && row.profile !== 'default' ? row.profile : null, starter].filter(Boolean).join(' · ') || null
   // Today's line keeps its trailing separator on a row with a bot name and no preview.
   const second = secondLine === 'message' ? (row.preview || lead ? { text: `${lead ? `${lead} · ` : ''}${row.preview ?? ''}` } : null) : usageText(row, secondLine, [lead])
   const description = rowDescription([
     compact && (waits ? t('Needs approval') : running ? t('Running') : null),
-    compact && lead,
+    (compact ? lead : (waits || running || !second) && starter),
     !compact && !waits && !running && second?.tip
   ])
   return (

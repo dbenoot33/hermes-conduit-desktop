@@ -3,16 +3,18 @@ import { useEnterSends } from '../state/returnKey'
 import { drawKeys } from '../state/drawKeys'
 import { chatScaleNow, keepPlaceOnScale, rescaledTop } from '../state/chatScale'
 import { flushSync } from 'react-dom'
-import { cronReportMediaTags, cronReportPreview, joinReplyPictures, livePageBlockKeys, mediaKind, splitReply, withoutBoardLines } from '../state/media'
+import { cronReportMediaTags, cronReportPreview, cronReportWords, joinReplyPictures, livePageBlockKeys, mediaKind, splitReply, withoutBoardLines } from '../state/media'
 import { PagePreview, ReplyPage } from './PagePreview'
 import { baseName, namesHostFile, type Attachment } from '../state/text'
 import { namedFromChatFolder, sentFileWithoutFolder } from '../state/linkOpener'
 import { displayName } from '../state/attachments'
 import type { PendingRequest } from '@shared/ipc'
-import { attributedState, type CoordinatorReceipt, editTurns, TAPBACKS, runningTurnStart, type Reaction, type ToolItem, type TranscriptItem, type TranscriptState, type HandoffItem, type WorkResultItem } from '../state/transcript'
+import { attributedState, type CoordinatorReceipt, editTurns, emptyTranscript, TAPBACKS, runningTurnStart, type Reaction, type ToolItem, type TranscriptItem, type TranscriptState, type HandoffItem, type WorkResultItem } from '../state/transcript'
 import { eventByline, type ConnectorEvent } from '../state/connectorEvents'
 import { useTranscript, type TranscriptStore } from '../state/transcriptStore'
+import { ChatCheck, useChatCheck, useChatCheckFailed } from '../state/chatCheck'
 import type { DelegationEntry } from '../state/timeline'
+import { ReplyAnnouncer } from './ReplyAnnouncer'
 import { ExpiredClarifyCard, RequestCard } from './RequestCard'
 import type { ExpiredQuestion } from '../state/expiredQuestions'
 import { Icon, type IconName } from './icons'
@@ -34,21 +36,23 @@ import { locale, t } from '@shared/i18n'
 import { viewedType } from '@shared/viewFileRules'
 import { sentTime } from '../state/sentTime'
 import { passageRange } from '../state/passageRange'
-import { replySelection } from '../state/replySelection'
+import { replySelection, selectionAnchorRect, type SelectionRect } from '../state/replySelection'
 import { blockquote, copyableReply, excerpt, givenBackSource, parsePartsEnvelope, parseQuotedMessage, parseReplyEnvelope, type QuotedPart, type QuoteRequest, type ReplyReference } from '../state/quote'
-import { useQuoteMarks, type QuoteDesk, type QuoteMark } from '../state/quoteDesk'
+import { useQuoteMarks, useQuoteSendState, type QuoteDesk, type QuoteMark, type QuoteSendState } from '../state/quoteDesk'
 import { BoardFollowUps, BoardView } from './BoardView'
 import { ReplyCardView } from './ReplyCard'
 import { LivePageCard } from './LivePages'
 import { placeBoards, sameBoards, withCurrentLiveCards, type PlacedBoard } from '../state/boards'
 import { DEFAULT_DISPLAY, opensThought, type ChatDisplay, type ThinkingOpen } from '../state/display'
-import { liveDoing, orbForDoing, orbForTool, toolItemTitle } from '../state/liveDoing'
-import { readAloud, stopReading, useReadingKey } from '../state/readAloud'
+import { liveBar, liveDoing, orbForDoing, orbForTool, stepBar, toolItemTitle } from '../state/liveDoing'
+import { reportSpoken, stopReadingOf, useReadAloud } from '../state/readAloud'
+import { ReadProblem, ReportReadButton } from './ReportReadButton'
 import { VOICE_FILE_PREFIX, parseVoiceMessage } from '../state/voice'
 import { liveLine, useLiveActivity } from '../state/liveLine'
 import { LiveLineRow, type Waiting } from './LiveLineRow'
-import { foldRuns, isStep, runStart, span, spanText, turnStart, workedSpan, workedStart, type Row, type StepsRow } from '../state/runs'
+import { foldRuns, foldsRunningTurn, isStep, runStart, span, spanText, turnStart, workedSpan, workedStart, type Row, type StepsRow } from '../state/runs'
 import { Elapsed, useElapsed } from './Elapsed'
+import { StepBar, StepBarText } from './StepBar'
 import { useStepSummaries, type StepSummaries } from '../state/useStepSummaries'
 import { callLength, firstTime, withCalls, type ChatCall } from '../state/voiceCalls'
 import { followedUpKeys } from '../state/predictive'
@@ -503,9 +507,196 @@ export function prefillRequest(text: string, author: string): QuoteRequest {
     : ({ id: ++quoteIds, draft: text } as QuoteRequest)
 }
 
+/**
+ * Floating quick-reply bar and inline comment popover for text selected in a reply or expanded report.
+ * Selecting text (drag, double-click, triple-click, or keyboard) offers Reply (opens an inline comment box right at
+ * the selection: Enter accumulates to the composer, Shift+Enter adds a newline, ⌘/Ctrl+Enter sends right away) and
+ * Quote (one-click adds the quote chip to the composer).
+ */
+function SelectionQuickReply({
+  author,
+  text,
+  rect,
+  open,
+  sendState,
+  boundsEl,
+  onOpen,
+  onAdd,
+  onSend,
+  onClose
+}: {
+  author: string
+  text: string
+  rect: SelectionRect
+  open: boolean
+  sendState: QuoteSendState
+  boundsEl: React.RefObject<HTMLDivElement | null>
+  onOpen: () => void
+  onAdd: (comment: string) => void
+  onSend: (comment: string) => void
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const field = useRef<HTMLTextAreaElement>(null)
+  const [comment, setComment] = useState('')
+  const canSend = sendState.enabled && (comment.trim().length > 0 || sendState.hasContent)
+  const [place, setPlace] = useState<{ x: number; y: number }>(() => ({
+    x: Math.max(8, rect.left),
+    y: Math.max(8, rect.top - 40)
+  }))
+
+  const position = useCallback(() => {
+    const box = ref.current?.getBoundingClientRect()
+    if (!box) return
+    const scrollerRect = boundsEl.current?.getBoundingClientRect()
+    const head = boundsEl.current?.parentElement?.querySelector<HTMLElement>('.chat-head, header')
+    const headBottom = head ? head.getBoundingClientRect().bottom + 4 : 0
+    const topMargin = Math.max(8, scrollerRect ? Math.max(scrollerRect.top + 8, headBottom) : 60)
+    const bottomLimit = scrollerRect && scrollerRect.bottom > topMargin + box.height ? scrollerRect.bottom - 8 : window.innerHeight - 8
+    const centerX = rect.left + rect.width / 2 - box.width / 2
+    const x = Math.max(8, Math.min(centerX, window.innerWidth - box.width - 8))
+    const above = rect.top - box.height - 8
+    const below = rect.bottom + 8
+    const y = above >= topMargin ? above : Math.max(topMargin, Math.min(below, bottomLimit - box.height))
+    setPlace({ x, y })
+  }, [rect, boundsEl])
+
+  useLayoutEffect(() => {
+    position()
+  }, [position, open])
+
+  useEffect(() => {
+    const onResize = () => {
+      if (!open) onClose()
+      else position()
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [open, onClose, position])
+
+  useEffect(() => {
+    if (!open) return
+    const el = field.current
+    if (!el) return
+    el.focus({ preventScroll: true })
+    el.setSelectionRange(el.value.length, el.value.length)
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && e.target instanceof Node && ref.current.contains(e.target)) return
+      onClose()
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        onClose()
+      }
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [open, onClose])
+
+  if (!open) {
+    return (
+      <div
+        key="pill"
+        ref={ref}
+        className="selection-reply-pill"
+        role="toolbar"
+        aria-label={t('Selection actions')}
+        style={{ left: place.x, top: place.y }}
+        onMouseDown={e => {
+          // Keep the DOM selection intact when clicking a pill button.
+          e.preventDefault()
+          e.stopPropagation()
+        }}
+      >
+        <button type="button" className="selection-reply-btn primary-pill" aria-label={t('Reply to selection')} onClick={onOpen}>
+          {t('Reply')}
+        </button>
+        <button type="button" className="selection-reply-btn" title={t('Add quote')} onClick={() => onAdd('')}>
+          {t('Quote')}
+        </button>
+      </div>
+    )
+  }
+
+  const mac = typeof window !== 'undefined' && window.conduit?.platform === 'darwin'
+  return (
+    <div
+      key="popover"
+      ref={ref}
+      className="selection-reply-popover"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('Reply to selection')}
+      style={{ left: place.x, top: place.y }}
+      onMouseDown={e => e.stopPropagation()}
+    >
+      <div className="selection-reply-head">
+        <span className="reply-chip-name">{t('Replying to {name}', { name: author })}</span>
+        <button type="button" className="staged-remove" aria-label={t('Cancel')} onClick={onClose}>
+          <Icon name="close" />
+        </button>
+      </div>
+      <blockquote className="selection-reply-quote" title={text}>{excerpt(text, 160)}</blockquote>
+      <textarea
+        ref={field}
+        className="selection-reply-input"
+        rows={2}
+        value={comment}
+        placeholder={t('Add a comment (optional)')}
+        aria-label={t('Comment on selection')}
+        onChange={e => setComment(e.target.value)}
+        onKeyDown={e => {
+          if (e.nativeEvent.isComposing) return
+          if (e.key === 'Escape') {
+            e.preventDefault()
+            e.stopPropagation()
+            onClose()
+            return
+          }
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault()
+            e.stopPropagation()
+            if (canSend) onSend(comment)
+            else onAdd(comment)
+            return
+          }
+          if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+            e.preventDefault()
+            e.stopPropagation()
+            onAdd(comment)
+          }
+        }}
+      />
+      <div className="selection-reply-foot">
+        <span className="selection-reply-hint">
+          {!canSend ? t('Enter adds') : mac ? t('Enter adds · ⌘ Enter sends') : t('Enter adds · Ctrl Enter sends')}
+        </span>
+        <div className="selection-reply-actions">
+          <button type="button" className="secondary" onClick={() => onAdd(comment)}>
+            {t('Add')}
+          </button>
+          <button type="button" className="primary" disabled={!canSend} onClick={() => onSend(comment)}>
+            {t('Send')}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 let quoteIds = 0
 /** A fresh quote request. */
-export function quoteRequest(content: { text: string } | { reply: ReplyReference } | { draft: string } | { insert: string }): QuoteRequest {
+export function quoteRequest(content: { text: string } | { reply: ReplyReference; quiet?: true; sendNow?: true } | { draft: string } | { insert: string }): QuoteRequest {
   return { id: ++quoteIds, ...content } as QuoteRequest
 }
 
@@ -521,27 +712,43 @@ export function FileCard({ path, label, link }: { path: string; label?: string; 
   const [audio, setAudio] = useState<'loading' | 'failed' | { src: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const [viewing, setViewing] = useState(false)
-  // The copy a Play is bringing down, by its ticket: another file in this block's place, or the card going, stops it.
+  // The copy a Play is playing from, by its ticket: another file in this block's place, the card going, or the sound
+  // failing stops it, and lets the copy go back to the six kept (desktop#2546).
   const playing = useRef<string | null>(null)
   const name = label || (link ? path : baseName(path))
   const folder = path.slice(0, Math.max(0, path.length - baseName(path).length)).replace(/[\\/]+$/, '')
   const kind = mediaKind(path)
   const page = viewerKind(path) === 'page'
+  /** Lets go of the copy this card's sound was played from. */
+  const letGo = () => {
+    if (playing.current) window.conduit.cancelViewHostFile(playing.current)
+    playing.current = null
+  }
   const play = async () => {
     setAudio('loading')
     const ticket = crypto.randomUUID()
     playing.current = ticket
+    let answer: { url: string } | { error: string }
     try {
       // Played from the same host copy Open gets: a file served from the host's download stream, which seeks and
       // takes files past the data URL's 16 MB cap, with an older host's data URL as the copy's fallback. The phone's
       // MEDIA: sound cards play the same way (hermes-conduit's file card ruling).
-      const answer = await window.conduit.viewHostFile(path, profile, ticket)
-      if (playing.current !== ticket) return
-      setAudio('url' in answer ? { src: answer.url } : 'failed')
+      answer = await window.conduit.viewHostFile(path, profile, ticket)
     } catch {
-      if (playing.current === ticket) setAudio('failed')
-    } finally {
-      if (playing.current === ticket) playing.current = null
+      if (playing.current !== ticket) return
+      playing.current = null
+      setAudio('failed')
+      return
+    }
+    if (playing.current !== ticket) {
+      // Another press or file took this one's place: its copy is nobody's now.
+      window.conduit.cancelViewHostFile(ticket)
+      return
+    }
+    if ('url' in answer) setAudio({ src: answer.url })
+    else {
+      playing.current = null
+      setAudio('failed')
     }
   }
   const download = async () => {
@@ -553,19 +760,16 @@ export function FileCard({ path, label, link }: { path: string; label?: string; 
     }
   }
   const closeViewer = useCallback(() => setViewing(false), [])
-  // A streaming reply can put another file in this block's place: its viewer and its sound don't follow, and a copy
-  // still on its way is stopped.
+  // A streaming reply can put another file in this block's place: its viewer and its sound don't follow, and the copy
+  // still on its way or being played is let go.
   useEffect(() => {
     setViewing(false)
     setAudio(null)
-    if (playing.current) {
-      window.conduit.cancelViewHostFile(playing.current)
-      playing.current = null
-    }
+    letGo()
   }, [path])
   useEffect(
     () => () => {
-      if (playing.current) window.conduit.cancelViewHostFile(playing.current)
+      letGo()
     },
     []
   )
@@ -603,7 +807,16 @@ export function FileCard({ path, label, link }: { path: string; label?: string; 
       {audio === 'loading' ? <span className="meta">{t('Loading…')}</span> : null}
       {audio === 'failed' ? <span className="meta error-text">{t("Couldn't open this file")}</span> : null}
       {audio && typeof audio === 'object' ? (
-        <audio className="file-audio" controls autoPlay src={audio.src} onError={() => setAudio('failed')} />
+        <audio
+          className="file-audio"
+          controls
+          autoPlay
+          src={audio.src}
+          onError={() => {
+            letGo()
+            setAudio('failed')
+          }}
+        />
       ) : null}
       {viewing ? (
         <FileViewer file={{ path, profile, saving, onDownload: () => void download() }} name={name} onClose={closeViewer} />
@@ -1057,6 +1270,12 @@ export function CronReportCard({ rowKey, job, report, acted, at }: { rowKey: str
   const folded = useMemo(() => cronReportPreview(report), [report])
   // A report the bot acts on has its reply right below: folded, it is one line naming the turn's trigger (notifier issue 1225).
   const oneLine = acted && !open
+  // In the chat's own voice, a bot's in its Bot Chat, as the replies around it are read.
+  const read = useReadAloud(rowKey, () => reportSpoken(job, cronReportWords(report)), useContext(PictureProfile))
+  // The one line has no Stop.
+  useEffect(() => {
+    if (oneLine) stopReadingOf(rowKey)
+  }, [oneLine, rowKey])
   const meta = `${t('Scheduled job report')}${at ? ` · ${clock(at)}` : ''}`
   return (
     <div className={oneLine ? 'cron-report one-line' : 'cron-report'} data-key={rowKey}>
@@ -1074,7 +1293,11 @@ export function CronReportCard({ rowKey, job, report, acted, at }: { rowKey: str
       {oneLine ? null : (
         <>
           {report ? <div className="cron-report-body" data-quote-source={open ? rowKey : undefined}>{open ? <Reply text={shown} /> : <FoldedMarkdown text={folded} lines={6} />}</div> : null}
-          <span className="meta">{meta}</span>
+          <div className="cron-report-foot">
+            <span className="meta">{meta}</span>
+            {report ? <ReportReadButton read={read} /> : null}
+          </div>
+          <ReadProblem problem={read.problem} />
         </>
       )}
     </div>
@@ -1207,28 +1430,14 @@ function ReplyActions({
   menu: MessageMenuItem[]
   react?: ReactControls
 }) {
-  const reading = useReadingKey() === messageKey
-  const profile = useContext(PictureProfile)
-  const [problem, setProblem] = useState<string | null>(null)
-  const read: ReadControls = {
-    reading,
-    onToggle: () => {
-      setProblem(null)
-      if (reading) return stopReading()
-      readAloud(messageKey, text, profile).catch(e => setProblem(e instanceof Error ? e.message : String(e)))
-    }
-  }
+  const read = useReadAloud(messageKey, () => text, useContext(PictureProfile))
   return (
     <>
       <div className="reply-foot">
         {stamp}
         <MessageActions copy={copyableReply(text)} menu={menu} react={react} read={read} />
       </div>
-      {problem ? (
-        <div className="read-problem" role="status">
-          {t("Hermes couldn't read this aloud: {error}", { error: problem })}
-        </div>
-      ) : null}
+      <ReadProblem problem={read.problem} />
     </>
   )
 }
@@ -1342,9 +1551,14 @@ const Item = memo(function Item({
                   {[...inboundAuthor.name.trim()][0]?.toUpperCase() || '?'}
                 </span>
               )}
-              <span className="reply-name">{inboundAuthor.name}</span>
+              <span className="reply-name" role="heading" aria-level={3}>{inboundAuthor.name}</span>
             </span>
-          ) : null}
+          ) : (
+            // Not drawn: a screen reader's heading keys go from message to message, and this says whose it is.
+            <span className="sr-only message-by" role="heading" aria-level={3}>
+              {t('You')}
+            </span>
+          )}
           {envelope ? <QuotedCard name={author} quote={envelope.quote} onJump={jump(envelope.quote, item.key)} /> : null}
           {parts ? <QuotedParts name={author} parts={parts.parts} onJump={quote => jump(quote, item.key)} /> : null}
           {files?.length ? <AttachmentChips attachments={files} /> : null}
@@ -1392,7 +1606,7 @@ const Item = memo(function Item({
                 {author.trim().charAt(0).toUpperCase() || 'H'}
               </span>
             )}
-            <span className="reply-name">{author}</span>
+            <span className="reply-name" role="heading" aria-level={3}>{author}</span>
           </div>
           {followedUp ? (
             <span className="followed-up">
@@ -1462,6 +1676,7 @@ const Item = memo(function Item({
     }
     case 'tool': {
       const done = item.status === 'done'
+      const bar = stepBar(item)
       if (item.board) return <BoardView board={item.board} onFollowUp={onFollowUp} />
       // A message to a teammate reads as one: "Messaged Atlas" and what was said; one that failed is the plain step it was.
       const sent = delivery(item.name, item.args, item.result)
@@ -1475,14 +1690,21 @@ const Item = memo(function Item({
             <span className="card-title">
               {sentTo ? (done ? t('Messaged {name}', { name: sentTo }) : t('Messaging {name}…', { name: sentTo })) : toolItemTitle(item)}{' '}
               {item.notRun ? <span className="card-place not-run">{t('Not run on this computer')}</span> : item.onUser ? <span className="card-place">{t('On this computer')}</span> : null}{' '}
+              {item.moved ? <span className="card-place moved">{t('Moved to background')}</span> : null}{' '}
               {item.durationS != null ? (
                 <span className="time">{item.durationS.toFixed(1)}s</span>
               ) : !done && item.at != null ? (
-                <Elapsed since={item.at} />
+                <>
+                  <Elapsed since={item.at} />
+                  {bar ? <StepBarText bar={bar} /> : null}
+                </>
               ) : null}
             </span>
+            {bar ? <StepBar bar={bar} /> : null}
             {sent?.message ? (
               <span className="card-detail">{sent.message}</span>
+            ) : !done && item.progress?.message ? (
+              <span className="card-detail">{item.progress.message}</span>
             ) : item.context || item.summary ? (
               <span className="card-detail">{item.summary || item.context}</span>
             ) : null}
@@ -1822,18 +2044,33 @@ const JUMP_MS = 1500
 
 /**
  * The open chat's transcript, from its store: only this runs as a reply
- * streams, not the window around it (desktop#212).
+ * streams, not the window around it (desktop#212). `switching`: the store
+ * still holds the last chat's rows, which are never drawn as this one's (useChat).
  */
-export function LiveTranscript({ store, coordinatorRows, ...props }: Omit<ComponentProps<typeof Transcript>, 'state'> & { store: TranscriptStore; coordinatorRows?: CoordinatorReceipt[] }) {
-  const state = useTranscript(store)
+/** A transcript whose reads nobody follows. */
+const NO_CHECK = new ChatCheck()
+
+export function LiveTranscript({
+  store,
+  check = NO_CHECK,
+  coordinatorRows,
+  switching = false,
+  ...props
+}: Omit<ComponentProps<typeof Transcript>, 'state'> & { store: TranscriptStore; check?: ChatCheck; coordinatorRows?: CoordinatorReceipt[]; switching?: boolean }) {
+  const held = useTranscript(store)
+  const checking = useChatCheck(check) === 'checking'
+  // The line over the composer says it, with a Retry (ChatCheckLine).
+  const checkFailed = useChatCheckFailed(check)
+  const state = switching ? emptyTranscript : held
   const drawn = useMemo(() => attributedState(state, coordinatorRows), [state, coordinatorRows])
-  return <Transcript state={drawn} stored={state.items} {...props} />
+  return <Transcript {...props} state={drawn} stored={state.items} loading={props.loading || switching} error={switching || checkFailed ? null : props.error} checking={checking && !switching} />
 }
 
 export function Transcript({
   state,
   stored,
   loading,
+  checking = false,
   error,
   requests = [],
   expired = [],
@@ -1860,12 +2097,15 @@ export function Transcript({
   onSeekRow,
   keepsPlace,
   replySpeeds,
-  quoteDesk
+  quoteDesk,
+  inCall = false
 }: {
   state: TranscriptState
   /** The chat's rows as stored, where `state` holds them as drawn (LiveTranscript): Hermes' `/undo N` counts these. */
   stored?: readonly TranscriptItem[]
   loading: boolean
+  /** A read of the chat is taking a while (chatCheck.ts): a mark says so over its last row. */
+  checking?: boolean
   error: string | null
   /** The approvals and questions this chat waits on, drawn after its last item. */
   requests?: PendingRequest[]
@@ -1926,8 +2166,11 @@ export function Transcript({
   replySpeeds?: ReplySpeeds
   /** The chat's quote desk: the quotes waiting in its composer are marked in their replies (issue 1672). */
   quoteDesk?: QuoteDesk
+  /** A voice call speaks this chat's replies: the screen reader's line leaves them to it. */
+  inCall?: boolean
 }) {
   const deskMarks = useQuoteMarks(quoteDesk)
+  const quoteSendState = useQuoteSendState(quoteDesk)
   // A quote given back with no row is marked on the reply it's found in (issue 4524).
   const quoteMarks = useMemo(() => {
     if (deskMarks.every(m => m.source)) return deskMarks
@@ -1983,8 +2226,9 @@ export function Transcript({
     [items, showsThinking, display.toolCards, display.showReviews, calls, heldFrom]
   )
   // A placed board's row goes after the fold, so the steps either side of it stay the runs they were.
-  // Only a worked section's fold reads whether the turn runs.
-  const foldRunning = display.foldNotes && state.running
+  // Only a worked section's fold reads whether the turn runs: not while another app's turn has no
+  // message drawn here yet, as the last rows are still the finished turn's (runs.ts foldsRunningTurn).
+  const foldRunning = display.foldNotes && foldsRunningTurn(state)
   // Settings > Chat's While it works. Always keeps the cards open, so there the cards stay.
   const oneLine = useLiveActivity() === 'line' && !display.expandTools
   const loneLine = oneLine && state.running
@@ -2058,6 +2302,7 @@ export function Transcript({
   const drawn = drawnWindow.start > 0 ? rows.slice(drawnWindow.start, drawnWindow.end) : rows
   // The running turn's start, for the status line's timer: its own start when it began while the chat was open.
   const turnStarted = state.running ? (state.turnAt ?? turnStart(state.items)) : null
+  const lineBar = state.running ? liveBar(state.items, state.status) : null
   // What the scroll listener reads: the rows and the window as this frame has them.
   liveRows.current.rows = rows
   liveRows.current.start = drawnWindow.start
@@ -2490,7 +2735,111 @@ export function Transcript({
   // Right-click on one of the chat's own notes: Copy and Remove (issue 3696).
   const [selectionMenu, setSelectionMenu] = useState<{ x: number; y: number; key: string; text: string; at?: number; note?: true } | null>(null)
   const closeSelectionMenu = useCallback(() => setSelectionMenu(null), [])
+  const selectionMenuRef = useRef(selectionMenu)
+  selectionMenuRef.current = selectionMenu
+
+  // Floating quick-reply pill and inline popover on text selection (drag, double-click, triple-click, or keyboard).
+  const [selectionReply, setSelectionReply] = useState<{ key: string; text: string; at?: number; rect: SelectionRect; open: boolean } | null>(null)
+  const selectionReplyRef = useRef(selectionReply)
+  selectionReplyRef.current = selectionReply
+  const selectingRef = useRef(false)
+  const selectionTimer = useRef<number | null>(null)
+  const closeSelectionReply = useCallback(() => {
+    const wasOpen = !!selectionReplyRef.current?.open
+    setSelectionReply(null)
+    if (!wasOpen) return
+    // Put focus back in this pane's composer textarea so dismissing never leaves focus on document.body.
+    const pane = scroller.current?.closest('.chat, .beside-chat, .quick-ask') ?? scroller.current?.parentElement
+    const box = pane?.querySelector<HTMLTextAreaElement>('.composer-wrap textarea')
+    box?.focus({ preventScroll: true })
+  }, [])
+
+  useEffect(() => {
+    setSelectionReply(null)
+  }, [chatId])
+
+  const readSelectionForReply = useCallback(() => {
+    if (!onQuote || selectionMenuRef.current) return
+    const sel = window.getSelection()
+    if (!sel || sel.isCollapsed || !sel.anchorNode || !scroller.current?.contains(sel.anchorNode)) {
+      if (!selectionReplyRef.current?.open) setSelectionReply(null)
+      return
+    }
+    const selected = replySelection()
+    const item = selected && latest.current.state.items.find(i => i.key === selected.key)
+    if (!selected || !item || !(item.kind === 'cron' || item.kind === 'result' || (item.kind === 'assistant' && !item.streaming))) {
+      if (!selectionReplyRef.current?.open) setSelectionReply(null)
+      return
+    }
+    const rect = selectionAnchorRect()
+    if (!rect) return
+    setSelectionReply({ key: selected.key, text: selected.text, ...(selected.at ? { at: selected.at } : {}), rect, open: false })
+  }, [onQuote])
+
+  useEffect(() => {
+    if (!onQuote) {
+      setSelectionReply(null)
+      return
+    }
+    const onMouseUp = (e: MouseEvent) => {
+      if (!selectingRef.current) return
+      selectingRef.current = false
+      if (e.button === 2) return
+      if (selectionTimer.current) clearTimeout(selectionTimer.current)
+      // Wait a tick so double-click and triple-click settle their final browser selection range.
+      selectionTimer.current = window.setTimeout(() => {
+        selectionTimer.current = null
+        readSelectionForReply()
+      }, 0)
+    }
+    const onSelectionChange = () => {
+      if (selectingRef.current || selectionReplyRef.current?.open) return
+      readSelectionForReply()
+    }
+    const box = scroller.current
+    const onScroll = () => {
+      if (selectionReplyRef.current) closeSelectionReply()
+    }
+    window.addEventListener('mouseup', onMouseUp)
+    document.addEventListener('selectionchange', onSelectionChange)
+    box?.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      if (selectionTimer.current) {
+        clearTimeout(selectionTimer.current)
+        selectionTimer.current = null
+      }
+      window.removeEventListener('mouseup', onMouseUp)
+      document.removeEventListener('selectionchange', onSelectionChange)
+      box?.removeEventListener('scroll', onScroll)
+    }
+  }, [onQuote, readSelectionForReply, closeSelectionReply])
+
+  const submitSelectionReply = useCallback(
+    (comment: string, sendNow: boolean) => {
+      const current = selectionReplyRef.current
+      if (!current || !onQuote) return
+      const trimmed = comment.trim()
+      onQuote(
+        quoteRequest({
+          reply: {
+            author,
+            text: current.text,
+            ...(trimmed ? { comment } : {}),
+            source: current.key,
+            passage: true,
+            ...(current.at ? { at: current.at } : {})
+          },
+          ...(sendNow ? { sendNow: true } : { quiet: true })
+        })
+      )
+      window.getSelection()?.removeAllRanges()
+      setSelectionReply(null)
+    },
+    [author, onQuote]
+  )
+
   const onContextMenu = (e: React.MouseEvent) => {
+    setSelectionReply(null)
     const selected = replySelection()
     const item = selected && state.items.find(i => i.key === selected.key)
     if (selected && item && (item.kind === 'cron' || item.kind === 'result' || (item.kind === 'assistant' && !item.streaming))) {
@@ -2542,12 +2891,37 @@ export function Transcript({
       <FoldChat.Provider value={foldChatKey(profile, chatId)}>
       <PictureGallery.Provider value={pictureGallery}>
       {pins && barPins.length ? <PinnedReplyBar pins={barPins} jump={jumpToPin} onUnpin={pins.unpin} onLabel={pins.label} onShowAll={pins.showAll} /> : null}
-      <div className="transcript" ref={scroller} aria-live="polite" onContextMenu={onContextMenu}>
+      <ReplyAnnouncer
+        state={state}
+        chat={`${profile ?? ''}\n${chatId ?? ''}`}
+        loading={loading}
+        author={author}
+        whole={display.readWholeReplies}
+        waits={requests.length > 0}
+        lapsed={expired.length}
+        inCall={inCall}
+        silent={reply => repliesToTeammates.has(reply.key)}
+      />
+      {/* No live region: a reply streams in here in fragments, with its tools' raw details (replyAnnouncer.ts says it once). */}
+      <div
+        className="transcript"
+        ref={scroller}
+        onMouseDown={e => {
+          if (e.button !== 0 || !onQuote) return
+          selectingRef.current = true
+          if (selectionTimer.current) {
+            clearTimeout(selectionTimer.current)
+            selectionTimer.current = null
+          }
+          if (selectionReplyRef.current && !selectionReplyRef.current.open) setSelectionReply(null)
+        }}
+        onContextMenu={onContextMenu}
+      >
         <div className="transcript-inner" ref={transcriptInner}>
           {quoteDesk && quoteMarks.length ? <QuoteMarks marks={quoteMarks} scroller={scroller} inner={transcriptInner} rows={drawn} onEdit={n => quoteDesk.edit(n)} /> : null}
           {loadingOlder && drawnWindow.start === 0 ? <div className="notice">{t('Loading earlier messages…')}</div> : null}
-          {loading ? <div className="notice">{t('Loading…')}</div> : null}
-          {error ? <div className="notice error">{error}</div> : null}
+          {loading && shown.length === 0 ? <div className="notice">{t('Loading…')}</div> : null}
+          {error ? <div className="notice error" role="alert">{error}</div> : null}
           {!loading && !error && shown.length === 0 ? (
             <div className="welcome">
               <h2>{t('What can Hermes do for you?')}</h2>
@@ -2584,14 +2958,16 @@ export function Transcript({
             // else the running step or thought, Thinking… before the first one and Working… between them, with
             // how long the turn has run, so a long step never reads as a hung chat (issue 1456). Its words
             // and orb are the Bots line's (liveDoing, orbForDoing), so the two never disagree.
-            <div className={!state.status && lineDrawn ? 'status-line echoes' : 'status-line'} role="status">
+            <div className={!state.status && lineDrawn ? 'status-line echoes' : 'status-line'}>
               <Orb state={orbForDoing(liveDoing(state.items, state.status))} />
               {liveDoing(state.items, state.status) ?? t('Working…')}
               {turnStarted !== null ? <Elapsed since={turnStarted} face="clock" /> : null}
+              {lineBar ? <StepBar bar={lineBar} /> : null}
             </div>
           ) : null}
         </div>
-        <JumpToLatest scroller={scroller} onJump={() => {
+        {/* A running turn's line and a waiting question speak for themselves. By chat, so a mark never fades out over the next one. */}
+        <JumpToLatest key={chatId} scroller={scroller} checking={checking && shown.length > 0 && !state.running && requests.length === 0} onJump={() => {
             // Back to the latest: a jump's hold is over, a pin still being read for gives way, and replies are followed again.
             dropReveals.current()
             jumpUntil.current = 0
@@ -2600,6 +2976,21 @@ export function Transcript({
         />
       </div>
       {selectionMenu ? <SelectionMenu at={selectionMenu} items={selectionItems(selectionMenu)} onClose={closeSelectionMenu} /> : null}
+      {selectionReply && !selectionMenu && onQuote ? (
+        <SelectionQuickReply
+          key={`${selectionReply.key}-${selectionReply.at ?? 0}-${selectionReply.text}`}
+          author={author}
+          text={selectionReply.text}
+          rect={selectionReply.rect}
+          open={selectionReply.open}
+          sendState={quoteSendState}
+          boundsEl={scroller}
+          onOpen={() => setSelectionReply(current => (current ? { ...current, open: true } : null))}
+          onAdd={comment => submitSelectionReply(comment, false)}
+          onSend={comment => submitSelectionReply(comment, true)}
+          onClose={closeSelectionReply}
+        />
+      ) : null}
       </PictureGallery.Provider>
       </FoldChat.Provider>
       </DirectivePlace.Provider>

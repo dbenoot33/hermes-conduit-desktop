@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { gateway } from '../gateway'
-import { WORK, botDoing, parseWork, readWork, sameWork, workPath, type WorkItem, type WorkSnapshot } from './work'
+import { WORK, botDoing, onWorkLimits, parseWork, readWork, sameWork, workPath, type WorkCapacity, type WorkItem, type WorkSnapshot } from './work'
+import { chatsOpened } from './chatOpens'
 import { everyWhileVisible, readOnChanges } from './visibility'
 import { dashboardHost } from './dashboardProfile'
 import { workChats, type WorkChat } from './workSide'
@@ -19,6 +20,8 @@ export function useWork(profile: string | undefined, connected: boolean, live: b
   const [loaded, setLoaded] = useState<{ bot: string; snapshot: WorkSnapshot } | null>(null)
   const [failed, setFailed] = useState<{ bot: string; error: string } | null>(null)
   const generation = useRef(0)
+  /** Bumped when its limit changed: a read asked before that says nothing current. */
+  const limits = useRef(0)
   const bot = profile ?? 'default'
   const snapshot = enabled && loaded?.bot === bot ? loaded.snapshot : null
   const error = failed?.bot === bot ? failed.error : null
@@ -26,14 +29,18 @@ export function useWork(profile: string | undefined, connected: boolean, live: b
   /** Reads the work again; answers what it read, or null when it read nothing current (a failure, or another bot since). */
   const load = useCallback(async (): Promise<WorkSnapshot | null> => {
     const mine = generation.current
+    let limit = limits.current
     try {
-      const answer = parseWork(await readGatewayWork(workPath(WORK, bot)))
+      await chatsOpened()
       if (generation.current !== mine) return null
+      limit = limits.current
+      const answer = parseWork(await readGatewayWork(workPath(WORK, bot)))
+      if (generation.current !== mine || limits.current !== limit) return null
       setLoaded({ bot, snapshot: answer })
       setFailed(null)
       return answer
     } catch (e) {
-      if (generation.current !== mine) return null
+      if (generation.current !== mine || limits.current !== limit) return null
       // An older plugin, or none: no Work panel, rather than an error.
       if ((e as { code?: unknown }).code === 404) {
         setLoaded(null)
@@ -65,6 +72,17 @@ export function useWork(profile: string | undefined, connected: boolean, live: b
     // Only while the window shows; showing it again reads at once.
     return everyWhileVisible(() => void load(), 6000)
   }, [connected, enabled, live, load])
+
+  // Edit Bot can be open beside it: the old number goes at once, and the new one is asked for.
+  useEffect(() => {
+    if (!connected || !enabled) return
+    return onWorkLimits((host, changed) => {
+      if (host !== dashboardHost() || changed !== bot) return
+      limits.current += 1
+      setLoaded(current => (current?.bot === bot && current.snapshot.capacity ? { bot, snapshot: { ...current.snapshot, capacity: null } } : current))
+      void load()
+    })
+  }, [bot, connected, enabled, load])
 
   // The first page of the bot's Resolved list, read when a reply's card or
   // ref names work its open list doesn't (the phone's resolvedLists), and
@@ -120,6 +138,10 @@ export function useWork(profile: string | undefined, connected: boolean, live: b
  */
 export interface BotWork {
   working: number
+  /** How many wait on their own jobs (plugin 0.350.0+). */
+  waiting?: number | null
+  /** How many more it could start, as its last read said; null once a read since failed. */
+  capacity?: WorkCapacity | null
   needsYou: number
   /** What it's doing now (botDoing), shown under its name while it works. */
   doing?: string | null
@@ -128,6 +150,9 @@ export interface BotWork {
   /** The chats of every workstream it ever had, resolved ones too. */
   sessions?: readonly string[]
 }
+
+/** Whether a bot's work changes by itself: it works, or waits on something that starts it again. */
+const goesOn = (work: Pick<BotWork, 'working' | 'waiting'> | undefined) => !!work && (work.working > 0 || (work.waiting ?? 0) > 0)
 
 /** How often the Bots list reads work again while a bot works, for the step it's on. */
 export const DOING_POLL_MS = 5000
@@ -142,6 +167,8 @@ export function useWorkSessions(profiles: string[], connected: boolean): { sessi
     let live = true
     const last = new Map<string, WorkSnapshot>()
     const failures = new Map<string, number>()
+    /** How often each bot's limit changed: a read asked before the last change doesn't know how many are free. */
+    const limits = new Map<string, number>()
     let reading = false
     let refreshRosterAgain = false
     let poll: (() => void) | null = null
@@ -153,20 +180,24 @@ export function useWorkSessions(profiles: string[], connected: boolean): { sessi
         refreshRosterAgain ||= all
         return
       }
-      const targets = all ? profiles : profiles.filter(profile => (last.get(profile)?.working ?? 0) > 0)
+      // One that waits goes on with no event of its own, so it's read on as one that works.
+      const targets = all ? profiles : profiles.filter(profile => goesOn(last.get(profile)))
       if (!targets.length) return
       reading = true
       try {
         let next = 0
         const readNext = async () => {
           while (live && next < targets.length) {
+            await chatsOpened()
+            if (!live) return
             const profile = targets[next++]!
+            const limit = limits.get(profile)
             const answer = await readGatewayWork(workPath(WORK, profile))
               .then(answer => parseWork(answer))
               .catch(() => null)
             if (!live) return
             if (answer) {
-              last.set(profile, answer)
+              last.set(profile, limits.get(profile) === limit ? answer : { ...answer, capacity: null })
               failures.delete(profile)
             } else {
               // A failed read keeps what that bot last said, so one plugin hiccup neither drops its row's step nor stops the poll;
@@ -174,11 +205,13 @@ export function useWorkSessions(profiles: string[], connected: boolean): { sessi
               // A bot this read skipped isn't aged.
               const failed = (failures.get(profile) ?? 0) + 1
               failures.set(profile, failed)
+              const kept = last.get(profile)
               if (failed >= STAND_IN_READS) last.delete(profile)
+              else if (kept?.capacity) last.set(profile, { ...kept, capacity: null }) // how many are free is only as good as its read
             }
           }
         }
-        // Don't compete with a chat open by starting a full fleet's work reads at once.
+        // Two at a time, each behind a chat that's opening: a fleet's work reads never compete with it.
         await Promise.all(targets.length === 1 ? [readNext()] : [readNext(), readNext()])
         if (!live) return
         const byBot = new Map<string, BotWork>()
@@ -186,13 +219,13 @@ export function useWorkSessions(profiles: string[], connected: boolean): { sessi
         for (const profile of profiles) {
           const answer = last.get(profile)
           if (!answer) continue
-          byBot.set(profile, { working: answer.working, needsYou: answer.needsYou, doing: botDoing(answer), chats: workChats(answer.items), sessions: answer.sessionIds })
+          byBot.set(profile, { working: answer.working, waiting: answer.waiting, capacity: answer.capacity, needsYou: answer.needsYou, doing: botDoing(answer), chats: workChats(answer.items), sessions: answer.sessionIds })
           for (const id of answer.sessionIds) sessions.add(id)
         }
         // The same answer keeps the same state, so the Chats list and Bots home don't redraw for nothing (desktop#199).
         setState(current => (sameWork(current, sessions, byBot) ? current : { sessions, byBot }))
         // While any bot works, read the working ones every few seconds, so each row follows the step it's on.
-        const busy = [...byBot.values()].some(work => work.working > 0)
+        const busy = [...byBot.values()].some(goesOn)
         if (busy && !poll) {
           ticks = 0
           // Refresh active steps at full speed; periodically discover changes without an event.
@@ -218,9 +251,22 @@ export function useWorkSessions(profiles: string[], connected: boolean): { sessi
     const off = window.conduit.onEvent(event => {
       if (event.type === 'sessions.changed' || event.type === 'message.complete') changes.changed()
     })
+    // A bot with nothing going isn't read on a timer, so its number would stay (hermes-conduit issue 5468).
+    const offLimits = onWorkLimits((host, bot) => {
+      if (host !== dashboardHost() || !profiles.includes(bot)) return
+      limits.set(bot, (limits.get(bot) ?? 0) + 1)
+      const kept = last.get(bot)
+      if (kept) last.set(bot, { ...kept, capacity: null })
+      setState(current => {
+        const shown = current.byBot.get(bot)
+        return shown?.capacity ? { ...current, byBot: new Map(current.byBot).set(bot, { ...shown, capacity: null }) } : current
+      })
+      void read(true)
+    })
     return () => {
       live = false
       off()
+      offLimits()
       poll?.()
       changes.stop()
     }

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { t } from '@shared/i18n'
 import { groupModels, listedProviderRow, offeredLevels, reasoningLabel, reasoningWord, shownLevels, typedModelId, typedModelProviders, type ModelProviderRow } from '../state/models'
 import { ModelCard, PickRow, ProviderHeader, QuickPickTiles, ReasoningSteps, TypedIdRow } from './ModelSheet'
-import { isPinned, pinnedRows, recentRows } from '../state/modelQuickPicks'
+import { isPinned, pinnedRows, recentRows, type ModelPick } from '../state/modelQuickPicks'
 import { chooserLines, chooserListed, chooserPick, chooserValue, providerStartsOpen } from '../state/modelChooser'
 import { useModelQuickPicks, useModelVisibility } from './ModelOptions'
 import { modelHidden, visibleProviders } from '../state/modelVisibility'
@@ -25,6 +25,15 @@ interface Props {
   className?: string
   /** The setting's reasoning, set in the page's top card with its own levels and inherit choice. */
   reasoning?: ChooserReasoning
+  /** Models that suit this setting, over the rest, under their own names. */
+  recommended?: ChooserSuggestion[]
+  /** Open from the start, telling this so: something else led here to pick. */
+  onStartsOpen?: () => void
+}
+
+export interface ChooserSuggestion {
+  title: string
+  picks: ModelPick[]
 }
 
 export interface ChooserReasoning {
@@ -48,9 +57,13 @@ export interface ChooserReasoning {
  * Model panel; the pick stays on top marked Hidden, and search finds hidden
  * models marked Hidden, so a setting can still be put on one.
  */
-export function ModelChooser({ value, onChange, providers, defaultLabel, emptyLabel, label, disabled, className, reasoning }: Props) {
-  const [open, setOpen] = useState(false)
-  const lines = chooserLines(value, providers, defaultLabel ?? emptyLabel ?? t('Not set'))
+export function ModelChooser({ value, onChange, providers, defaultLabel, emptyLabel, label, disabled, className, reasoning, recommended, onStartsOpen }: Props) {
+  const [open, setOpen] = useState(!!onStartsOpen)
+  const { visibility } = useModelVisibility()
+  useEffect(() => onStartsOpen?.(), [])
+  const lines = chooserLines(value, providers, defaultLabel ?? emptyLabel ?? t('Not set'), visibility)
+  // The tooltip keeps the model's id, whatever name the row shows.
+  const id = chooserPick(value).model
   const detail = [lines.detail, reasoningLabel(reasoning?.value)].filter(Boolean).join(' · ')
   return (
     <>
@@ -62,7 +75,7 @@ export function ModelChooser({ value, onChange, providers, defaultLabel, emptyLa
         disabled={disabled}
         onClick={() => setOpen(true)}
       >
-        <span className="model-chooser-title" title={lines.title}>
+        <span className="model-chooser-title" title={id || lines.title}>
           {lines.title}
         </span>
         {detail ? (
@@ -80,6 +93,7 @@ export function ModelChooser({ value, onChange, providers, defaultLabel, emptyLa
           emptyLabel={emptyLabel}
           label={label}
           reasoning={reasoning}
+          recommended={recommended}
           onClose={() => setOpen(false)}
           onPick={next => {
             // A save still running takes no second pick: two writes could land out of order.
@@ -101,6 +115,7 @@ function ModelChooserPage({
   emptyLabel,
   label,
   reasoning,
+  recommended,
   onClose,
   onPick
 }: {
@@ -110,6 +125,7 @@ function ModelChooserPage({
   emptyLabel?: string
   label: string
   reasoning?: ChooserReasoning
+  recommended?: ChooserSuggestion[]
   onClose: () => void
   onPick: (value: string) => void
 }) {
@@ -154,10 +170,11 @@ function ModelChooserPage({
     highlighted.current?.scrollIntoView({ block: 'nearest' })
   }, [highlight])
   const pinned = searching ? [] : pinnedRows(quick.picks, shownProviders)
+  const suggested = searching ? [] : (recommended ?? []).filter(group => group.picks.length)
   const recent = searching ? [] : recentRows(quick.picks, shownProviders, current)
   const typedId = typedModelId(query)
   const typedProviders = typedId && providers ? typedModelProviders(providers, typedId, current?.provider) : []
-  const lines = chooserLines(value, providers, defaultLabel ?? emptyLabel ?? t('Not set'))
+  const lines = chooserLines(value, providers, defaultLabel ?? emptyLabel ?? t('Not set'), visibility)
 
   function row(model: string, provider: string, withProvider: boolean, index?: number, tile?: boolean) {
     const v = chooserValue(provider, model)
@@ -168,6 +185,7 @@ function ModelChooserPage({
         model={model}
         provider={provider}
         providers={providers}
+        visibility={visibility}
         withProvider={withProvider}
         on={v === value}
         highlighted={lit}
@@ -191,16 +209,17 @@ function ModelChooserPage({
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="model-picker model-sheet model-chooser" role="dialog" aria-label={label}>
+      <div className="model-picker model-sheet model-chooser" role="dialog" aria-modal="true" aria-label={label}>
         {editing ? (
           <ModelVisibilityEditor providers={providers} openProvider={current?.provider} onDone={() => setEditing(false)} />
         ) : (
           <>
             <ModelCard
               title={label}
-              model={lines.title}
+              model={current?.model || lines.title}
               provider={current?.model ? current.provider : null}
               providers={providers}
+              visibility={visibility}
               note={value && !chooserListed(value, listed) ? t('Saved') : current?.model && modelHidden(visibility, current.provider, current.model) ? t('Hidden') : undefined}
               actions={
                 <>
@@ -259,6 +278,17 @@ function ModelChooserPage({
                 </>
               ) : (
                 <>
+                  {suggested.length ? (
+                    <section className="model-group-card model-suggested" aria-label={t('Recommended')}>
+                      <h3>{t('Recommended')}</h3>
+                      {suggested.map(group => (
+                        <div key={group.title} role="group" aria-label={group.title}>
+                          <p className="meta">{group.title}</p>
+                          {group.picks.map(p => row(p.model, p.provider, true))}
+                        </div>
+                      ))}
+                    </section>
+                  ) : null}
                   {pinned.length || recent.length ? (
                     <QuickPickTiles>
                       {pinned.map(p => row(p.model, p.provider, true, undefined, true))}

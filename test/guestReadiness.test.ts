@@ -18,6 +18,8 @@ const target = (read: (method: string, path: string, body?: unknown) => unknown,
   ownerClient(host, (async (method: string, path: string, body?: unknown) => read(method, path, body)) as Parameters<typeof ownerClient>[1], caps ?? undefined)
 const ownerPath = '../src/renderer/src/components/OwnerGuests.tsx'
 const mounted: (() => void)[] = []
+/** The setup checks asked for; the sheet also reads the bots' Live calls setting. */
+const setupReads = (read: { mock: { calls: unknown[][] } }) => read.mock.calls.map(c => String(c[1])).filter(path => path.startsWith(SETUP_PATH))
 afterEach(() => { for (const close of mounted.splice(0)) close() })
 
 async function show(client: OwnerClient, guest?: typeof row, edit = false, reload?: () => Promise<void>) {
@@ -103,7 +105,7 @@ describe('owner readiness', () => {
     read.mockClear()
     offline = true
     await click('button[type=submit]')
-    expect(read.mock.calls.map(c => c[1])).toEqual([`${SETUP_PATH}?profile=mei`, SETUP_PATH])
+    expect(setupReads(read)).toEqual([`${SETUP_PATH}?profile=mei`, SETUP_PATH])
     expect(submit().disabled).toBe(true)
     expect(invite).not.toHaveBeenCalled()
     await click('form .link-row button.danger', 1)
@@ -230,7 +232,7 @@ describe('owner readiness', () => {
     read.mockClear()
     available = false
     await click('input[role=switch]', 1)
-    expect(read.mock.calls.map(c => c[1])).toEqual([`${SETUP_PATH}?profile=mei`])
+    expect(setupReads(read)).toEqual([`${SETUP_PATH}?profile=mei`])
     expect(shared).toEqual(['default'])
     expect(document.body.textContent).toContain('YOLO mode is on')
     available = true
@@ -240,7 +242,7 @@ describe('owner readiness', () => {
     expect(shared).toEqual(['default', 'mei'])
     await click('input[role=switch]')
     expect(shared).toEqual(['mei'])
-    expect(read.mock.calls.map(c => c[0])).toEqual(['GET', 'PATCH', 'PATCH'])
+    expect(read.mock.calls.filter(c => !String(c[1]).includes('/guests/live')).map(c => c[0])).toEqual(['GET', 'PATCH', 'PATCH'])
   })
 
   it('clears a stale submit-time check failure when a later check succeeds, but keeps an invite refusal', async () => {

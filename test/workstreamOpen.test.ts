@@ -17,7 +17,6 @@ const page = (from: number, count: number): HistoryRow[] => Array.from({ length:
 let paths: string[] = []
 let resumes: Record<string, unknown>[] = []
 let pageRows: HistoryRow[] = []
-let resumeRows: HistoryRow[] = []
 let releaseResume: (() => void) | null = null
 
 beforeEach(() => {
@@ -27,13 +26,12 @@ beforeEach(() => {
   paths = []
   resumes = []
   pageRows = []
-  resumeRows = []
   releaseResume = null
   ;(window as unknown as { conduit: unknown }).conduit = {
     rpcOutcome: (method: string, params: Record<string, unknown>) => {
       if (method !== 'session.resume') return Promise.resolve({ ok: true, result: {} })
       resumes.push(params)
-      const answer = { ok: true, result: { session_id: 'live-w1', stored_session_id: 'w1', messages: resumeRows } }
+      const answer = { ok: true, result: { session_id: 'live-w1', stored_session_id: 'w1', messages: [], messages_omitted: true } }
       // The resume is held until the test lets it go, to see what the chat draws meanwhile.
       return new Promise(resolve => {
         releaseResume = () => resolve(answer)
@@ -57,16 +55,17 @@ function mount(storedId: string) {
 }
 
 describe('a workstream chat opened for the first time', () => {
-  it('draws the page its open read while the whole resume runs, then the resume', async () => {
+  it('draws the page its open read while its session is still on its way', async () => {
     pageRows = page(1, 6)
-    resumeRows = page(1, 7)
     const hook = mount('w1')
     await settle()
-    expect(resumes.map(r => r.omit_messages === true)).toEqual([false])
+    expect(resumes.map(r => r.omit_messages === true)).toEqual([true])
     expect(words(hook.result().transcript)).toEqual(page(1, 6).map(r => r.content))
+    expect(hook.result().loading).toBe(true)
     releaseResume!()
     await settle()
-    expect(words(hook.result().transcript)).toEqual(page(1, 7).map(r => r.content))
+    expect(words(hook.result().transcript)).toEqual(page(1, 6).map(r => r.content))
+    expect(hook.result().chat.liveId).toBe('live-w1')
     hook.unmount()
   })
 })
@@ -110,7 +109,7 @@ describe('a chat left mid-turn', () => {
 })
 
 describe('a workstream card read ahead', () => {
-  it('keeps its chat’s page and length, so the open draws it at once and resumes whole without reading it again', async () => {
+  it('keeps its chat’s page and length, so the open draws it at once and then what the chat has now', async () => {
     pageRows = page(1, 6)
     readChatAhead('w1', undefined)
     await settle()
@@ -118,15 +117,24 @@ describe('a workstream card read ahead', () => {
     expect(knownChatLength('w1')).toBe(6)
     expect(hasKeptTranscript('w1', undefined)).toBe(true)
 
-    resumeRows = page(1, 7)
+    pageRows = page(1, 7)
     const hook = mount('w1')
     expect(words(hook.result().transcript)).toEqual(page(1, 6).map(r => r.content))
     await settle()
-    expect(paths.length).toBe(1)
-    expect(resumes.map(r => r.omit_messages === true)).toEqual([false])
+    expect(words(hook.result().transcript)).toEqual(page(1, 7).map(r => r.content))
     releaseResume!()
     await settle()
     expect(words(hook.result().transcript)).toEqual(page(1, 7).map(r => r.content))
+    hook.unmount()
+  })
+
+  it('is read once when the click comes while the read is still out', async () => {
+    pageRows = page(1, 6)
+    readChatAhead('w1', undefined)
+    const hook = mount('w1')
+    await settle()
+    expect(paths.length).toBe(1)
+    expect(words(hook.result().transcript)).toEqual(page(1, 6).map(r => r.content))
     hook.unmount()
   })
 

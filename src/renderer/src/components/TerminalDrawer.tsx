@@ -29,6 +29,8 @@ import { BotCommands } from './BenchTimeline'
 import { PaneAway } from './KeptPane'
 import { joined, layout, leaves, prunePane, readOrder, replacePane, saveOrder, terminalScope, type Pane, type Axis, type Box } from '../state/terminalPanes'
 import { endTerminal, isTerminalEnding, subscribeTerminalEnds, takeTerminalEndRefusal, terminalEndKey } from '../state/terminalEnds'
+import { TerminalSessions } from './TerminalSessions'
+import { readSessions, saveSessions, updateSession, removeSession, singleLine, type SessionAction, type Sessions } from '../state/terminalSessions'
 import { TerminalTabs } from './TerminalTabs'
 import { TerminalDivider } from './TerminalDivider'
 import { TabStrip } from './TabStrip'
@@ -51,6 +53,8 @@ type Listed = { available: boolean; reason: string | null; terminals: TerminalRo
 export function TerminalDrawer({
   root,
   hostKey,
+  account,
+  windowChoices,
   profile,
   onFold,
   folded,
@@ -62,6 +66,9 @@ export function TerminalDrawer({
 }: {
   root: string
   hostKey?: string | null
+  /** The user name signed in with: the shells and commands kept for a folder are that account's. */
+  account?: string
+  windowChoices?: Map<string, string>
   profile?: string
   /** Folds the drawer to its tab row (its terminals keep running). */
   onFold: () => void
@@ -89,8 +96,32 @@ export function TerminalDrawer({
   const [clients] = useState(() => new Map<string, Terminal>())
   // Rows whose socket is open now; paging a fullscreen program needs one.
   const liveSockets = useRef(new Set<string>())
-  const scope = terminalScope(hostKey, profile, root)
-  const [order, setOrder] = useState(() => readOrder(scope))
+  const scope = terminalScope(hostKey, profile, root, account)
+  const orderScope = terminalScope(hostKey, profile, root)
+  const [sessions, setSessions] = useState(() => readSessions(scope))
+  const [connected] = useState(() => new Map<string, (text: string) => boolean>())
+  const saved = useRef({ sessions, windowChoices })
+  saved.current = { sessions, windowChoices }
+  const updateSessions = (update: (current: Sessions) => Sessions) => {
+    if (!drawer.current) return
+    // Keep this window's live views independent of other windows' visibility.
+    setSessions(update)
+    saveSessions(scope, update)
+  }
+  const selection = useRef(0)
+  const rememberChoice = (id: string) => {
+    if (!windowChoices || !scope || windowChoices.get(scope) === id) return
+    windowChoices.delete(scope)
+    windowChoices.set(scope, id)
+    if (windowChoices.size > 30) windowChoices.delete(windowChoices.keys().next().value!)
+  }
+  const change = (id: string, action: SessionAction) => {
+    if (action === 'visit') rememberChoice(id)
+    else if ((action === 'hide' || action === 'close') && scope && windowChoices?.get(scope) === id) windowChoices.delete(scope)
+    selection.current++
+    updateSessions(current => updateSession(current, id, action))
+  }
+  const [order, setOrder] = useState(() => readOrder(orderScope))
   const [splits, setGroups] = useState<Pane[]>([])
   const [zoomed, setZoomed] = useState(false)
   const [font, setFont] = useState(12.5)
@@ -114,9 +145,26 @@ export function TerminalDrawer({
       const list = parseList(await http('GET', listPath(root, profile)))
       if (request !== revision.current) return
       for (const [key, at] of endedKeys.current) if (at < request) endedKeys.current.delete(key)
+      list.available = list.available && list.enabled
+      if (!list.available) list.terminals = []
+      const seen = new Set<string>()
+      const ambiguous = new Set<string>()
+      for (const { id } of list.terminals) {
+        if (seen.has(id)) ambiguous.add(id)
+        seen.add(id)
+      }
+      // The host lists one folder, by its real path: through a link, or with a
+      // slash at its end, that isn't the path asked for.
+      const folders = new Set(list.terminals.map(row => row.root))
+      list.terminals = list.terminals.filter(row => (folders.size === 1 || row.root === root) && !ambiguous.has(row.id))
       setListed(list)
       setReadFailed(null)
-      setActive(current => current ?? list.terminals.at(-1)?.id ?? null)
+      const ids = list.terminals.filter(row => !row.exited).map(row => row.id)
+      const { recent, hidden, closed } = saved.current.sessions
+      const choice = scope && saved.current.windowChoices?.get(scope)
+      const visible = (id: string) => ids.includes(id) && !hidden.includes(id) && !closed.includes(id)
+      const last = choice && visible(choice) ? choice : recent.find(visible)
+      setActive(current => current ?? last ?? ids.at(-1) ?? null)
     } catch (e) {
       if (request !== revision.current) return
       // An older plugin has no terminals route: that stays until the plugin is updated.
@@ -131,11 +179,13 @@ export function TerminalDrawer({
       setListed(current => (current !== 'loading' && !('error' in current) ? current : { error: why, retry: true }))
       setReadFailed(why)
     }
-  }, [root, profile, http])
+  }, [root, profile, http, scope])
   useEffect(() => {
     if (!shells) return
     setListed('loading')
     void read()
+    // A late reply from this drawer must not change a later visit.
+    return () => { revision.current++ }
   }, [read, shells])
   // A drawer mounted for another chat's folder starts on its shell, whatever the chat before it was showing.
   const seenBotTurn = useRef(botTurn)
@@ -188,18 +238,24 @@ export function TerminalDrawer({
   const start = async (axis?: Axis) => {
     if (writing.current || !available) return
     writing.current = true
-    revision.current++
+    const request = ++revision.current
+    const selectionAtStart = selection.current
     setStarting(true)
     setFailed(null)
     try {
       const answer = (await http('POST', createPath(profile), { root, cols: 100, rows: 24 })) as { terminal?: unknown }
+      if (request !== revision.current) return
       const row = parseRow(answer?.terminal)
       if (!row) throw new Error(t("The terminal didn't start."))
       setListed(current => (current !== 'loading' && !('error' in current) ? { ...current, terminals: [...current.terminals, row] } : current))
       // Beside the pane shown when the shell came back, not the one shown at the click.
       const beside = shownRef.current
       if (axis && beside) setGroups(groups => joined(groups, beside, axis, row.id))
+      // Keep the new tab or split, but don't redirect typing if the user
+      // returned to a pane while the host was starting the shell.
+      if (code && beside && selection.current !== selectionAtStart) return
       setZoomed(false)
+      if (code) change(row.id, 'visit')
       setActive(row.id)
       setBotSelected(false)
       if (folded) onFold()
@@ -251,6 +307,7 @@ export function TerminalDrawer({
     }
     if (!result.ok) return
     endedKeys.current.set(key, revision.current)
+    updateSessions(current => removeSession(current, row.id))
     gone(row.id)
     void read()
   }
@@ -258,21 +315,24 @@ export function TerminalDrawer({
     setListed(current =>
       current !== 'loading' && !('error' in current) ? { ...current, terminals: current.terminals.map(r => (r.id === id ? { ...r, exited: true, exitCode: code } : r)) } : current
     )
-  const gone = (id: string) =>
+  const gone = (id: string) => {
     setListed(current => (current !== 'loading' && !('error' in current) ? { ...current, terminals: current.terminals.filter(r => r.id !== id) } : current))
+  }
 
   const listedRows = listed !== 'loading' && !('error' in listed) ? listed.terminals : []
   rowsRef.current = listedRows
-  const all = listedRows.filter(row => closing.current === row.id ||
+  const rows = listedRows.filter(row => closing.current === row.id ||
     (!isTerminalEnding(endKey(row.id)) && !endedKeys.current.has(endKey(row.id))))
+  const all = code ? rows.filter(row =>
+    !sessions.hidden.includes(row.id) && !sessions.closed.includes(row.id)) : rows
   // Collapse orphaned branches when a shell exits the list. Always resize
   // against this same normalized tree so divider identities remain valid.
   const groups = useMemo(() => {
     if (listed === 'loading' || 'error' in listed) return splits
-    const ids = listed.terminals.map(row => row.id)
+    const ids = all.map(row => row.id)
     const live = splits.map(group => prunePane(group, ids)).filter((item): item is Pane => !!item && typeof item !== 'string')
     return live.length === splits.length && live.every((item, i) => item === splits[i]) ? splits : live
-  }, [splits, listed])
+  }, [splits, listed, all])
   useEffect(() => {
     if (groups !== splits) setGroups(groups)
   }, [groups, splits])
@@ -292,13 +352,58 @@ export function TerminalDrawer({
   const onBot = shownId === BOT_TAB
   const shownRef = useRef(shownId)
   shownRef.current = shownId
+  // Count actual interaction with the default pane, never automatic fallback focus.
+  const remember = (visit = true) => {
+    if (!code || !shownId) return
+    // Even an already-recent pane takes precedence over a pending resume.
+    if (visit && sessions.recent[0] !== shownId) change(shownId, 'visit')
+    else {
+      if (visit) rememberChoice(shownId)
+      selection.current++
+    }
+  }
+  const visitPane = (event: { target: EventTarget }) => {
+    if (event.target instanceof Element && event.target.closest('.bench-terminal.focused')) remember()
+  }
   const group = code && shownId ? groups.find(item => leaves(item).includes(shownId)) : undefined
   const panes = group ? leaves(group) : shownId ? [shownId] : []
   const geometry = layout((!zoomed && group) || shownId || '')
   const pick = (id: string) => {
+    if (code) change(id, 'visit')
     if (!panes.includes(id)) setZoomed(false)
     setActive(id)
     if (id !== shownId) setBotSelected(false)
+  }
+  const resume = async (id: string) => {
+    if (writing.current) return
+    // Resume validates one choice. Publishing this GET as a drawer refresh
+    // could attach and focus an unrelated new shell even when the choice failed.
+    const request = ++revision.current
+    const token = ++selection.current
+    const previous = shownRef.current
+    const current = () => request === revision.current && token === selection.current &&
+      previous === shownRef.current && saved.current.windowChoices === windowChoices
+    try {
+      const list = parseList(await http('GET', listPath(root, profile)))
+      if (!current()) return
+      if (!list.available || !list.enabled) {
+        setFailed(list.reason ?? t('Terminals aren’t available on this Hermes.'))
+        return
+      }
+      const matches = list.terminals.filter(row => row.id === id)
+      const known = rowsRef.current.find(row => row.id === id && !row.exited)
+      const key = endKey(id)
+      if (matches.length !== 1 || !known || matches[0].root !== known.root || matches[0].exited || isTerminalEnding(key) || endedKeys.current.has(key)) {
+        setFailed(t('This terminal is no longer running.'))
+        return
+      }
+    } catch (e) {
+      if (current()) setFailed(t('Couldn’t read the terminals: {reason}', { reason: message(e) }))
+      return
+    }
+    setFailed(null)
+    pick(id)
+    if (previous === id) clients.get(id)?.focus()
   }
   const detach = (id: string) => {
     setGroups(existing => existing.map(item => prunePane(item, leaves(item).filter(leaf => leaf !== id)))
@@ -307,11 +412,28 @@ export function TerminalDrawer({
   }
 
   return (
-    <section ref={drawer} className={`bench-drawer${folded ? ' folded' : ''}`} aria-label={t('Terminals')}>
+    <section onKeyDownCapture={e => {
+      if (e.target instanceof Element && e.target.closest('.bench-terminal')) remember(!e.metaKey && !e.ctrlKey && !e.altKey)
+    }} onPointerDownCapture={visitPane} onPasteCapture={visitPane} onWheelCapture={e => {
+      // Reading scrollback supersedes Resume without changing the last-used pane.
+      if (e.target instanceof Element && e.target.closest('.bench-terminal')) remember(false)
+    }} ref={drawer} className={`bench-drawer${folded ? ' folded' : ''}`} aria-label={t('Terminals')}>
+      {code && (available || readFailed !== null) && <TerminalSessions available={available} start={() => void start()} key={scope} rows={rows} scope={scope} sessions={sessions} change={change}
+        resume={id => void resume(id)} refresh={() => void read()} busy={changing || starting}
+        active={shownId} connection={windowChoices} connected={connected} onInserted={() => {
+          // xterm.paste bypasses DOM paste events. Keep subsequent typing on the shortcut target.
+          remember()
+          if (shownId) clients.get(shownId)?.focus()
+        }} />}
       {code ? shownId && <TerminalTabs rows={terminals} active={shownId} panes={panes} zoomed={zoomed}
         font={font} busy={changing || starting} available={available} drawer={drawer} clients={clients}
         connected={id => liveSockets.current.has(id)}
-        pick={pick} order={next => { setOrder(next); saveOrder(scope, next) }}
+        local={(id, action) => {
+          change(id, action)
+          if (all.length === 1) drawer.current?.querySelector<HTMLButtonElement>('.terminal-sessions button')?.focus()
+          else if (shownId && id !== shownId) clients.get(shownId)?.focus()
+        }}
+        pick={pick} order={next => { setOrder(next); saveOrder(orderScope, next) }}
         rename={rename} close={row => void close(row)} start={axis => void start(axis)}
         detach={() => detach(shownId)} zoom={() => setZoomed(value => !value)}
         resize={value => setFont(Math.max(9, Math.min(32, value)))} /> : <TabStrip<typeof BOT_TAB | TerminalRow>
@@ -370,7 +492,7 @@ export function TerminalDrawer({
           <div className="bench-note">{listed.reason ?? t('Terminals aren’t available on this Hermes.')}</div>
         ) : !terminals.length ? (
           <div className="bench-empty small">
-            <p className="meta">{t('A terminal here is a shell on the Hermes host, in this chat’s folder. It keeps running while CollaborativeIA is closed.')}</p>
+            <p className="meta">{t('A shell can outlive CollaborativeIA. A Hermes restart can end it.')}</p>
             <button className="primary" disabled={starting} onClick={() => void start()}>
               {t('New Terminal')}
             </button>
@@ -378,10 +500,10 @@ export function TerminalDrawer({
         ) : null}
 
         {all.map(row => (
-          <TerminalView code={code} key={row.id} row={row} profile={profile} dashboard={hostKey ?? undefined} clients={clients}
+          <TerminalView shortcutOwner={windowChoices} connected={connected} code={code} key={row.id} row={row} profile={profile} dashboard={hostKey ?? undefined} clients={clients}
             shown={geometry.boxes.has(row.id) && !folded} focused={row.id === shownId}
             box={code && geometry.boxes.size > 1 ? geometry.boxes.get(row.id) : undefined}
-            font={code ? font : 12.5} onFocus={() => pick(row.id)}
+            font={code ? font : 12.5} onFocus={() => { if (row.id !== shownId) pick(row.id) }}
             onEnded={exitCode => ended(row.id, exitCode)} onGone={() => gone(row.id)}
             onLive={value => { if (value) liveSockets.current.add(row.id); else liveSockets.current.delete(row.id) }} />
         ))}
@@ -438,6 +560,8 @@ export function TerminalView({
   shown,
   focused,
   clients,
+  shortcutOwner,
+  connected,
   box,
   font,
   onFocus,
@@ -453,6 +577,8 @@ export function TerminalView({
   dashboard?: string
   shown: boolean
   focused: boolean
+  shortcutOwner?: object
+  connected?: Map<string, (text: string) => boolean>
   clients: Map<string, Terminal>
   box?: Box
   font: number
@@ -466,6 +592,8 @@ export function TerminalView({
   /** The row's socket is open now (or stopped): paging a fullscreen program needs one. */
   onLive: (live: boolean) => void
 }) {
+  /** Which refused paste the notice is about, 0 for none. As its key, a second one in a row is announced too. */
+  const [pasteRefused, setPasteRefused] = useState(0)
   const [connection, setConnection] = useState<'connecting' | 'live' | 'disconnected' | 'ended'>('connecting')
   const paneAway = useContext(PaneAway)
   // A background tab keeps reading, but must not resize the host to xterm's
@@ -481,6 +609,8 @@ export function TerminalView({
   callbacks.current = { onEnded, onGone, onDisconnected, onLive }
   /** Opens the socket again in this same terminal, keeping what it drew. */
   const reopen = useRef<(() => void) | null>(null)
+  const owner = useRef(shortcutOwner)
+  owner.current = shortcutOwner
 
   useEffect(() => {
     if (!host.current) return
@@ -516,11 +646,20 @@ export function TerminalView({
     let retry = 0
     let disposed = false
     /** A liveOpen is awaited now: one open at a time. */
+    let socketOwner: object | undefined
     let opening = false
     // liveOpen returns a socket ID before the WebSocket is writable. Main drops
     // earlier frames, so keep xterm read-only and never queue input for a retry.
     let writable = false
+    let refusalTimer: number | undefined
+    let refusals = 0
+    const clearRefusal = () => {
+      window.clearTimeout(refusalTimer)
+      refusalTimer = undefined
+      setPasteRefused(0)
+    }
     const status = (next: typeof connection) => {
+      clearRefusal()
       writable = next === 'live'
       if (term.options) term.options.disableStdin = !writable
       if (term.textarea) term.textarea.readOnly = !writable
@@ -537,6 +676,7 @@ export function TerminalView({
     }
     const attach = async () => {
       opening = true
+      socketOwner = owner.current
       early = new Map()
       dropped = new Set()
       const opened = await window.conduit.liveOpen(TERMINALS_SOCKET, socketQuery(row.id, drawn.end, profile), dashboard)
@@ -591,6 +731,12 @@ export function TerminalView({
     const handle = (event: LiveSocketEvent) => {
       if (disposed || event.id !== socket || (exited && event.type === 'open')) return
       if (event.type === 'open') {
+        connected?.set(row.id, text => {
+          // A new sign-in at the same URL can leave this pane mounted.
+          if (socketOwner !== owner.current || disposed || !socket || exited || !singleLine(text)) return false
+          term.paste(text)
+          return true
+        })
         attempt = 0
         status('live')
         callbacks.current.onLive(true)
@@ -603,6 +749,7 @@ export function TerminalView({
           const fresh = drawn.fresh(frame.bytes, frame.end)
           if (fresh) term.write(fresh)
         } else if (frame.type === 'exit') {
+          connected?.delete(row.id)
           exited = true
           status('ended')
           callbacks.current.onLive(false)
@@ -610,6 +757,7 @@ export function TerminalView({
           callbacks.current.onEnded(frame.code)
         }
       } else if (event.type === 'close') {
+        connected?.delete(row.id)
         socket = null
         if (!exited) status('disconnected')
         callbacks.current.onLive(false)
@@ -640,7 +788,20 @@ export function TerminalView({
       }
       handle(event)
     })
-    const typed = term.onData(data => { if (!exited) send(inputFrame(data)) })
+    const typed = term.onData(data => {
+      if (exited || disposed || !writable || !socket) return
+      const frame = inputFrame(data)
+      // A program's own reports (cursor, focus, mouse) come through here too, and
+      // must not take the notice away. Keys that start with Escape leave it to its timer.
+      const report = data.startsWith('\x1b') && !data.startsWith('\x1b[200~')
+      if (refusalTimer !== undefined && (frame === null || !report)) clearRefusal()
+      if (frame === null) {
+        setPasteRefused(++refusals)
+        refusalTimer = window.setTimeout(clearRefusal, 5000)
+        return
+      }
+      send(frame)
+    })
     const resized = term.onResize(measured)
     const observer = new ResizeObserver(() => {
       if (host.current?.offsetParent) {
@@ -658,17 +819,19 @@ export function TerminalView({
       reopen.current = null
       window.clearTimeout(retry)
       off()
+      window.clearTimeout(refusalTimer)
       typed.dispose()
       resized.dispose()
       observer.disconnect()
       if (socket) window.conduit.liveClose(socket)
       callbacks.current.onLive(false)
+      connected?.delete(row.id)
       clients.delete(row.id)
       term.dispose()
       surface.remove()
       view.current = null
     }
-  }, [row.id, profile, dashboard, clients])
+  }, [row.id, profile, dashboard, clients, connected])
 
   // Only a change of reopenKey reopens: a fresh view mounts with whatever
   // value the screen last used and opens once from its own effect.
@@ -697,7 +860,7 @@ export function TerminalView({
         // Not laid out yet.
       }
       const drawer = host.current?.closest('.bench-drawer')
-      if (focused && !drawer?.querySelector('.terminal-bar input:focus, .terminal-inline :focus, .terminal-menu :focus, [role=tab]:focus')) term.focus()
+      if (focused && !drawer?.querySelector('.session-list, .terminal-bar input:focus, .terminal-inline :focus, .terminal-menu :focus, [role=tab]:focus')) term.focus()
     })
     return () => cancelAnimationFrame(frame)
   }, [shown, focused, code, paneAway, row.id, profile, dashboard, clients])
@@ -705,6 +868,7 @@ export function TerminalView({
   return <div className={`bench-terminal${box ? ' terminal-pane' : ''}${focused ? ' focused' : ''}`}
     style={box && { left: box.x + '%', top: box.y + '%', width: box.width + '%', height: box.height + '%' }}
     ref={host} hidden={!shown} onFocus={onFocus} onPointerDown={onFocus}>
+    {pasteRefused > 0 && <div key={pasteRefused} className="terminal-connection" role="alert">{t('Paste too large. Try a smaller selection.')}</div>}
     {!row.exited && (connection === 'connecting' || (connection === 'disconnected' && !onDisconnected)) && (
       <div className="terminal-connection">
         <span role="status">{connection === 'connecting' ? t('Connecting…') : t('Terminal disconnected.')}</span>

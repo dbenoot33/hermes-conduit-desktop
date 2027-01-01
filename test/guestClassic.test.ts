@@ -76,6 +76,19 @@ describe('guest Classic', () => {
     } finally { await f.unmount() }
   })
 
+  it('hangs up when asked to, and sends the bot nothing', async () => {
+    for (const [words, ends] of [['hang up', true], ['please end the call', true], ['hang up the laundry', false], ["don't hang up", false]] as const) {
+      const f = await mount()
+      try {
+        await f.hear()
+        await f.hear(words)
+        expect(f.close).toHaveBeenCalledTimes(ends ? 1 : 0)
+        expect(f.send).toHaveBeenCalledTimes(ends ? 0 : 1)
+        if (ends) expect(f.mic).toHaveBeenLastCalledWith(f.id, 'end')
+      } finally { await f.unmount() }
+    }
+  })
+
   it('returns to listening after the host confirms Stop', async () => {
     const f = await mount()
     try {

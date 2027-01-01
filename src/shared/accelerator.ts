@@ -36,6 +36,29 @@ export function storedHotkey(which: HotkeyName, stored: Partial<Record<HotkeyNam
   return picked ? null : fallback
 }
 
+/** A talk key tried first in Settings; never held until it's picked. */
+export const VOICE_KEY_IDEA = 'Ctrl+Shift+Space'
+
+/**
+ * Voice Control's yes, held only while it asks: the talk key's modifiers with Enter. A talk key without two modifiers
+ * (F8) borrows Ctrl+Shift, so plain Enter or Ctrl+Enter is never taken from another app.
+ */
+export function voiceYesKey(talk: string): string {
+  const parts = talk.split('+')
+  const key = parts.pop()
+  const held = parts.length >= 2 ? parts : ['Ctrl', 'Shift']
+  return [...held, key === 'Return' ? 'Backspace' : 'Return'].join('+')
+}
+
+/** Keys that would get in a screen reader's way (VoiceOver's Control+Option) or type a symbol (Ctrl+Alt is AltGr). */
+export function voiceKeyClashes(talk: string): boolean {
+  const parts = talk.split('+')
+  return (parts.includes('Ctrl') && parts.includes('Alt')) || parts.at(-1) === 'Insert'
+}
+
+/** An accelerator as speech should say it, where its label may be symbols. */
+export const acceleratorWords = (accelerator: string): string => accelerator.replace(/Ctrl/, 'Control').replace(/Cmd/, 'Command').replace(/Return/, 'Enter').split('+').join(' ')
+
 const MODIFIERS = ['Ctrl', 'Alt', 'Shift', 'Cmd', 'Super'] as const
 
 /** KeyboardEvent.code to the accelerator's key, for the keys that aren't a letter, a digit or F1 to F24. */

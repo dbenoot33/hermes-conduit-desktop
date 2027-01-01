@@ -30,17 +30,19 @@ export function ShortcutsSheet({ sections, onClose }: { sections?: readonly GoTo
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [onClose])
-  const [hotkeys, setHotkeys] = useState<{ quickAsk: string | null; liveCall: string | null; liveCallHere: string | null }>({
+  const [hotkeys, setHotkeys] = useState<{ quickAsk: string | null; liveCall: string | null; liveCallHere: string | null; voiceControl: string | null }>({
     quickAsk: null,
     liveCall: null,
-    liveCallHere: null
+    liveCallHere: null,
+    voiceControl: null
   })
   useEffect(() => {
     let live = true
     // The keys held now, not their glyphs: the sheet both lists them and keeps them from a plugin's shortcut.
     const held = ({ accelerator, registered }: HotkeyState) => (accelerator && registered ? accelerator : null)
-    void Promise.all([window.conduit.hotkey('quickAsk'), window.conduit.hotkey('liveCall'), window.conduit.hotkey('liveCallHere')]).then(
-      ([quickAsk, liveCall, liveCallHere]) => live && setHotkeys({ quickAsk: held(quickAsk), liveCall: held(liveCall), liveCallHere: held(liveCallHere) })
+    void Promise.all([window.conduit.hotkey('quickAsk'), window.conduit.hotkey('liveCall'), window.conduit.hotkey('liveCallHere'), window.conduit.hotkey('voiceControl')]).then(
+      ([quickAsk, liveCall, liveCallHere, voiceControl]) =>
+        live && setHotkeys({ quickAsk: held(quickAsk), liveCall: held(liveCall), liveCallHere: held(liveCallHere), voiceControl: held(voiceControl) })
     )
     return () => {
       live = false
@@ -49,8 +51,8 @@ export function ShortcutsSheet({ sections, onClose }: { sections?: readonly GoTo
   const mac = window.conduit.platform === 'darwin'
   const label = (accelerator: string | null) => (accelerator ? acceleratorLabel(accelerator, window.conduit.platform) : null)
   const contributions = useValue($contributions)
-  const commands = pluginCommands(contributions, reservedCombos(mac, [hotkeys.quickAsk, hotkeys.liveCall, hotkeys.liveCallHere]), mac)
-  const groups = shortcutGroups(mac, sections, label(hotkeys.quickAsk), label(hotkeys.liveCall), label(hotkeys.liveCallHere))
+  const commands = pluginCommands(contributions, reservedCombos(mac, [hotkeys.quickAsk, hotkeys.liveCall, hotkeys.liveCallHere, hotkeys.voiceControl]), mac)
+  const groups = shortcutGroups(mac, sections, label(hotkeys.quickAsk), label(hotkeys.liveCall), label(hotkeys.liveCallHere), label(hotkeys.voiceControl))
   return (
     <div className="shortcuts-backdrop" onClick={onClose}>
       <div className="shortcuts-sheet" role="dialog" aria-modal="true" aria-label={t('Keyboard Shortcuts')} onClick={e => e.stopPropagation()}>

@@ -50,16 +50,20 @@ function DialogSheet({ dialog }: { dialog: Dialog }) {
         role={dialog.kind === 'tell' ? 'alertdialog' : 'dialog'}
         aria-modal="true"
         aria-labelledby={`dialog-${dialog.id}`}
+        aria-describedby={dialog.body.map((_, index) => `dialog-${dialog.id}-${index}`).join(' ') || undefined}
         onClick={e => e.stopPropagation()}
       >
         <h2 id={`dialog-${dialog.id}`}>{dialog.title}</h2>
         {dialog.body.map((paragraph, index) => (
-          <p key={index}>{paragraph}</p>
+          <p key={index} id={`dialog-${dialog.id}-${index}`}>
+            {paragraph}
+          </p>
         ))}
         {dialog.kind === 'text' ? (
           <input
             ref={field}
             className="conduit-dialog-field"
+            aria-labelledby={`dialog-${dialog.id}`}
             value={text}
             maxLength={dialog.options.maxLength}
             onChange={e => setText(e.target.value)}

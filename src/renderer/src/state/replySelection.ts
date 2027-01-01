@@ -101,3 +101,31 @@ function withAt(row: HTMLElement, key: string, text: string, range: Range): { ke
   const at = passageOccurrence(row, text, range)
   return at ? { key, text, at } : { key, text }
 }
+
+export interface SelectionRect {
+  left: number
+  top: number
+  right: number
+  bottom: number
+  width: number
+  height: number
+}
+
+/**
+ * The viewport rectangle of the current DOM selection, used to anchor the floating selection
+ * quick-reply pill and popover near the selected text.
+ */
+export function selectionAnchorRect(): SelectionRect | null {
+  const selection = window.getSelection()
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null
+  const range = selection.getRangeAt(0)
+  const rect = range.getBoundingClientRect()
+  if (rect.width > 0 || rect.height > 0) {
+    return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height }
+  }
+  const first = range.getClientRects()[0]
+  if (first) {
+    return { left: first.left, top: first.top, right: first.right, bottom: first.bottom, width: first.width, height: first.height }
+  }
+  return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height }
+}

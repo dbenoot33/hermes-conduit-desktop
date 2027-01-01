@@ -10,6 +10,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguage } from '../src/shared/i18n'
 import { setDashboardProfilesHost } from '../src/renderer/src/state/dashboardProfile'
+import { onWorkLimits } from '../src/renderer/src/state/work'
 import { settle } from './hookHarness'
 
 type Json = Record<string, unknown>
@@ -490,5 +491,42 @@ describe('Edit Bot > Work > New Way of Working', () => {
     await click(toggle()!)
     expect(posts()).toHaveLength(1)
     expect(toggle()!.checked).toBe(true)
+  })
+})
+
+describe('Edit Bot > Work > Running at Once', () => {
+  it('has the counts read again, also when the save was not confirmed, and no other setting does', async () => {
+    const row = baseSettings({ max_running: 2 })
+    const told: string[][] = []
+    const off = onWorkLimits((host, bot) => {
+      told.push([host, bot, `${posts().length} sent`])
+    })
+    try {
+      serve({ [`${HOST_A}|worker`]: row })
+      await render()
+      await choose('Watch Budget', 'Economy')
+      expect(told).toEqual([])
+      await choose('Running at Once', '4')
+      expect(posts().at(-1)!.body).toEqual({ max_running: 4 })
+      expect(told).toEqual([[HOST_A, 'worker', '2 sent']])
+      serve({ [`${HOST_A}|worker`]: row }, { failNext: true })
+      await choose('Running at Once', '5')
+      expect(told).toHaveLength(2)
+      await click([...document.querySelectorAll<HTMLInputElement>('input[role="switch"]')].find(box => box.closest('label')?.textContent?.includes('Coordinate Work'))!)
+      expect(posts().at(-1)!.body).toEqual({ policy: 'off' })
+      expect(told).toHaveLength(3)
+    } finally {
+      off()
+    }
+  })
+})
+
+describe('Edit Bot > Work, to a screen reader', () => {
+  it('names every picker by the words beside it', async () => {
+    serve({ [`${HOST_A}|worker`]: baseSettings() })
+    const page = await render()
+    const pickers = [...page.container.querySelectorAll('[aria-haspopup="listbox"], [role="radiogroup"]')].filter(el => el.closest('.pset-row')?.querySelector(':scope > span'))
+    expect(pickers.length).toBeGreaterThanOrEqual(7)
+    for (const el of pickers) expect(el.getAttribute('aria-label')).toBe(el.closest('.pset-row')!.querySelector(':scope > span')!.textContent)
   })
 })

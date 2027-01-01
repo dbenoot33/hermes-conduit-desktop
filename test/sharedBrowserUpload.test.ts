@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MAX_UPLOAD_BYTES, copyDown, uploadPaths } from '../src/main/sharedBrowserFiles'
+import { MAX_UPLOAD_BYTES, copyDown, pageFiles, uploadPaths } from '../src/main/sharedBrowserFiles'
 import { hostFilePath } from '../src/main/hostFiles'
 import { GUARD_PAGE_CHANGED } from '../src/main/sharedBrowserGuard'
 import { NO_FILES, NO_PICKER, ONE_FILE_ONLY, actOnPage, actionFrom, type HandsFiles, type HandsInput, type HandsPage } from '../src/main/sharedBrowserHands'
@@ -201,5 +201,47 @@ describe('the bot’s upload', () => {
     const bare = pageWith('<input id="cv" type="file">')
     delete bare.files
     expect((await actOnPage(bare, { kind: 'upload', selector: '#cv', files: ['/a'] }, live())).success).toBe(false)
+  })
+})
+
+describe('a file field by the DevTools protocol', () => {
+  /** A tab whose page set the hands' own name to a node of its choice, beside the worlds listed. */
+  function protocolTab(worlds: { id: number; isDefault: boolean; field?: string }[]) {
+    const listeners = new Set<(event: unknown, method: string, params: Record<string, unknown>) => void>()
+    const sent: { method: string; params?: Record<string, unknown> }[] = []
+    let attached = false
+    const contents = {
+      isDestroyed: () => false,
+      debugger: {
+        isAttached: () => attached,
+        attach: () => void (attached = true),
+        detach: () => void (attached = false),
+        on: (_event: string, listener: (event: unknown, method: string, params: Record<string, unknown>) => void) => void listeners.add(listener),
+        removeListener: (_event: string, listener: (event: unknown, method: string, params: Record<string, unknown>) => void) => void listeners.delete(listener),
+        sendCommand: async (method: string, params?: Record<string, unknown>) => {
+          sent.push({ method, params })
+          if (method === 'Runtime.enable') {
+            for (const { id, isDefault } of worlds) for (const listener of listeners) listener({}, 'Runtime.executionContextCreated', { context: { id, auxData: { isDefault } } })
+          }
+          if (method !== 'Runtime.evaluate') return {}
+          const world = params?.contextId === undefined ? worlds.find(w => w.isDefault) : worlds.find(w => w.id === params.contextId)
+          return { result: world?.field ? { subtype: 'node', objectId: world.field } : { type: 'undefined' } }
+        }
+      }
+    }
+    return { contents: contents as unknown as Electron.WebContents, sent }
+  }
+
+  it('is the one the hands found in their own world, not one the page named', async () => {
+    const { contents, sent } = protocolTab([{ id: 1, isDefault: true, field: 'the page’s' }, { id: 2, isDefault: false }, { id: 3, isDefault: false, field: 'the hands’' }])
+    await pageFiles(() => contents).toField(['/tmp/u/0/cv.pdf'])
+    expect(sent.filter(s => s.method === 'DOM.setFileInputFiles')).toEqual([{ method: 'DOM.setFileInputFiles', params: { files: ['/tmp/u/0/cv.pdf'], objectId: 'the hands’' } }])
+    expect(sent.map(s => s.method)).toContain('Runtime.disable')
+  })
+
+  it('takes nothing when the hands’ world has none', async () => {
+    const { contents, sent } = protocolTab([{ id: 1, isDefault: true, field: 'the page’s' }, { id: 3, isDefault: false }])
+    await expect(pageFiles(() => contents).toField(['/tmp/u/0/cv.pdf'])).rejects.toThrow('gone')
+    expect(sent.some(s => s.method === 'DOM.setFileInputFiles')).toBe(false)
   })
 })

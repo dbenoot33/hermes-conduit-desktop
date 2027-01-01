@@ -19,9 +19,10 @@ import { isFallbackStatus, readFallbackRoute } from './fallbackRoute'
 import { approvalsOff, noteApprovalModeSaved, onApprovalModeSaved, readApprovalMode, readAuthorityApprovalMode, type ApprovalMode } from './approvalMode'
 import { updateConfig, withValue } from './profileConfig'
 import { SAVE_AFTER_MS, forgetSavedTranscript, saveTranscript, savedTranscript } from './savedTranscripts'
-import { forgetOlderPages, keepTranscript, keptOlderAt, keptTranscript, keyOf, settled, standIn } from './transcriptCache'
-import { addChatNote, chatNotes, forgetChatNote, rememberChatNotes, withChatNotes, withoutChatNote, withoutResetReceipts } from './chatNotes'
+import { forgetOlderPages, keepTranscript, keptOlderAt, keptTranscript, keyOf, settled, standIn, type OlderAt } from './transcriptCache'
+import { addChatNote, chatNotes, forgetChatNote, placeChatNotes, rememberChatNotes, withChatNotes, withoutChatNote, withoutResetReceipts } from './chatNotes'
 import { TranscriptStore } from './transcriptStore'
+import { ChatCheck } from './chatCheck'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { contextBaselinePath, contextFromUsage, parseBreakdown, type ContextWindow } from './context'
 import { applyPromptCache, promptCacheReading } from './promptCache'
@@ -42,12 +43,14 @@ import {
   reholdEdited,
   attachBoards,
   withKeptDetails,
+  withKeptRows,
   emptyTranscript,
   failPendingUser,
   withdrawPendingUser,
   openConnection,
   showConnection,
   fromHistory,
+  startsElsewhere,
   planFromRows,
   missingToolIds,
   toolArgs,
@@ -71,7 +74,7 @@ import type { GatewayEventMessage } from '../../../shared/ipc'
 import { promptText, releaseHeldImages, titlePreview, uploadAttachments, type StagedAttachment, type UploadOutcome } from './attachments'
 import { voicePromptText, type SendExtras } from './voice'
 import { VOICE_MESSAGES_CAPABILITY, sendOnArrival, tookWordsAlone, wordsOf } from './voiceArrival'
-import type { Attachment } from './text'
+import { removeVoiceText, type Attachment } from './text'
 import { mcpReloadFailure, reloadAsked, reloadMcp, reloadSkills } from './reload'
 import { rewindChat, undoChat, undoCount, undoTarget } from './undo'
 import { catalogChanged } from './useCommands'
@@ -83,14 +86,18 @@ import { forwardedRow, type LiveWork } from './liveWork'
 import { discardTurnSurface, pluginServes, reportTurnSurface, stillShown, turnSurfaceNotSent, turnSurfaceSent, turnSurfaceToHandOver, type TurnSend } from './turnSurface'
 import { readsRepliesAloud } from './readAloud'
 import { dashboardProfilePath } from './dashboardProfile'
+import { REPLACED_PATH, tellReplacedChat } from './newChatReset'
 import { authorityModelPick, moveChat } from './chatActions'
 import { beginCompressing, compactionEdge, compressChat, compressionAlreadyRunning, compressionNote, hermesCompressed, hermesCompressedSession, hermesCompressing, isCompressing, useCompressing } from './compress'
 import { isMissingMethod } from './missingMethod'
 import { nextBeat } from './motionBeat'
-import { isResumeTooLong, LONG_CHAT_PAGE, LONG_CHAT_PAGES, mergedOlderAt, newestPageItems, newestPages, olderRows, rowsSince, rowsStandIn, settleRunning } from './longChat'
-import { knownChatLength, noteChatLength } from './chatLength'
+import { LONG_CHAT_PAGE, LONG_CHAT_PAGES, mergedOlderAt, newestPageItems, olderRows, rowsStandIn } from './longChat'
+import { openTranscript, resumeSettled } from './openTranscript'
+import { pageOnItsWay } from './readAhead'
+import { knownChatLength } from './chatLength'
+import { noteChatOpening } from './chatOpens'
 import { profileBusyMode, sendIntoRunningTurn } from './busyMode'
-import { turnControl } from './turnControl'
+import { interruptibleAdmission, turnControl } from './turnControl'
 import { refusesUnknownParam } from './unknownParam'
 import {
   CATCH_UP_FOCUS_MS,
@@ -104,7 +111,6 @@ import {
   readOver,
   readUntilAnswered,
   rowsForElsewhere,
-  startsElsewhere,
   tipOf
 } from './chatCatchUp'
 
@@ -183,122 +189,6 @@ async function loadBoards(
   }
 }
 
-/** Hermes' "session no longer live; retry resume" and "session disconnect interrupt settling". */
-const RESUME_UNSETTLED = [4007, 4009]
-const RESUME_RETRY_MS = [400, 1_200]
-/** The session authority's word for a chat it hasn't got (a 4001). It can be wrong for a moment, so it is asked once more (hermes-conduit 5227). */
-const RESUME_NOT_FOUND = 'not_found'
-
-/**
- * `session.resume`, asked again when Hermes says the chat's live session is
- * between two states (a socket that dropped mid-turn and came straight
- * back can land there): the refusal asks for exactly that. A chat the session
- * authority says it hasn't got is asked for once more, then the refusal stands.
- */
-async function resumeSettled(params: Record<string, unknown>): Promise<ResumeResult> {
-  let missing = false
-  for (const wait of RESUME_RETRY_MS) {
-    try {
-      return await gateway.rpc<ResumeResult>('session.resume', params)
-    } catch (e) {
-      if (!(e instanceof GatewayError)) throw e
-      const notFound = e.reason === RESUME_NOT_FOUND
-      if (notFound ? missing : !RESUME_UNSETTLED.includes(e.code as number)) throw e
-      missing ||= notFound
-      await new Promise(resolve => setTimeout(resolve, wait))
-    }
-  }
-  return gateway.rpc<ResumeResult>('session.resume', params)
-}
-
-/** A chat's open: its resume, the rows it draws instead of the resume's own messages, and how far back those reach. */
-interface OpenTranscript {
-  result: ResumeResult
-  /** The newest stored rows, oldest first; null when the resume carried the chat's messages. */
-  rows: HistoryRow[] | null
-  /** Rows the chat has before the ones drawn, unread until the reader scrolls up. */
-  older?: { offset: number; more: boolean }
-  /** Hermes refused the whole resume (4130), so the rows stand under a note saying why. */
-  tooLong?: boolean
-}
-
-/**
- * A chat's resume, and the rows it opens on. A resume carries the chat's whole
- * history — up to `sessions.max_resume_messages` rows — which the renderer then
- * lays out in one go, so a chat past one stored page opens on that page and
- * reads the pages before it as the reader scrolls up (boundedOpen,
- * longChat.ts). One Hermes refuses to resume whole (4130) falls back to the
- * compact resume under a note, which still takes messages, and brings its
- * newest stored rows; without them the refusal stands, since it says what to do.
- */
-async function resumeChat(
-  params: Record<string, unknown>,
-  storedId: string,
-  profile: string | undefined,
-  onShortPage?: (rows: HistoryRow[]) => void
-): Promise<OpenTranscript> {
-  const http = (method: 'GET', path: string) => gateway.http(method, path)
-  // A chat the list says fits one page resumes whole, without that page read first (chatLength.ts).
-  const fits = (knownChatLength(storedId) ?? LONG_CHAT_PAGE) < LONG_CHAT_PAGE
-  const bounded = fits ? null : await boundedOpen(http, params, storedId, profile, onShortPage).catch(() => null)
-  if (bounded) return bounded
-  try {
-    const result = await resumeSettled(params)
-    // What it carried is the chat's length, for the next open: one that grew past a page is read in pages then.
-    noteChatLength(storedId, result.messages?.length, true)
-    return { result, rows: null }
-  } catch (e) {
-    if (!isResumeTooLong(e)) throw e
-    const compact = { ...params, omit_messages: true }
-    const result = await resumeSettled(compact)
-    const stored = result.stored_session_id ?? storedId
-    const { rows, more } = await newestPages(http, stored, profile).catch(() => ({ rows: [] as HistoryRow[], more: false }))
-    // No rows to draw: the refusal, which says what to do, beats a note over nothing.
-    if (!rows.length) throw e
-    // The pages before are read as the reader scrolls up, as a long chat's are (desktop#520, from #486).
-    const older = { offset: rows.length, more }
-    // Read again after its pages, so its turn and its rows are as they are now (longChat.ts).
-    if (result.running) {
-      const settled = await settleRunning(() => gateway.rpc<ResumeResult>('session.resume', compact), held => rowsSince(http, held, stored, profile), result, rows)
-      return { ...settled, older: { ...older, offset: settled.rows.length }, tooLong: true }
-    }
-    return { result, rows, older, tooLong: true }
-  }
-}
-
-/**
- * A chat past one stored page, opened on that page: its newest rows are read
- * from the REST transcript first, and only then does the chat resume without
- * its messages, so the renderer never lays out a whole history to show the
- * newest (desktop#291). A shorter chat — or one with nothing stored yet, or a
- * gateway that won't resume compact — answers null, and the whole resume runs
- * as it did. Only a chat whose length the list didn't give, or gave as a page
- * or more, comes here. The short page it read is the whole chat, so
- * `onShortPage` draws it while that resume runs (desktop#612).
- */
-async function boundedOpen(
-  http: (method: 'GET', path: string) => Promise<unknown>,
-  params: Record<string, unknown>,
-  storedId: string,
-  profile: string | undefined,
-  onShortPage?: (rows: HistoryRow[]) => void
-): Promise<OpenTranscript | null> {
-  const { rows, more } = await newestPages(http, storedId, profile)
-  if (rows.length < LONG_CHAT_PAGE) {
-    if (rows.length) onShortPage?.(rows)
-    return null
-  }
-  const compact = { ...params, omit_messages: true }
-  const result = await resumeSettled(compact)
-  const stored = result.stored_session_id ?? storedId
-  // A last page that came back short reached the chat's first row: nothing is asked for past it.
-  const older = { offset: rows.length, more }
-  if (!result.running) return { result, rows, older }
-  // Read again after its pages, so its turn and its rows are as they are now (longChat.ts).
-  const settled = await settleRunning(() => gateway.rpc<ResumeResult>('session.resume', compact), held => rowsSince(http, held, stored, profile), result, rows)
-  return { result: settled.result, rows: settled.rows, older: { ...older, offset: settled.rows.length } }
-}
-
 /** The transcript a resume draws: its rows, or a chat opened on its newest stored rows with their tool details. */
 function resumedTranscript(result: ResumeResult, rows: HistoryRow[] | null, tooLong = false): TranscriptState {
   const items = rows ? newestPageItems(rows, tooLong) : fromHistory(result.messages ?? [])
@@ -320,10 +210,13 @@ function makesNote(action: Action): boolean {
 function reducer(state: TranscriptState, action: Action): TranscriptState {
   switch (action.type) {
     case 'reset':
-      return action.state
+      return withKeptRows(action.state, state)
     case 'fromElsewhere': {
       const next = drawFromElsewhere(state, action.item, action.tip)
-      return typeof next === 'string' ? state : next
+      // Drawn already (by its stored row, or as the message this window sent a moment before): the last
+      // rows are the running turn's own (transcript.ts turnElsewhere).
+      if (typeof next === 'string') return next === 'shown' && state.turnElsewhere ? { ...state, turnElsewhere: undefined } : state
+      return next
     }
     case 'boards':
       return attachBoards(state, action.answers, action.args, action.names)
@@ -391,10 +284,13 @@ function withInflight(state: TranscriptState, result: { running?: boolean | null
   return text ? applyEvent(state, { type: 'message.delta', payload: { text } }) : state
 }
 
-interface ResumeResult {
+/** What `session.resume` answers. */
+export interface ResumeResult {
   session_id: string
   stored_session_id?: string | null
   messages?: HistoryRow[]
+  /** The rows stored for the chat, which a resume without its messages still counts. */
+  message_count?: number
   running?: boolean | null
   inflight?: { assistant?: string; streaming?: boolean } | null
   info?: ChatInfo
@@ -528,8 +424,25 @@ const DELTA_FLUSH_MS = 100
 /** How long a chat with nothing saved waits for the connection before it says there is none. */
 const NOTHING_SAVED_MS = 1500
 
-/** Whether Hermes itself refused the open (its error has a code), rather than never answering or failing at the server. */
-const refusedByHermes = (e: unknown) => isRuntimeGone(e) || (e instanceof GatewayError && e.code !== undefined && !(e.code >= 500 && e.code < 600))
+/** A departed chat, a private profile or a board worker must not return on the next offline open. */
+function copyWithdrawn(e: unknown): boolean {
+  if (isRuntimeGone(e)) return true
+  if (!(e instanceof GatewayError)) return false
+  return e.code === 401 || e.code === 403 || e.code === 4132 || e.code === 4064 ||
+    e.reason === 'permission_denied' || e.reason === 'not_found' || e.reason === 'profile_mismatch'
+}
+
+/** Whether Hermes refused the open rather than failing to read the transcript. */
+function refusedByHermes(e: unknown): boolean {
+  if (copyWithdrawn(e)) return true
+  if (!(e instanceof GatewayError)) return false
+  // A reason can be a refusal even on a server error. Only a known failure of
+  // the read itself lets a copy stand (classic resume 5000, session authority 5001).
+  if (e.code === 5000 || e.code === 5001) return !!e.reason && e.reason !== 'storage_unavailable'
+  return e.code !== undefined && !(e.code >= 500 && e.code < 600)
+}
+/** Whether a read that failed may work the next time. A refusal won't, and nothing the chat says would help. */
+const mayWorkLater = (e: unknown) => !refusedByHermes(e) || (e instanceof GatewayError && (e.code === 408 || e.code === 429))
 
 /** `host`: the dashboard this window shows, which keeps its own transcripts. */
 /** `title`: a new chat's title from a `conduit://new` link, given to Hermes as the chat is made. */
@@ -589,14 +502,23 @@ export function useChat(storedId: string | null, profile: string | undefined, se
   // send), a question dismissed beside another chat finds its card by it (expiredQuestions).
   useEffect(() => noteChatSession(chat.storedId, chat.liveId), [chat.storedId, chat.liveId])
   const [loading, setLoading] = useState(false)
+  /** What the reads of the chat say while they run or once one failed (chatCheck.ts). */
+  const [check] = useState(() => new ChatCheck())
+  useEffect(() => () => check.reset(), [check])
   /** The chat, profile and connection the open effect last ran for (chatOpening). */
   const openedFor = useRef<string | null>(null)
+  /** The chat whose rows the transcript holds: the open effect swaps them, a render after another one is picked. */
+  const rowsKey = `${storedId ?? ''}\n${profile ?? ''}\n${host}`
+  const rowsFor = useRef(rowsKey)
   /** Failed opens being read again (reloadHistory with no live id): a jump waits for them (desktop#520). */
   const [reopening, setReopening] = useState(0)
   const [error, setError] = useState<string | null>(null)
   /** The open ended in Hermes' answer that the chat isn't there (its runtime and row are gone). */
   const [chatGone, setChatGone] = useState(false)
   const liveId = useRef<string | null>(null)
+  // A pending bubble can either be waiting for its submit receipt or, after
+  // acceptance, for a message.start the disconnected socket may never see.
+  const submitting = useRef(new Set<string>())
   /** Tool ids a completed history read could not settle, kept per chat for this window. */
   const readFailed = useRef(new Map<string, Set<string>>())
   const skippedIds = (key: string) => readFailed.current.get(key) ?? NO_IDS
@@ -628,7 +550,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
   /** The open chat's resume while it runs (settles, never rejects): a send or command waits for it (desktop#298). */
   const openingChat = useRef<Promise<void> | null>(null)
   /** The chat whose transcript the store holds, so a switch while offline doesn't show the last chat's rows (desktop#283). */
-  const drawn = useRef<string | null>(storedId)
+  const drawn = useRef<string | null>(rowsKey)
   /** The chat a dropped connection left on screen: its rows stay drawn while the resume after the drop runs. */
   const dropped = useRef<string | null>(null)
   /** The newest stored row the transcript accounts for, and whether a turn followed live wrote since (chatCatchUp.ts). */
@@ -638,6 +560,8 @@ export function useChat(storedId: string | null, profile: string | undefined, se
   const catchingUp = useRef(false)
   /** A replay gap that landed while the chat was busy: it is read again once it isn't. */
   const gapPending = useRef(false)
+  /** A read of the whole chat that failed: its newest row alone can't say it's current, so the next check reads it whole. */
+  const readOwed = useRef(false)
   /** The read for the message of a turn another app started (chatCatchUp.ts); a newer one replaces it. */
   const elsewhereRead = useRef(0)
   const readFromElsewhere = useRef(() => {})
@@ -662,7 +586,15 @@ export function useChat(storedId: string | null, profile: string | undefined, se
   /** Another app holds the chat and Take over automatically is off: the offer, naming who holds it. */
   const [takeover, setTakeover] = useState<{ surface?: string; busy: boolean } | null>(null)
   /** The open chat's queue on the Webapp; empty on `hermes dashboard`, which keeps none. */
-  const [queue, setQueue] = useState<QueuedPrompt[]>([])
+  const [queued, setQueue] = useState<QueuedPrompt[]>([])
+  // The messages (by submission id) that stopped the reply and go next. Hermes lists them as waiting until that
+  // reply has ended: they are about to start, so the dock gives it the same moment before drawing it. With no turn
+  // listed as started there (a Stop holding the queue, say), they really wait.
+  const [nextUp, setNextUp] = useState<readonly string[]>([])
+  const queue = useMemo(
+    () => (nextUp.length && queued.some(row => row.status === 'started' && !row.steering) ? queued.map(row => (row.status === 'queued' && nextUp.includes(row.inputId) ? { ...row, starting: true } : row)) : queued),
+    [queued, nextUp]
+  )
   /** When each forwarded send was held (ms): a live-work read asked before that can't know it yet. */
   const heldAt = useRef(new Map<string, number>())
   /** Queued messages whose words a live-work read drew in: kept past a resume's reset, so they come in once. */
@@ -695,7 +627,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       timer = setTimeout(() => {
         const state = transcriptStore.get()
         // Only once Hermes has given this chat: what's drawn before that is the copy itself.
-        if (drawn.current === storedId && liveId.current && settled(state)) void saveTranscript(storedId, profile, withoutResetReceipts(state), host)
+        if (drawn.current === rowsKey && liveId.current && settled(state)) void saveTranscript(storedId, profile, withoutResetReceipts(state), host)
       }, SAVE_AFTER_MS)
     }
     const off = transcriptStore.subscribe(later)
@@ -705,10 +637,37 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     }
   }, [storedId, profile, host, connected, transcriptStore])
 
+  // An explicit refusal also supersedes an earlier failed open's Retry.
+  // Don't let the saved rows come back offline after access was withdrawn.
+  const openFailed = useCallback((id: string, e: unknown) => {
+    if (refusedByHermes(e)) {
+      check.reset()
+      readFailed.current.delete(id)
+      dispatch({ type: 'reset', state: emptyTranscript })
+      if (copyWithdrawn(e)) void forgetSavedTranscript(id, profile, host)
+    } else if (transcriptRef.current.items.length) check.fail()
+    // A Kanban worker reached anyway (a link, a kept row): only the board may run it.
+    if (e instanceof GatewayError && e.code === 4132)
+      setError(t("This chat is a Kanban task's worker, so only the board can run it. Open the task on the Kanban board and check its Worker Log."))
+    else if (isRuntimeGone(e)) {
+      // No chat to open: an approval listed for it can't be answered, so it leaves Needs you.
+      setError(chatGoneLine())
+      setChatGone(true)
+      // The main window passes its own address as `host`, while its own Needs you rows carry none: mark both.
+      const goneAt = Date.now()
+      noteChatGone([id], goneAt)
+      if (host) noteChatGone([id], goneAt, host)
+      window.dispatchEvent(new Event(WAITING_CHANGED))
+    } else {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }, [check, dispatch, host, profile, transcriptRef])
+
   // Resume when the chat (or the connection) changes.
   useEffect(() => {
     // From here on `loading` says whether this chat is opening (a chat made here opens nothing).
     openedFor.current = `${storedId ?? ''}\n${profile ?? ''}\n${connected}`
+    rowsFor.current = rowsKey
     // What was kept stays through a dropped connection, so any chat still opens on it, but not the older
     // pages it holds (desktop#201), those of the chat this re-run's cleanup just kept included.
     if (!connected) forgetOlderPages(host)
@@ -717,7 +676,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     // until it resumes it, so a turn running through the drop would never show its reply (desktop#471).
     if (!connected) created.current = null
     if (storedId && storedId === created.current) {
-      drawn.current = storedId
+      drawn.current = rowsKey
       return () => leaveChat(storedId)
     }
     created.current = null
@@ -736,6 +695,8 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     followedLive.current = false
     reloadedAt.current = 0
     gapPending.current = false
+    readOwed.current = false
+    check.reset()
     wordsDrawn.current = []
     // A create still out belongs to the chat that just left: a pick in this one mustn't wait on it and be dropped.
     creating.current = null
@@ -760,12 +721,12 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     if (!connected) {
       // The chat that was open stays drawn through a drop; another one picked meanwhile draws what was
       // kept of it here, or else saved on this computer. The resume once connected replaces it.
-      if (drawn.current !== storedId || !transcriptRef.current.items.length) {
+      if (drawn.current !== rowsKey || !transcriptRef.current.items.length) {
         const kept = keptTranscript(storedId, profile, host)
         dispatch({ type: 'reset', state: kept ? withChatNotes(kept, chatNotes(keyOf(storedId, profile, host))) : emptyTranscript })
       }
-      drawn.current = storedId
-      dropped.current = storedId
+      drawn.current = rowsKey
+      dropped.current = rowsKey
       if (transcriptRef.current.items.length) return
       let nothingSaved: ReturnType<typeof setTimeout> | undefined
       void savedTranscript(storedId, profile, host).then(saved => {
@@ -782,32 +743,65 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     setLoading(true)
     // A chat left a moment ago draws as it was while its resume runs, which replaces it (desktop#201).
     // So does the chat a drop left on screen: it isn't blanked while it's read again.
-    const onScreen = dropped.current === storedId && drawn.current === storedId && transcriptRef.current.items.length ? transcriptRef.current : null
+    const onScreen = dropped.current === rowsKey && drawn.current === rowsKey && transcriptRef.current.items.length ? transcriptRef.current : null
     const keptCopy = keptTranscript(storedId, profile, host)
     // The pages a reader scrolled up through before leaving: kept over the resume, not read again (desktop#540).
     const keptOlder = keptCopy ? keptOlderAt(storedId, profile, host) : null
     const cached = onScreen ?? keptCopy
     dropped.current = null
-    drawn.current = storedId
+    drawn.current = rowsKey
     dispatch({ type: 'reset', state: cached ?? emptyTranscript })
     const params: Record<string, unknown> = { session_id: storedId, cols: 96, source: 'desktop' }
     if (profile) params.profile = profile
     // The transcript without every stored picture's bytes; the session authority refuses the flag.
     if (!sessionAuthority) params.inline_images = false
-    // With nothing drawn, a short chat's first read (one the list gives no length for, like a bot's workstream)
-    // shows while its whole resume runs, which replaces it (desktop#612).
-    // Its tool details stand in for the resume's, as a kept copy's do, so they aren't read a second time.
-    let pageCopy: TranscriptState | null = null
-    const showPage = cached
-      ? undefined
-      : (rows: HistoryRow[]) => {
-          if (ticket !== request.current) return
-          pageCopy = withChatNotes(rowsStandIn(rows), chatNotes(keyOf(storedId, profile, host)))
-          dispatch({ type: 'reset', state: pageCopy })
+    // What stands for the chat until it's open: the copy it had, then its newest page once that's read, whichever of
+    // the page and the session comes first (openTranscript.ts).
+    let standing = cached
+    let opening = true
+    let keepLateCopy = false
+    const draw = (state: TranscriptState) => dispatch({ type: 'reset', state })
+    // The open counts as a check from when the chat has rows to be behind: until then it says Loading….
+    let checked = cached ? check.begin() : null
+    const drawStanding = (state: TranscriptState) => {
+      draw(state)
+      checked ??= check.begin()
+    }
+    /** Rows read for this open, with what the chat had that they don't say: tool details, the pages before them, its notes. */
+    const joined = (read: TranscriptState, at: OlderAt | null, ids: Iterable<string>) => {
+      // The tool answers a copy had come along, so only new ones are read (desktop#293).
+      let state = withKeptDetails(read, standing)
+      // The rows the pages before this one still hold are read as the reader scrolls up. Pages read
+      // before the chat was left stay, as a catch-up keeps them; rows were only added since, so the
+      // next page asked for can serve rows already drawn, never skip one.
+      const pages = keptCopy && keptOlder && at?.more ? olderPagesOf(keptCopy, state) : []
+      if (pages.length) state = prependOlder(state, pages)
+      // The chat's own notes, which Hermes' rows never hold (issue 3394).
+      for (const id of ids) state = withChatNotes(state, chatNotes(keyOf(id, profile, host)))
+      return { state, older: pages.length && keptOlder ? mergedOlderAt(at, keptOlder) : at }
+    }
+    // Nothing in this window's memory: the copy saved on this computer, unless Hermes' rows are here before it.
+    if (!cached)
+      void savedTranscript(storedId, profile, host).then(saved => {
+        if (!saved || ticket !== request.current || standing || (!opening && !keepLateCopy)) return
+        standing = withChatNotes(saved, chatNotes(keyOf(storedId, profile, host)))
+        if (opening) drawStanding(standing)
+        else {
+          // The server failed before the local store answered. No read is still running.
+          draw(standing)
+          check.fail()
         }
-    openingChat.current = resumeChat(params, storedId, profile, showPage)
+      })
+    const opened = noteChatOpening()
+    openingChat.current = openTranscript(params, storedId, profile, (rows, at) => {
+      // A drop left the chat on screen, with its running reply and the message on its way, which no stored page holds.
+      if (ticket !== request.current || !opening || onScreen) return
+      standing = joined(rowsStandIn(rows), at, [storedId]).state
+      drawStanding(standing)
+    }, pageOnItsWay(storedId, profile, host))
       .then(open => {
         if (ticket !== request.current) return
+        opening = false
         const { result, rows } = open
         liveId.current = result.session_id
         noteChatSession(result.stored_session_id ?? storedId, result.session_id)
@@ -824,21 +818,11 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           ...usageOf(result.info),
           cacheWarmUntil: applyPromptCache(undefined, promptCacheReading({ usage: (result.info as { usage?: unknown } | undefined)?.usage }))
         })
-        // The tool answers the kept copy had come along, so only new ones are read (desktop#293).
-        let state = withKeptDetails(resumedTranscript(result, rows, open.tooLong), cached ?? pageCopy)
-        // The rows the pages before this one still hold are read as the reader scrolls up. Pages read
-        // before the chat was left stay, as a catch-up keeps them; rows were only added since, so the
-        // next page asked for can serve rows already drawn, never skip one.
-        let olderAt = open.older ?? null
-        const pages = keptCopy && keptOlder && olderAt ? olderPagesOf(keptCopy, state) : []
-        if (pages.length && keptOlder && olderAt) {
-          state = prependOlder(state, pages)
-          olderAt = mergedOlderAt(olderAt, keptOlder)
-        }
-        olderNow.current = olderAt
-        setOlder(olderAt)
-        // The chat's own notes, which Hermes' rows never hold (issue 3394).
-        for (const id of new Set([storedId, result.stored_session_id ?? storedId])) state = withChatNotes(state, chatNotes(keyOf(id, profile, host)))
+        const chat = joined(resumedTranscript(result, rows, open.tooLong), open.older ?? null, new Set([storedId, result.stored_session_id ?? storedId]))
+        let state = chat.state
+        for (const id of new Set([storedId, result.stored_session_id ?? storedId])) placeChatNotes(keyOf(id, profile, host), state)
+        olderNow.current = chat.older
+        setOlder(chat.older)
         state = withInflight(state, result)
         state = withPendingConnection(state, result)
         dispatch({ type: 'reset', state })
@@ -867,31 +851,36 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       })
       .catch(e => {
         if (ticket !== request.current) return
+        opening = false
         // Only Hermes' own refusal takes the chat off screen: a read the connection lost leaves the copy up.
-        const copy = cached ?? pageCopy
-        dispatch({ type: 'reset', state: (copy && !refusedByHermes(e) ? standIn(copy) : null) ?? emptyTranscript })
-        // A Kanban worker reached anyway (a link, a kept row): only the board may run it.
-        if (e instanceof GatewayError && e.code === 4132)
-          setError(t("This chat is a Kanban task's worker, so only the board can run it. Open the task on the Kanban board and check its Worker Log."))
-        else if (isRuntimeGone(e)) {
-          // No chat to open: an approval listed for it can't be answered, so it leaves Needs you.
-          setError(chatGoneLine())
-          setChatGone(true)
-          void forgetSavedTranscript(storedId, profile, host)
-          // The main window passes its own address as `host`, while its own Needs you rows carry none: mark both.
-          const goneAt = Date.now()
-          noteChatGone([storedId], goneAt)
-          if (host) noteChatGone([storedId], goneAt, host)
-          window.dispatchEvent(new Event(WAITING_CHANGED))
-        } else setError(e instanceof Error ? e.message : String(e))
+        keepLateCopy = !refusedByHermes(e)
+        if (keepLateCopy && onScreen) {
+          // Use today's rows, not the snapshot at reconnect: a submit may
+          // have failed meanwhile. Keep its bubble for the keyed failure
+          // notice, but don't carry a stale stream or queue into Retry.
+          const current = transcriptRef.current
+          const items = current.items.map(item => {
+            if (item.kind === 'user' && item.pending && !submitting.current.has(item.key)) return { ...item, pending: false }
+            if ((item.kind === 'assistant' || item.kind === 'thinking') && item.streaming) return { ...item, streaming: false }
+            return item
+          })
+          draw({ running: false, items, plan: current.plan })
+        } else if (keepLateCopy) draw((standing && standIn(standing)) ?? emptyTranscript)
+        openFailed(storedId, e)
       })
       .finally(() => {
+        opened()
+        checked?.()
         if (ticket !== request.current) return
         setLoading(false)
         openingChat.current = null
       })
     // Leaving the chat keeps its transcript for coming back.
-    return () => leaveChat(storedId)
+    return () => {
+      opened()
+      checked?.()
+      leaveChat(storedId)
+    }
     // `profile` is a dependency so a switch re-runs the open; the draft key
     // meanwhile uses the stored `draftProfile`, so a roster resolving a renamed
     // profile to its current name keeps this New Chat's picks instead of
@@ -1060,6 +1049,8 @@ export function useChat(storedId: string | null, profile: string | undefined, se
    */
   const sendRpc = useMemo(() => pinnedRpc(host || undefined), [host])
   const sendHttp = useMemo(() => pinnedHttp(host || undefined), [host])
+  /** The new chat's draft (`draft` in makeSession is its picks). */
+  const draftId = draft
   /** A new chat's session, made on its first send or command. */
   const makeSession = useCallback(async (): Promise<{ sid: string; storedId: string | null }> => {
     const params: Record<string, unknown> = sessionAuthority ? { source: 'gui' } : { cols: 96, source: 'desktop' }
@@ -1114,8 +1105,11 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       }
       if (liveId.current !== sid) throw new ChatMovedOn()
     }
+    // Before the first message, so what a plugin puts in the chat /new opened comes ahead of it.
+    await tellReplacedChat(sendHttp, dashboardProfilePath(REPLACED_PATH, profile), draftId, sid)
+    if (liveId.current !== sid) throw new ChatMovedOn()
     return { sid, storedId }
-  }, [profile, sessionAuthority, botChat, folder, dispatch, sendRpc])
+  }, [profile, sessionAuthority, botChat, folder, dispatch, sendRpc, sendHttp, draftId])
   /**
    * A new chat's session, made on its first send or command. A create still out is the chat's own
    * first message being made: a second send waits for the same session rather than making one of
@@ -1161,12 +1155,13 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     // waits for it rather than being answered missed, and is looked for again once it ends (desktop#520).
     const reopens = liveId.current === null
     if (reopens) setReopening(n => n + 1)
+    const checked = check.begin()
     const olderWas = olderNow.current
     const params: Record<string, unknown> = { session_id: stored, cols: 96, source: 'desktop' }
     if (profile) params.profile = profile
     if (!sessionAuthority) params.inline_images = false
     try {
-      const open = await resumeChat(params, stored, profile)
+      const open = await openTranscript(params, stored, profile)
       if (ticket !== request.current) return
       // A send that started while a catch-up's read ran drew its own row: the read isn't drawn over it,
       // and is made again once the chat is at rest (its turn is followed live, so its tip alone wouldn't ask).
@@ -1184,7 +1179,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       // A reader pages back in a long chat keeps the pages they read, and where they are in them. Rows
       // were only added, so the next page asked for can serve rows already drawn, never skip one.
       let olderAt = open.older ?? null
-      const pages = keepOlder && olderWas && olderAt ? olderPagesOf(transcriptRef.current, state) : []
+      const pages = keepOlder && olderWas && olderAt?.more ? olderPagesOf(transcriptRef.current, state) : []
       if (pages.length && olderWas && olderAt) {
         state = prependOlder(state, pages)
         olderAt = mergedOlderAt(olderAt, olderWas)
@@ -1193,7 +1188,9 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       setOlder(olderAt)
       // The notes drawn now, and any kept for the chat, stay: Hermes' rows never hold them (issue 3394).
       rememberChatNotes(keyOf(stored, profile, host), transcriptRef.current)
-      for (const id of new Set([stored, result.stored_session_id ?? stored])) state = withChatNotes(state, chatNotes(keyOf(id, profile, host)))
+      const noteKeys = [...new Set([stored, result.stored_session_id ?? stored])].map(id => keyOf(id, profile, host))
+      for (const key of noteKeys) state = withChatNotes(state, chatNotes(key))
+      for (const key of noteKeys) placeChatNotes(key, state)
       state = withInflight(state, result)
       state = withPendingConnection(state, result)
       dispatch({ type: 'reset', state })
@@ -1207,12 +1204,21 @@ export function useChat(storedId: string | null, profile: string | undefined, se
         const key = result.stored_session_id ?? stored
         void loadBoards(state, key, profile, () => ticket === request.current, dispatch, skippedIds(key), ids => rememberRead(key, ids))
       }
-    } catch {
-      // The chat as drawn stays; the next open reads it.
+      readOwed.current = false
+      check.pass()
+    } catch (e) {
+      // The chat as drawn stays, and says it may be behind; the next change, or a Retry, reads it.
+      if (ticket !== request.current) return
+      if (reopens && check.failed()) openFailed(stored, e)
+      else if (mayWorkLater(e)) {
+        readOwed.current = true
+        check.fail()
+      }
     } finally {
+      checked()
       if (reopens) setReopening(n => n - 1)
     }
-  }, [profile, sessionAuthority])
+  }, [profile, sessionAuthority, check, openFailed])
   /** For the live events, which outlive a render: the newest reloadHistory. */
   const reloadHistoryRef = useRef(reloadHistory)
   reloadHistoryRef.current = reloadHistory
@@ -1224,14 +1230,17 @@ export function useChat(storedId: string | null, profile: string | undefined, se
    */
   const catchUp = useCallback(async (): Promise<number | null> => {
     const stored = chatRef.current.storedId
-    if (!stored || !liveId.current || openingChat.current) return null
+    if (!stored) return null
+    // Rows can be written after the open read them and before it's done, so a change that lands then asks once it is.
+    if (openingChat.current) return CATCH_UP_SETTLE_MS
+    if (!liveId.current) return null
     // A change that lands while one read runs asks again after it, since that read may predate its row.
     if (catchingUp.current) return CATCH_UP_SETTLE_MS
     const busy = () => readOver(transcriptRef.current)
     // Events were lost between two sockets while the chat was busy: it asks again until it can be read,
     // and is then read whatever its newest row, since a turn followed live may have lost its start.
     if (busy()) return gapPending.current ? CATCH_UP_SETTLE_MS : null
-    if (gapPending.current) {
+    if (gapPending.current || readOwed.current) {
       gapPending.current = false
       catchingUp.current = true
       try {
@@ -1245,10 +1254,12 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     }
     const ticket = request.current
     catchingUp.current = true
+    const checked = check.begin()
     try {
       const tip = await newestRowId((method, path) => gateway.http(method, path), stored, profile)
       if (ticket !== request.current || busy()) return null
       const step = catchUpStep(tip, drawnTip.current, followedLive.current)
+      if (step !== 'reload') check.pass()
       if (step === 'none') return null
       if (step === 'adopt') {
         drawnTip.current = tip
@@ -1263,13 +1274,25 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       // Counted from the read's end too, so a slow read of a long chat isn't followed by another at once.
       reloadedAt.current = Date.now()
       return gapPending.current ? CATCH_UP_SETTLE_MS : null
-    } catch {
-      // The next change asks again.
+    } catch (e) {
+      // The next change asks again, or a Retry.
+      if (ticket === request.current && mayWorkLater(e)) check.fail()
       return null
     } finally {
+      checked()
       catchingUp.current = false
     }
-  }, [profile, reloadHistory])
+  }, [profile, reloadHistory, check])
+
+  /** Retry on "Couldn't check for new messages": the chat read again, and nothing sent. */
+  const checkAgain = useCallback(() => {
+    if (!chatRef.current.storedId || openingChat.current || catchingUp.current || readOver(transcriptRef.current)) return
+    catchingUp.current = true
+    void reloadHistory(true).finally(() => {
+      reloadedAt.current = Date.now()
+      catchingUp.current = false
+    })
+  }, [reloadHistory, transcriptRef])
 
   /**
    * Reads the message of a turn another app started from the newest stored rows, a moment after the
@@ -1302,7 +1325,9 @@ export function useChat(storedId: string | null, profile: string | undefined, se
         if (!item) continue
         const next = drawFromElsewhere(transcriptRef.current, item, drawnTip.current)
         if (next === 'notYet') continue
-        if (next !== 'shown') dispatch({ type: 'fromElsewhere', item, tip: drawnTip.current })
+        // Always dispatched, 'shown' included: the reducer runs drawFromElsewhere on its own state and clears
+        // the elsewhere mark (transcript.ts turnElsewhere) when the message is already drawn.
+        dispatch({ type: 'fromElsewhere', item, tip: drawnTip.current })
         return
       }
       if (sameChat()) readAtEnd()
@@ -1476,11 +1501,15 @@ export function useChat(storedId: string | null, profile: string | undefined, se
         queueRef.current.some(row => row.status === 'started' || row.starting)
       // Hermes' receipt says `queued` for every send; only one into a running turn, or behind a turn a restart cut off, waits.
       let joinsRunningTurn = hadInFlightTurn || lostRows(queueRef.current).length > 0
+      submitting.current.add(key)
       dispatch({ type: 'pending', text: trimmed, attachments: shown, key })
       let sid = liveId.current
       let held: string[] = []
       // What the turn-surface report took, for the chat it was made in (a reap-resume may change `sid` after).
       let reported: { sid: string; text: string; send: TurnSend | null } | null = null
+      /** This message in `nextUp`, taken out when its words go back to the composer: it stops nothing then. */
+      let stopping: string | null = null
+      const notNext = () => stopping && setNextUp(sends => sends.filter(id => id !== stopping))
       try {
         let createdStoredId: string | null = null
         if (!sid) {
@@ -1498,6 +1527,8 @@ export function useChat(storedId: string | null, profile: string | undefined, se
             throw new Error(t('Attachment failed: {reason}', { reason: e instanceof Error ? e.message : String(e) }))
           })
         let uploaded: UploadOutcome | null = null
+        /** The turn a message with files stops, once it was looked for; null for one that waits its turn. */
+        let stops: string | null | undefined
         const turnAhead = () =>
           transcriptRef.current.running ||
           transcriptRef.current.items.some(item => item.kind === 'user' && item.pending && item.key !== key) ||
@@ -1505,10 +1536,11 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           lostRows(queueRef.current).length > 0
         // A voice message goes up once, and Hermes writes its words and sends it (voiceArrival.ts): this computer may
         // sleep, or show another chat, by then. Words Hermes heard live are here already and go as they are. A
-        // dashboard that can't, and a message Hermes didn't send, get it as before, the recording already there.
+        // dashboard that can't, and a message Hermes didn't send, get it as before, the recording already there. So does
+        // one with other files along (hermes-conduit 5631): Hermes sends the recording alone.
         const arrival = options.voiceWords?.arrival
         if (options.voiceWords && arrival) {
-          const onArrival = !options.takeOver && !lostRows(queueRef.current).length && (await pluginServes(VOICE_MESSAGES_CAPABILITY, host))
+          const onArrival = attachments.length === 1 && !options.takeOver && !lostRows(queueRef.current).length && (await pluginServes(VOICE_MESSAGES_CAPABILITY, host))
           if (onArrival && !(await arrival.live)) {
             const mode = options.busyMode ?? profileBusyMode(path => sendHttp('GET', path), profile)
             uploaded = await upload()
@@ -1545,10 +1577,10 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           arrival.hear()
         }
         // A voice message into a running reply goes by During a response, as typed words do (hermes-conduit 5246):
-        // Steer and Interrupt take text alone, so the words go without the audio. With Queue, with nothing heard, or
-        // where the reply can't take it, the recording goes as a turn of its own below.
+        // Steer and Interrupt take text alone, so the words go without the audio. With Queue, with nothing heard, with
+        // other files along, or where the reply can't take it, the recording goes as a turn of its own below.
         let replyEnded = false
-        if (options.voiceWords && hadInFlightTurn && !createdStoredId && !lostRows(queueRef.current).length) {
+        if (options.voiceWords && attachments.length === 1 && hadInFlightTurn && !createdStoredId && !lostRows(queueRef.current).length) {
           const read = (path: string) => sendHttp('GET', path)
           const mode = options.busyMode ?? (await profileBusyMode(read, profile))
           const heard = mode === 'queue' ? '' : (await options.voiceWords.words.catch(() => '')).trim()
@@ -1563,6 +1595,19 @@ export function useChat(storedId: string | null, profile: string | undefined, se
             }
             replyEnded = taken === 'interrupted' || taken === 'idle'
           }
+        }
+        // A message with files can't go into the running reply, which takes text alone. With Interrupt it stops that reply
+        // and goes next instead (`interrupt_admission_id`, hermes-agent 71ee94d9a1): Hermes keeps the message first, then
+        // stops only the turn named here, before the upload. With Steer or Queue, while Hermes compresses the chat or
+        // waits on the user, and on `hermes dashboard`, it waits its turn.
+        // Named once: the same message sent again on a reopened chat never stops a later turn.
+        const turnNamed = transcriptRef.current.turnAdmission
+        if (sessionAuthority && attachments.length && !options.voiceWords && !options.spoken && hadInFlightTurn && !createdStoredId && !lostRows(queueRef.current).length && stops === undefined) {
+          stops = null
+          const stored = chatRef.current.storedId
+          const mode = options.busyMode ?? (await profileBusyMode(path => sendHttp('GET', path), profile))
+          // One that can't be read stops nothing: the message waits, which loses nothing.
+          if (mode === 'interrupt' && !isCompressing(stored ? keyOf(stored, profile, host) : null)) stops = await interruptibleAdmission(sendRpc, sid, profile).catch(() => null)
         }
         if (attachments.length) uploaded ??= await upload()
         held = uploaded?.heldImagePaths ?? []
@@ -1580,10 +1625,16 @@ export function useChat(storedId: string | null, profile: string | undefined, se
         if (profile) params.profile = profile
         if (sessionAuthority) params.submission_id = uuid()
         if (uploaded?.images.length) params.attachments = uploaded.images
+        if (stops) {
+          params.interrupt_admission_id = stops
+          const mine = params.submission_id as string
+          stopping = mine
+          setNextUp(sends => [...sends.slice(-7), mine])
+        }
         await continueConnection(sid)
         // Into a running turn on the Webapp, the chat's busy mode decides (busyMode.ts): the Webapp queues every
         // send, and `hermes dashboard` applies the mode to the send itself (except explicit /steer or /queue overrides).
-        // Files always wait their turn.
+        // Files never go into the turn: they stop it (`stops`, above) or wait their turn.
         // A call's ordinary request is the NEXT turn. A turn that started while the mic was open
         // must not inherit a typed composer's steer/interrupt setting. Explicit job controls are separate.
         const sendMode = options.busyMode ?? (options.spoken ? 'queue' : undefined)
@@ -1632,10 +1683,21 @@ export function useChat(storedId: string | null, profile: string | undefined, se
               if (options.spoken && (busyCandidate || transcriptRef.current.running)) throw e
               delete params.queued
               receipt = await sendRpc('prompt.submit', params)
+            } else if ('interrupt_admission_id' in params && ((e instanceof GatewayError && e.reason === 'invalid_params') || refusesUnknownParam(e, 'interrupt_admission_id'))) {
+              // A Hermes from before it (1.0.7) admitted nothing: under the same submission id, the message waits its turn.
+              delete params.interrupt_admission_id
+              receipt = await sendRpc('prompt.submit', params)
             } else {
               throw e
             }
           }
+          // It stopped the reply, so it's next and stays in the chat, not in the dock. A turn that began during the upload
+          // wasn't the one named: Hermes left it running, and the message waits behind it.
+          if ('interrupt_admission_id' in params) {
+            const now = transcriptRef.current.turnAdmission
+            joinsRunningTurn = now !== turnNamed && now !== stops && now !== receipt?.admission_id
+          }
+          if (stops && joinsRunningTurn) setNextUp(sends => sends.filter(id => id !== params.submission_id))
           // A bare stop phrase ended the chat's Local Live voice chat: nothing was admitted, so no turn settles the row.
           if (receipt?.voice_stopped === true) {
             turnSurfaceNotSent(reportedFor, reportedText, surfaceSend)
@@ -1654,6 +1716,13 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           // The Webapp's queue took it behind the running turn: it waits in the dock until its turn starts.
           // `hermes dashboard` forwards a send into a turn the gateway runs to the gateway's queue: it waits
           // there too, where the plugin's reads keep it (liveWork.ts).
+          // The receipt came after a failed reconnect. With no live
+          // subscription there's no start to settle a pending or held row.
+          // The next successful read supplies the authoritative queue.
+          if (!liveId.current && check.failed() && transcriptRef.current.items.some(item => item.key === key)) {
+            dispatch({ type: 'corrected', key, steer: false })
+            return
+          }
           const forwarded = !sessionAuthority && receipt?.forwarded === true
           if ((forwarded || (sessionAuthority && joinsRunningTurn)) && receipt?.status === 'queued' && typeof receipt.admission_id === 'string' && receipt.admission_id) {
             const admission = receipt.admission_id
@@ -1713,6 +1782,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           if (!options.takeOver && !takesOverAutomatically()) {
             // The words go back to the composer and the offer says why; Take over sends them.
             setTakeover({ surface, busy: false })
+            notNext()
             discardTurnSurface(reportedFor, reportedText, e, surfaceSend)
             if (held.length) await releaseHeldImages(sendRpc, sid, profile, held)
             dispatch({ type: 'withdrawn', key })
@@ -1728,6 +1798,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
           if (!end) {
             // The takeover was left: the message didn't go, and its marks stay on the page. The plugin forgets
             // its report too, as for the offer: Hermes never had these words (#899).
+            notNext()
             discardTurnSurface(reportedFor, reportedText, e, surfaceSend)
             return false
           }
@@ -1742,6 +1813,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
         setTakeover(null)
         return createdStoredId
       } catch (e) {
+        notNext()
         // The words go back to the composer; the chat now open gets nothing.
         if (e instanceof ChatMovedOn) return false
         // Under the chat the report was made in, which a reap-resume may have replaced since (#899).
@@ -1750,6 +1822,8 @@ export function useChat(storedId: string | null, profile: string | undefined, se
         if (sid && held.length) await releaseHeldImages(sendRpc, sid, profile, held)
         dispatch({ type: 'failed', error: e instanceof Error ? e.message : String(e), key })
         return false
+      } finally {
+        submitting.current.delete(key)
       }
     },
     [profile, sessionAuthority, openSettled, sessionFor, takeOverChat, respondConnection, sendRpc, sendHttp, host]
@@ -2242,7 +2316,7 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     async (row: QueuedPrompt, text: string) => {
       const words = text.trim()
       // Emptied is no edit: Remove from queue withdraws it.
-      if (!words || words === row.text.trim()) return
+      if (!words || words === removeVoiceText(row.text).trim()) return
       const receipt = await queueVerb<{ admission_id?: unknown }>('prompt.replace_queued', row, { submission_id: uuid(), text: words })
       if (typeof receipt?.admission_id === 'string' && receipt.admission_id) {
         dispatch({ type: 'edited', admission: row.admissionId, edited: receipt.admission_id, text: words })
@@ -2277,9 +2351,9 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       if (!words) return null
       const sid = liveId.current
       await cancelQueued(row, sid)
-      if (liveId.current !== sid) return words
+      if (liveId.current !== sid) return removeVoiceText(words)
       const sent = await send(words, [], undefined, { busyMode })
-      return sent === false ? words : null
+      return sent === false ? removeVoiceText(words) : null
     },
     [cancelQueued, send]
   )
@@ -2335,12 +2409,12 @@ export function useChat(storedId: string | null, profile: string | undefined, se
       } catch (e) {
         if (!(e instanceof GatewayError) || refusalMeansSettled(e)) {
           setQueue(rows => rows.filter(r => r.admissionId !== row.admissionId))
-          return words
+          return removeVoiceText(words)
         }
         throw e
       }
       const sent = await send(words)
-      return sent === false ? words : null
+      return sent === false ? removeVoiceText(words) : null
     },
     [discardLost, send]
   )
@@ -2588,6 +2662,12 @@ export function useChat(storedId: string | null, profile: string | undefined, se
      * reach Hermes ahead of the chat's resume (useCommands). A chat made here opens nothing.
      */
     chatOpening: connected && !!storedId && storedId !== created.current && (loading || openedFor.current !== `${storedId}\n${profile ?? ''}\n${connected}`),
+    /**
+     * True on the one render that moves to another chat, while the transcript still holds the last one's rows. Drawn
+     * there they would all be made again as the new chat's, for nothing: up to 200 ms of it before the open was even
+     * sent, and every picture among them read again from the new chat's bot (LiveTranscript draws none).
+     */
+    switching: rowsFor.current !== rowsKey && !(storedId && storedId === created.current),
     liveSession,
     /**
      * The live session of the chat asked for. In the render that moves to another chat `chat` is still the last one's,
@@ -2608,6 +2688,8 @@ export function useChat(storedId: string | null, profile: string | undefined, se
     transcriptStore,
     chat: chatWithMode,
     react,
+    check,
+    checkAgain,
     loading,
     error,
     chatGone,

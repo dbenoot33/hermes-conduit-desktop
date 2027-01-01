@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { baseName, listPath, parentPath, parseListing, parseSearch, pathForDraft, relativePath, validName } from '../src/renderer/src/state/workspace'
+import { baseName, listPath, parentPath, parseListing, parseSearch, partialNote, pathForDraft, relativePath, validName } from '../src/renderer/src/state/workspace'
 
 describe('the Folder', () => {
   it('reads the plugin’s and Hermes’ listings, and Hermes’ error codes', () => {
@@ -19,6 +19,18 @@ describe('the Folder', () => {
       { path: '/w/a.ts', line: 3, text: 'const a' },
       { path: '/w/a.ts', line: 9, text: 'a()' }
     ])
+  })
+
+  it('says when a search stopped early, and whether narrowing it helps', () => {
+    const many = (count: number) => Array.from({ length: count }, (_, n) => ({ path: `/w/${n}.ts`, lines: [{ line: 1, text: 'a' }, { line: 2, text: 'a' }] }))
+    const note = (names: unknown[], matches: unknown[], truncated: boolean) => partialNote(parseSearch({ names, matches, truncated }))
+    expect(note([], [], false)).toBeNull()
+    expect(note([], many(200), false)).toBeNull()
+    expect(note([], [], true)).toMatch(/stopped before it reached the whole folder/)
+    // 199 files are 398 lines here: files are what the host counts.
+    expect(note([], many(199), true)).toMatch(/stopped before it reached the whole folder/)
+    expect(note([], many(200), true)).toMatch(/first matches/)
+    expect(note(many(200), [], true)).toMatch(/first matches/)
   })
 
   it('splits paths, POSIX and Windows', () => {

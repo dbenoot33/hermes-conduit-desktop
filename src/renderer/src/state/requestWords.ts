@@ -19,7 +19,7 @@ export const ASKED_ANSWER_LEAD = '\n\nWhen asked whether to send this, the user 
 /** How long a request waits for the user's words: their transcript can trail the model's call. */
 export const REQUEST_WORDS_WAIT_MS = 1200
 
-const comparable = (text: string): string =>
+export const comparable = (text: string): string =>
   text
     .toLowerCase()
     .split(/[^\p{L}\p{M}\p{N}]+/u)
@@ -90,9 +90,16 @@ export function withUserWords(said: string[], request: string): string {
   return request + REQUEST_WORDS_MARKER + lines.join('\n')
 }
 
+/** Before a GPT-Live call's earlier words, sent for context. The phone's GPTLiveConversationController.delegationContextMarker. */
+export const CALL_CONTEXT_MARKER =
+  '\n\n[Recent voice conversation, for context only. Do just the request above: earlier requests marked "handled separately" were passed on before (to a job, the chat, or an answer, or turned down), so skip them unless the request above asks for them.]\n'
+
+/** Before a line of that block the user said to an earlier request, or that Hermes never got. */
+export const HANDLED = 'User (handled separately): '
+
 /** The request as the model wrote it, without the user's words: a job's title reads only this. */
 export function modelWords(request: string): string {
-  const ends = [request.indexOf(REQUEST_WORDS_MARKER), request.indexOf(ASKED_ANSWER_LEAD)].filter(at => at >= 0)
+  const ends = [request.indexOf(REQUEST_WORDS_MARKER), request.indexOf(CALL_CONTEXT_MARKER), request.indexOf(ASKED_ANSWER_LEAD)].filter(at => at >= 0)
   return ends.length ? request.slice(0, Math.min(...ends)) : request
 }
 
@@ -107,6 +114,8 @@ export class RequestWords {
   /** Where the answer just read ended: lines before it were that request's, later ones are not. */
   private boundary = 0
   private markedLine = ''
+  /** How many of `done` were said before the connection last dropped. */
+  private beforeDrop = 0
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -142,6 +151,21 @@ export class RequestWords {
     this.open = false
   }
 
+  /** The connection dropped: the words of the drop come later, and belong after what was said until now. */
+  dropped(): void {
+    this.close()
+    this.open = false
+    this.beforeDrop = this.done.length
+  }
+
+  /** The words of a drop, after what was said before it and ahead of what was said since. */
+  heardInDrop(words: string): void {
+    this.done.splice(this.beforeDrop, 0, words)
+    // Ahead of an answer being read, which stays that answer.
+    if (this.beforeDrop < this.boundary) this.boundary += 1
+    this.beforeDrop += 1
+  }
+
   private close(): void {
     const rest = this.line.slice(this.taken).trim()
     if (rest) this.done.push(rest)
@@ -159,6 +183,7 @@ export class RequestWords {
   skip(keepLine = false): void {
     // `keepLine`: only clear up to the answer; later lines are the next request's.
     this.done = keepLine ? this.done.slice(this.boundary) : []
+    this.beforeDrop = keepLine ? Math.max(0, this.beforeDrop - this.boundary) : 0
     // The answer boundary belongs to this request only: a later request can start with
     // the same word ("Yes") and must not have its prefix consumed again (issue 529 review).
     this.markedLine = ''
@@ -180,7 +205,9 @@ export class RequestWords {
    */
   giveBack(said: string[]): void {
     const back = said.map(line => line.trim()).filter(Boolean)
-    if (back.length) this.done = [...back, ...this.done]
+    if (!back.length) return
+    this.done = [...back, ...this.done]
+    this.beforeDrop += back.length
   }
 
   /** What the user said for the request being made, given `waitMs` to arrive and to stop growing. */

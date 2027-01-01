@@ -6,7 +6,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 
 // IPC's wake channels, written out: a sandboxed preload can't load a chunk it would share with the main one (test/wakeChannels.test.ts).
-const IPC = { wakeModelUrl: 'conduit:wake-model-url', wakePhrases: 'conduit:wake-phrases', wakeReport: 'conduit:wake-report' }
+const IPC = { wakeModelUrl: 'conduit:wake-model-url', wakePhrases: 'conduit:wake-phrases', wakeReport: 'conduit:wake-report', wakeFinish: 'conduit:wake-finish' }
 
 export type WakeReport = { kind: 'words'; text: string } | { kind: 'heard'; index: number } | { kind: 'listening' } | { kind: 'failed'; error: string }
 
@@ -16,6 +16,9 @@ contextBridge.exposeInMainWorld('wakeHost', {
     const handler = (_event: IpcRendererEvent, phrases: string[]) => listener(phrases)
     ipcRenderer.on(IPC.wakePhrases, handler)
     return () => ipcRenderer.removeListener(IPC.wakePhrases, handler)
+  },
+  onFinish: (listener: () => void) => {
+    ipcRenderer.on(IPC.wakeFinish, () => listener())
   },
   report: (report: WakeReport) => ipcRenderer.send(IPC.wakeReport, report)
 })

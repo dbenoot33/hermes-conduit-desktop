@@ -115,7 +115,7 @@ describe('a voice message whose words are still being transcribed', () => {
 
 describe('a voice message while a reply runs (hermes-conduit 5246)', () => {
   /** What the running turn answers a steer or a redirect, and the profile's During a response. */
-  const sendWhileRunning = async (mode: string, words: Promise<string>, control: Record<string, unknown> = {}) => {
+  const sendWhileRunning = async (mode: string, words: Promise<string>, control: Record<string, unknown> = {}, files = [file]) => {
     const conduit = (window as unknown as { conduit: Record<string, unknown> }).conduit
     const rpc = conduit.rpcOutcome as (m: string, p: Record<string, unknown>) => Promise<{ ok: boolean; result: Record<string, unknown> }>
     conduit.rpcOutcome = async (method: string, params: Record<string, unknown>) => {
@@ -131,7 +131,7 @@ describe('a voice message while a reply runs (hermes-conduit 5246)', () => {
     calls = []
     let outcome: unknown
     await act(async () => {
-      outcome = await hook.result().send(voicePromptText(4, ''), [file], undefined, { voiceWords: { seconds: 4, words } })
+      outcome = await hook.result().send(voicePromptText(4, ''), files, undefined, { voiceWords: { seconds: 4, words } })
     })
     return { outcome, methods: calls.map(c => c.method), row: hook.result().transcript.items.find(i => i.kind === 'user') }
   }
@@ -144,6 +144,15 @@ describe('a voice message while a reply runs (hermes-conduit 5246)', () => {
     expect(methods).not.toContain('prompt.submit')
     expect(row).toMatchObject({ text: 'make it nine', steer: true, attachments: [] })
   })
+  it('waits its turn with the files that go with it, whatever the setting (hermes-conduit 5631)', async () => {
+    const receipt: StagedAttachment = { id: 'f-1', name: 'receipt.pdf', kind: 'file', mime: 'application/pdf', size: 3, base64: 'AAAA' }
+    const { methods, row } = await sendWhileRunning('steer', Promise.resolve('what is this'), { 'session.steer': { status: 'queued' } }, [file, receipt])
+    expect(methods).not.toContain('session.steer')
+    expect(methods.filter(m => m === 'file.attach')).toHaveLength(2)
+    expect(methods.filter(m => m === 'prompt.submit')).toHaveLength(1)
+    expect(row && 'attachments' in row ? row.attachments : []).toHaveLength(2)
+  })
+
   it('turns the reply to the words on Interrupt', async () => {
     const { methods } = await sendWhileRunning('interrupt', Promise.resolve('stop that'), { 'session.redirect': { status: 'redirected' } })
     expect(methods).toContain('session.redirect')

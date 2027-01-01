@@ -73,7 +73,9 @@ export function onBusyModeSaved(saved: (profile: string) => void): () => void {
 /**
  * The profile's busy mode for a surface, read again when `refresh` changes (a
  * visit to Settings) and whenever Settings saves the profile's During a
- * response, in this window or another (a chat window, a beside pane).
+ * response, in this window or another (a chat window, a beside pane). Another
+ * device can change it too, so it's read again when the window comes back to
+ * the front: the composer says what a send does by it.
  */
 export function useBusyMode(profile: string | undefined, connected: boolean, refresh: unknown): BusyMode {
   const [mode, setMode] = useState<BusyMode>('interrupt')
@@ -87,6 +89,11 @@ export function useBusyMode(profile: string | undefined, connected: boolean, ref
       }),
     [profile]
   )
+  useEffect(() => {
+    const back = () => setSaves(n => n + 1)
+    window.addEventListener('focus', back)
+    return () => window.removeEventListener('focus', back)
+  }, [])
   useEffect(() => {
     if (!connected) return
     let live = true

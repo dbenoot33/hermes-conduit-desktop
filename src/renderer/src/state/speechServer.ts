@@ -31,6 +31,8 @@ export interface SpeechServerStatus {
   model: string | null
   voice: string | null
   transcriptionModel: string | null
+  protocol: string | null
+  video: boolean
   /** False from a plugin before the names (0.174.0), which has no fields for them. */
   namesItsModel: boolean
   reason: string | null
@@ -48,6 +50,8 @@ export function speechServerStatus(raw: unknown): SpeechServerStatus {
     model: text(r.model),
     voice: text(r.voice),
     transcriptionModel: text(r.transcription_model),
+    protocol: text(r.protocol),
+    video: r.video === true,
     namesItsModel: 'model' in r,
     reason: text(r.reason) ?? text(r.detail)
   }
@@ -67,6 +71,10 @@ export interface SpeechServerPreset {
   needsKey: boolean
   /** The server has a model of its own, so Hermes answers starts on. */
   drivesTurns: boolean
+  /** The server answers Live > Local calls with its own model. */
+  ownModel: boolean
+  protocol: string | null
+  video: boolean
 }
 
 export function speechServerPresets(raw: unknown): SpeechServerPreset[] {
@@ -87,7 +95,10 @@ export function speechServerPresets(raw: unknown): SpeechServerPreset[] {
         voice: text(r.voice),
         transcriptionModel: text(r.transcription_model),
         needsKey: r.needs_key === true,
-        drivesTurns: r.drive_turns === true
+        drivesTurns: r.drive_turns === true,
+        ownModel: r.own_model === true,
+        protocol: text(r.protocol),
+        video: r.video === true
       }
     ]
   })
@@ -99,6 +110,8 @@ export interface SpeechServerTest {
   reason: string | null
   /** What the server's first event says: it answers by itself, the kind of server Hermes answers is for. */
   answersAlone: boolean | null
+  protocol?: string | null
+  video?: boolean
 }
 
 export function speechServerTest(raw: unknown): SpeechServerTest {
@@ -108,7 +121,9 @@ export function speechServerTest(raw: unknown): SpeechServerTest {
     connected: r.connected === true,
     latencyMs: typeof r.latency_ms === 'number' ? Math.round(r.latency_ms) : null,
     reason: text(r.reason) ?? text(r.detail),
-    answersAlone: typeof abilities?.answers_alone === 'boolean' ? abilities.answers_alone : null
+    answersAlone: typeof abilities?.answers_alone === 'boolean' ? abilities.answers_alone : null,
+    protocol: text(abilities?.protocol),
+    video: abilities?.video === true
   }
 }
 
@@ -151,6 +166,8 @@ export interface SpeechServerChange {
   names?: Partial<Names>
   driveTurns?: boolean
   ownModel?: boolean
+  protocol?: string
+  video?: boolean
 }
 
 /**
@@ -174,6 +191,8 @@ export function withSpeechServer(config: Row, change: SpeechServerChange): Row {
   for (const [key, value] of Object.entries(change.names ?? {})) put(key, value)
   put('drive_turns', change.driveTurns)
   put('own_model', change.ownModel)
+  put('protocol', change.protocol)
+  put('video', change.video)
   voice.speech_server = server
   return { ...config, voice }
 }

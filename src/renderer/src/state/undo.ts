@@ -9,7 +9,7 @@
  * per call, so N turns take N calls — and only one without that method too
  * (`-32601`) goes back to `slash.exec`.
  */
-import { flaggedSummary, userWords, type HistoryRow, type TranscriptItem } from './transcript'
+import { flaggedSummary, sentWords, userWords, type HistoryRow, type TranscriptItem } from './transcript'
 import { authorityMutation } from './chatActions'
 
 type Rpc = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
@@ -85,6 +85,8 @@ export async function undoChat(
 export interface RewindTurn {
   rowId: number
   text: string | null
+  /** What a retry sends, when a live call added text for Hermes that `text` leaves out. */
+  sent?: string
 }
 
 /** A rewind receipt's words: read as the transcript reads the row (scaffolding and summary carrier
@@ -114,7 +116,8 @@ export function rewindTurns(messages: readonly unknown[] | null | undefined): Re
     if (!rowId || row.archived === true || flaggedSummary(raw as HistoryRow)) continue
     const kind = row.display_kind
     if (kind !== undefined && kind !== null && kind !== '' && kind !== 'steer') continue
-    turns.push({ rowId, text: userWords(raw as HistoryRow) || null })
+    const sent = sentWords(raw as HistoryRow)
+    turns.push({ rowId, text: userWords(raw as HistoryRow) || null, ...(sent ? { sent } : {}) })
   }
   return turns
 }
@@ -179,5 +182,5 @@ export async function rewindChat(
         : 1
   if (count <= 0) return { message: '', removed: 0 }
   const carried = receiptWords(answer.target_message)
-  return { message: message || carried || target.text || '', removed: count }
+  return { message: (retry && target.sent) || message || carried || target.text || '', removed: count }
 }

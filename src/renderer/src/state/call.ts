@@ -12,8 +12,8 @@ export const QUIET_LEVEL = 0.045
 export const PAUSE_MS = 1300
 /** Speech must last this long to count, so a click or a cough doesn't. */
 export const SPEECH_MS = 250
-/** The longest a turn listens. */
-export const MAX_TURN_S = 120
+/** The longest a turn listens, hands-free or held, as on the phone: room to read a passage aloud. */
+export const MAX_TURN_S = 300
 
 export interface VoiceState {
   heard: boolean

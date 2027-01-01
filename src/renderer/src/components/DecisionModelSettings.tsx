@@ -1,13 +1,23 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { t } from '@shared/i18n'
 import { ask } from '../state/dialogs'
 import type { ModelProviderRow } from '../state/models'
 import { WORK, workPath } from '../state/work'
 import { DECISION_TASK, decisionEntryProblem, decisionFormatCaption, decisionTestResult, type DecisionModel } from '../state/workSettings'
+import { helperPicks } from '../state/helperPicks'
+import { modelHidden } from '../state/modelVisibility'
 import { ModelChooser } from './ModelChooser'
+import { useModelVisibility } from './ModelOptions'
 
 interface Props {
   bot: string
+  botName: string
+  /** What the model does here (helperUse): decides who hears of a finding, or reads reports and writes a note. */
+  use: 'decides' | 'reads'
+  /** Under Ask Me First: only the model, which reads along whatever Let a Model Pass On Findings says. */
+  modelOnly?: boolean
+  /** The tip led here: the model list is open from the start, and this is told so. */
+  onOpened?: () => void
   decision: DecisionModel
   providers: ModelProviderRow[] | null
   /** The page's calls, pinned to its dashboard. */
@@ -17,13 +27,15 @@ interface Props {
   keyInTheOpen: boolean
   /** Saves the switch through the page, which shows what the host kept. */
   onSwitch: (on: boolean) => Promise<boolean>
+  /** Reads the settings again after a model is saved without the switch. */
+  onSaved: () => Promise<void>
 }
 
 /**
  * Edit Bot > Work > Coordination: the model that decides which workstreams should hear about a finding. Any model in
  * the picker, or a name, endpoint and key entered by hand. The host keeps the key and never sends it back.
  */
-export function DecisionModelSettings({ bot, decision, providers, http, disabled, keyInTheOpen, onSwitch }: Props) {
+export function DecisionModelSettings({ bot, botName, use, modelOnly, onOpened, decision, providers, http, disabled, keyInTheOpen, onSwitch, onSaved }: Props) {
   const [byHand, setByHand] = useState(false)
   const [model, setModel] = useState('')
   const [endpoint, setEndpoint] = useState('')
@@ -69,7 +81,8 @@ export function DecisionModelSettings({ bot, decision, providers, http, disabled
       setKey('')
       setByHand(false)
       // Also re-reads the settings, so the row shows what the host kept.
-      await onSwitch(true)
+      if (modelOnly) await onSaved()
+      else await onSwitch(true)
     } catch (e) {
       setError(t('Couldn’t save that change: {error}', { error: e instanceof Error ? e.message : String(e) }))
     } finally {
@@ -90,25 +103,39 @@ export function DecisionModelSettings({ bot, decision, providers, http, disabled
     }
   }
 
+  // Hidden with Edit, a model isn't suggested either.
+  const { visibility } = useModelVisibility()
+  const picks = useMemo(() => helperPicks(providers, use === 'decides', (provider, model) => modelHidden(visibility, provider, model)), [providers, use, visibility])
+  const title = modelOnly ? t('Watch Model') : t('Decision Model')
+
   return (
     <>
-      <label className="toggle">
-        <input type="checkbox" role="switch" checked={decision.on} disabled={locked} onChange={e => void onSwitch(e.target.checked)} />
-        {t('Let a Model Pass On Findings')}
-      </label>
-      <p className="meta">
-        {t('When a workstream finds or changes something, this model decides which others should hear about it. It’s sent the finding and what the others are working on. Off: they only message each other themselves.')}
-      </p>
-      {decision.on ? (
+      {modelOnly ? null : (
+        <>
+          <label className="toggle">
+            <input type="checkbox" role="switch" checked={decision.on} disabled={locked} onChange={e => void onSwitch(e.target.checked)} />
+            {t('Let a Model Pass On Findings')}
+          </label>
+          <p className="meta">
+            {t('When a workstream finds or changes something, this model decides which others should hear about it. It’s sent the finding and what the others are working on. Off: they only message each other themselves.')}
+          </p>
+        </>
+      )}
+      {decision.on || modelOnly ? (
         <>
           <div className="pset-row">
-            <span>{t('Decision Model')}</span>
+            <span>{title}</span>
             <ModelChooser
               value={decision.model ? `${entered ? t('Entered by Hand') : decision.provider}\n${decision.model}` : ''}
               providers={providers}
               defaultLabel={decision.automatic || decision.model ? t('Automatic') : null}
               emptyLabel={t('Choose a Model')}
-              label={t('Decision Model')}
+              label={title}
+              onStartsOpen={onOpened}
+              recommended={[
+                { title: t('Decision models'), picks: picks.decide },
+                { title: t('Small, fast chat models'), picks: picks.chat }
+              ]}
               disabled={locked}
               onChange={next => {
                 const [provider = '', picked = ''] = next.split('\n')
@@ -118,7 +145,12 @@ export function DecisionModelSettings({ bot, decision, providers, http, disabled
           </div>
           {entered ? <p className="meta decision-model-endpoint">{decision.endpoint}</p> : null}
           {decision.format ? <p className="meta">{decisionFormatCaption(decision.format)}</p> : null}
-          {decision.automatic ? <p className="meta">{t('Hermes chooses the helper model. Pick one to use a decision model instead.')}</p> : null}
+          <p className="meta">
+            {use === 'decides'
+              ? t('It only decides who hears about a finding. It doesn’t write {bot}’s replies or do the work, so a decision model such as Jev or a small, fast chat model is enough.', { bot: botName })
+              : t('A helper model reads what workstreams report while they work and tells {bot} when one may affect another. A small, fast model is enough.', { bot: botName })}
+            {decision.automatic ? ` ${t('Automatic normally uses {bot}’s main chat model.', { bot: botName })}` : null}
+          </p>
           {byHand ? (
             <div className="decision-model-form">
               <label className="provider-field">

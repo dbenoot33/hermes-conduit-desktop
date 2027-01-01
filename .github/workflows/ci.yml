@@ -66,6 +66,9 @@ jobs:
       - run: pnpm build:demo
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:demo --shots demo-shots
+      # The same demo by keyboard alone: what a screen reader is offered, and where the keyboard is after each step.
+      - run: pnpm test:keyboard
+        if: ${{ !cancelled() }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -105,8 +108,8 @@ jobs:
           files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" --paginate --jq '.[].filename')
           echo "$files"
           # Paths that never reach a packaged app: the demo's own code and
-          # build, its smoke test, the unit tests and Markdown.
-          other=$(printf '%s\n' "$files" | grep -Ev '^(src/renderer/demo/|test/|vite\.demo\.config\.mts$|scripts/demo-smoke\.mjs$)|\.md$' || true)
+          # build, its two checks, the unit tests and Markdown.
+          other=$(printf '%s\n' "$files" | grep -Ev '^(src/renderer/demo/|test/|vite\.demo\.config\.mts$|scripts/demo-(smoke|keyboard|server)\.mjs$)|\.md$' || true)
           if [ -n "$files" ] && [ -z "$other" ]; then
             echo "Only the demo or tests changed: packaging on Linux alone."
             echo 'os=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"

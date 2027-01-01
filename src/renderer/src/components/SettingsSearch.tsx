@@ -69,6 +69,7 @@ export function SettingsSearchResults({
   results,
   query,
   unavailable,
+  scopeOf,
   onOpen,
   onClear,
   field,
@@ -78,6 +79,8 @@ export function SettingsSearchResults({
   query: string
   /** Why a result can't be opened now (its page needs Hermes), or null. */
   unavailable: (entry: IndexedSetting) => string | null
+  /** Who the setting is for (state/settingsScope.ts), or null where it says nothing. */
+  scopeOf: (entry: IndexedSetting) => string | null
   onOpen: (entry: IndexedSetting) => void
   onClear: () => void
   field: RefObject<HTMLInputElement | null>
@@ -110,12 +113,16 @@ export function SettingsSearchResults({
           {results.map(entry => {
             const why = unavailable(entry)
             const place = settingPlace(entry).join(' › ')
+            const scope = scopeOf(entry)
             return (
               <li key={entry.id}>
                 <button className="settings-link" data-result={entry.id} disabled={why !== null} onClick={() => onOpen(entry)}>
                   <span className="settings-link-label">{entry.label}</span>
                   <span className="settings-link-detail">
-                    <span>{why ?? place}</span>
+                    <span>
+                      {why ?? place}
+                      {scope ? <span className="setting-scope">{scope}</span> : null}
+                    </span>
                     <Icon name="chevron" />
                   </span>
                 </button>

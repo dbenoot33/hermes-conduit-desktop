@@ -42,6 +42,12 @@ export interface SectionRailProps {
   /** Opens Settings on the Workbench's switch, from Code's line while it is off. */
   onWorkbenchSettings?: () => void
   needsCount: number
+  /** A Bot Chat or group chat wears the bots list's unread dot. */
+  botsUnread?: boolean
+  /** The Chats list shows an unread chat. */
+  chatsUnread?: boolean
+  /** Tasks in Blocked, on every board: each waits on the user. */
+  blockedTasks?: number
   onSelect: (section: RailSection) => void
   onSettings: () => void
   /** A Conduit update is downloaded and waits for Restart to Update. */
@@ -87,6 +93,9 @@ export function SectionRail({
   workbenchOn = true,
   onWorkbenchSettings,
   needsCount,
+  botsUnread = false,
+  chatsUnread = false,
+  blockedTasks = 0,
   onSelect,
   onSettings,
   settingsDot,
@@ -174,7 +183,11 @@ export function SectionRail({
     if (section === 'pulse' && pulseUnseen) return t('Pulse, new cards')
     if (section === 'inbox' && inboxUnread) return t('Inbox, {count}', { count: inboxUnread })
     if (section === 'needs' && needsCount) return t('Needs you, {count}', { count: needsCount })
-    if (section === 'chats' && browserLine) return `${sectionTitle(section)}, ${browserLine}`
+    if (section === 'tasks' && blockedTasks) return `${sectionTitle(section)}, ${t('{count} blocked', { count: blockedTasks })}`
+    const parts = [sectionTitle(section)]
+    if ((section === 'bots' && botsUnread) || (section === 'chats' && chatsUnread)) parts.push(t('Unread'))
+    if (section === 'chats' && browserLine) parts.push(browserLine)
+    if (parts.length > 1) return parts.join(', ')
     return sectionTitle(section)
   }
 
@@ -233,7 +246,8 @@ export function SectionRail({
                 onSelect={() => onSelect(section)}
               >
                 <NavGlyph name={section} />
-                {section === 'chats' && browserLine ? <span className="rail-dot" aria-hidden="true" /> : null}
+                {(section === 'chats' && (browserLine || chatsUnread)) || (section === 'bots' && botsUnread) ? <span className="rail-dot" aria-hidden="true" /> : null}
+                {section === 'tasks' && blockedTasks > 0 ? <span className="rail-dot needs" aria-hidden="true" /> : null}
                 {section === 'pulse' && pulseUnseen > 0 && activeSection !== 'pulse' ? (
                   <span className="badge">{pulseUnseen > 99 ? '99+' : pulseUnseen}</span>
                 ) : null}

@@ -139,7 +139,7 @@ vi.mock('../src/main/settings', () => ({
 }))
 
 import { driver, stopDriver } from '../src/main/pcDriver'
-import { askPage, askPc, barOutOfCapture, barPage, closePcAsk, endScreenBar, initPcControl, pcControlState, runPcRequest, runTalkClick, setPcControl, showScreenBar, stopControl } from '../src/main/pcControl'
+import { askPage, askPc, barOutOfCapture, barPage, closePcAsk, endScreenBar, initPcControl, onScreenCapture, pcControlState, runPcRequest, runTalkClick, setPcControl, showScreenBar, stopControl } from '../src/main/pcControl'
 import type { PcRequest } from '../src/shared/ipc'
 
 const request = (session: string, extra: Partial<PcRequest> = {}): PcRequest => ({
@@ -510,6 +510,27 @@ describe('barOutOfCapture', () => {
     expect(bar.showInactive).toHaveBeenCalledTimes(1)
     expect(bar.visible).toBe(true)
     stopControl(false)
+  })
+
+  it('takes Voice Control’s strip out first, once for captures that overlap, and gives it back after the last', async () => {
+    const said: string[] = []
+    onScreenCapture(aside => (said.push(aside ? 'aside' : 'back'), true))
+    let finishA: () => void = () => undefined
+    let finishB: () => void = () => undefined
+    const a = barOutOfCapture(() => (said.push('A'), new Promise<void>(resolve => (finishA = resolve))))
+    await new Promise(resolve => setTimeout(resolve, 40))
+    // A moment for the screen to be drawn without it.
+    expect(said).toEqual(['aside'])
+    await new Promise(resolve => setTimeout(resolve, 80))
+    const b = barOutOfCapture(() => (said.push('B'), new Promise<void>(resolve => (finishB = resolve))))
+    await new Promise(resolve => setTimeout(resolve, 120))
+    finishA()
+    await a
+    expect(said).toEqual(['aside', 'A', 'B'])
+    finishB()
+    await b
+    expect(said).toEqual(['aside', 'A', 'B', 'back'])
+    onScreenCapture(() => false)
   })
 
   it('keeps the bar down until the last of two captures is done', async () => {

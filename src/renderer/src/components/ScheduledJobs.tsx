@@ -333,7 +333,7 @@ export function ScheduledJobs({ bots, connected, profile, onProfile, tiles = [],
         ) : null}
         </div>
       </section>
-      <main className="needs job-pane">
+      <main aria-label={t('Scheduled jobs')} className="needs job-pane">
         <div className="needs-inner">
           {note ? (
             <div className="model-note" role="status">

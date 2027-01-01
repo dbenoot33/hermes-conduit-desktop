@@ -73,10 +73,10 @@ export function openFromOwner(access: GuestAccess, delivered: Delivered, now: nu
 
 export const botsOf = (rows: unknown): GuestBot[] | null => Array.isArray(rows)
   ? rows.flatMap((row: unknown) => {
-    const r = row as { id?: unknown; name?: unknown; avatar?: unknown }
+    const r = row as { id?: unknown; name?: unknown; avatar?: unknown; live?: unknown }
     if (!r || typeof r.id !== 'string' || typeof r.name !== 'string') return []
     const avatar = avatarOf(r.avatar)
-    return [avatar ? { id: r.id, name: r.name, avatar } : { id: r.id, name: r.name }]
+    return [{ id: r.id, name: r.name, ...(avatar ? { avatar } : {}), ...(r.live === true ? { live: true as const } : {}) }]
   })
   : null
 

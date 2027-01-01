@@ -16,6 +16,8 @@ import type { LiveSocketEvent } from '../src/shared/ipc'
 type Outcome = { ok: true; result: unknown } | { ok: false; error: string }
 let current = 'seabag'
 let boardsReads = 0
+/** What the board shown has in Blocked. */
+let blockedTasks: { id: string; title: string }[] = []
 /** The next boards reads fail this many times, as a blip would. */
 let boardsFails = 0
 /** The board read carries `latest_event_id`, so the live stream opens. */
@@ -38,6 +40,7 @@ const board = () => ({
             ? [{ id: 'b', title: 'Task b', assignee: 'atlas' }]
             : [{ id: 'c', title: 'Task c', assignee: 'work' }]
     },
+    { name: 'blocked', tasks: blockedTasks },
     { name: 'done', tasks: [] }
   ],
   assignees: current === 'seabag' ? ['work'] : current === 'other' ? ['atlas'] : ['work'],
@@ -85,6 +88,7 @@ beforeEach(() => {
   localStorage.clear()
   current = 'seabag'
   boardsReads = 0
+  blockedTasks = []
   boardsFails = 0
   liveBoard = false
   heldBoards = null
@@ -105,8 +109,44 @@ beforeEach(() => {
 
 afterEach(() => vi.useRealTimers())
 
+/** Time goes by, its updates drawn: outside `act` React draws them on its own clock, late on a busy machine. */
+const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
 const currentSlug = (hook: { result: () => ReturnType<typeof useKanban> }) =>
   hook.result().lists[0]?.boards.find(row => row.current)?.slug ?? null
+
+describe('a task blocked on another board (hermes-conduit issue 5543)', () => {
+  it('shows in the picker as soon as the rail’s read finds it, with Tasks open', async () => {
+    const { noteBlockedTasks } = await import('../src/renderer/src/state/blockedTasks')
+    setKanbanHost('blocked-1')
+    const hook = renderHook(() => useKanban(true, true), undefined)
+    await settle()
+    const blocked = () => hook.result().lists[0]?.boards.map(row => row.blocked)
+    expect(blocked()).toEqual([undefined, undefined, undefined])
+    act(() => noteBlockedTasks('blocked-1', [{ slug: 'other', name: 'Other', total: 1, current: false, blocked: 1 }]))
+    expect(blocked()).toEqual([undefined, 1, undefined])
+    hook.unmount()
+  })
+
+  it('asks for the counts at once when a task goes into Blocked on the board shown, and only then', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem('conduit.kanbanBoard', 'seabag')
+    setKanbanHost('blocked-2')
+    const hook = renderHook(() => useKanban(true, true), undefined)
+    await settle()
+    const before = boardsReads
+    // A change that leaves Blocked alone asks for nothing.
+    current = 'other'
+    await pass(BOARD_POLL_MS)
+    await settle()
+    expect(boardsReads).toBe(before)
+    blockedTasks = [{ id: 'z', title: 'Task z' }]
+    await pass(BOARD_POLL_MS)
+    await settle()
+    expect(boardsReads).toBe(before + 1)
+    hook.unmount()
+  })
+})
 
 describe('the board another client makes current (desktop#1135)', () => {
   it('re-reads the boards when an unpinned board read changed, so the list names the new one', async () => {
@@ -120,7 +160,7 @@ describe('the board another client makes current (desktop#1135)', () => {
     expect(boardsReads).toBe(1)
     // Another client makes Other current: the poll's next read brings Other's lanes.
     current = 'other'
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(hook.result().board?.columns[0]?.tasks.map(t => t.id)).toEqual(['b'])
     expect(currentSlug(hook)).toBe('other')
@@ -136,13 +176,13 @@ describe('the board another client makes current (desktop#1135)', () => {
     expect(currentSlug(hook)).toBe('seabag')
     current = 'other'
     boardsFails = 1
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     // The board moved but the boards read was a blip: the list still names SeaBag.
     expect(hook.result().board?.columns[0]?.tasks.map(t => t.id)).toEqual(['b'])
     expect(currentSlug(hook)).toBe('seabag')
     // The next tick asks again, so the view does not keep the old board's filter for the session.
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(currentSlug(hook)).toBe('other')
     hook.unmount()
@@ -157,7 +197,7 @@ describe('the board another client makes current (desktop#1135)', () => {
     expect(boardsReads).toBe(1)
     // The pinned board reads change (a task moved); its board is the one picked, so the boards list is not asked.
     current = 'other'
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(boardsReads).toBe(1)
     hook.unmount()
@@ -170,7 +210,7 @@ describe('the board another client makes current (desktop#1135)', () => {
     await settle()
     expect(currentSlug(hook)).toBe('seabag')
     // Past the throttle, so the follow this read owes asks at once.
-    await vi.advanceTimersByTimeAsync(6_000)
+    await pass(6_000)
     current = 'other'
     await act(async () => {
       await hook.result().patch({ id: 'a' } as never, { status: 'todo' })
@@ -190,10 +230,10 @@ describe('the board another client makes current (desktop#1135)', () => {
     expect(currentSlug(hook)).toBe('seabag')
     expect(boardsReads).toBe(1)
     // Past the follow throttle, so the batch's follow asks at once.
-    await vi.advanceTimersByTimeAsync(6_000)
+    await pass(6_000)
     current = 'other'
     act(() => deliver(['b'], 1))
-    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    await pass(COALESCE_MS)
     await settle()
     expect(hook.result().board?.columns[0]?.tasks.map(t => t.id)).toEqual(['b'])
     expect(currentSlug(hook)).toBe('other')
@@ -208,15 +248,15 @@ describe('the board another client makes current (desktop#1135)', () => {
     await settle()
     expect(boardsReads).toBe(1)
     // The first switch's boards read goes out, and is held.
-    await vi.advanceTimersByTimeAsync(6_000)
+    await pass(6_000)
     heldBoards = []
     current = 'other'
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(boardsReads).toBe(2)
     // The second switch, past the throttle, sends a second read.
     current = 'third'
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(boardsReads).toBe(3)
     const [older, newer] = heldBoards!
@@ -240,18 +280,18 @@ describe('the board another client makes current (desktop#1135)', () => {
     act(() => heard?.({ id: 'live-1', type: 'open' }))
     expect(currentSlug(hook)).toBe('seabag')
     // Past the throttle: the first switch's boards read goes out, and is held.
-    await vi.advanceTimersByTimeAsync(6_000)
+    await pass(6_000)
     heldBoards = []
     current = 'other'
     act(() => deliver(['b'], 1))
-    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    await pass(COALESCE_MS)
     await settle()
     expect(boardsReads).toBe(2)
     expect(currentSlug(hook)).toBe('seabag')
     // A second switch lands while that answer is still out: within the throttle, its follow is owed, not sent.
     current = 'third'
     act(() => deliver(['c'], 2))
-    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    await pass(COALESCE_MS)
     await settle()
     expect(hook.result().board?.columns[0]?.tasks.map(t => t.id)).toEqual(['c'])
     expect(boardsReads).toBe(2)
@@ -263,10 +303,10 @@ describe('the board another client makes current (desktop#1135)', () => {
     await settle()
     // The read that went out before the second switch still throttles the tick at the poll's pace; with the stream up,
     // the tick after it comes at the 60 s backstop and asks again.
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(boardsReads).toBe(2)
-    await vi.advanceTimersByTimeAsync(LIVE_BOARD_POLL_MS)
+    await pass(LIVE_BOARD_POLL_MS)
     await settle()
     expect(currentSlug(hook)).toBe('third')
     expect(boardsReads).toBe(3)
@@ -281,11 +321,11 @@ describe('the board another client makes current (desktop#1135)', () => {
     await settle()
     expect(currentSlug(hook)).toBe('seabag')
     // Past the throttle: a switch's boards read goes out, and is held.
-    await vi.advanceTimersByTimeAsync(6_000)
+    await pass(6_000)
     heldBoards = []
     current = 'other'
     act(() => deliver(['b'], 1))
-    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    await pass(COALESCE_MS)
     await settle()
     expect(boardsReads).toBe(2)
     expect(currentSlug(hook)).toBe('seabag')
@@ -307,7 +347,7 @@ describe('the board another client makes current (desktop#1135)', () => {
     await settle()
     expect(currentSlug(hook)).toBe('seabag')
     // The next tick asks the boards again, so the old board's filter does not stay for the session.
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(currentSlug(hook)).toBe('other')
     expect(boardsReads).toBe(4)
@@ -322,11 +362,11 @@ describe('the board another client makes current (desktop#1135)', () => {
     await settle()
     expect(currentSlug(hook)).toBe('seabag')
     // Past the throttle: a switch's boards read goes out, and is held.
-    await vi.advanceTimersByTimeAsync(6_000)
+    await pass(6_000)
     heldBoards = []
     current = 'other'
     act(() => deliver(['b'], 1))
-    await vi.advanceTimersByTimeAsync(COALESCE_MS)
+    await pass(COALESCE_MS)
     await settle()
     expect(boardsReads).toBe(2)
     expect(currentSlug(hook)).toBe('seabag')
@@ -350,7 +390,7 @@ describe('the board another client makes current (desktop#1135)', () => {
     await act(async () => releases.forEach(release => release()))
     await settle()
     // Nothing is owed, so the next tick does not ask the boards again.
-    await vi.advanceTimersByTimeAsync(LIVE_BOARD_POLL_MS)
+    await pass(LIVE_BOARD_POLL_MS)
     await settle()
     expect(currentSlug(hook)).toBe('other')
     expect(boardsReads).toBe(3)
@@ -392,22 +432,56 @@ describe('the board another client makes current, drawn (desktop#1135)', () => {
     const { element, root } = await draw()
     // Assigned to: work, whose only task is on SeaBag. Done is empty, so it folds out of the board.
     act(() => (element.querySelector('.board-who') as HTMLElement).click())
-    await vi.advanceTimersByTimeAsync(100)
+    await pass(100)
     await settle()
     const option = [...document.querySelectorAll('[role="option"]')].find(row => row.textContent === 'Work') as HTMLElement | undefined
     expect(option).toBeDefined()
     act(() => option!.click())
-    await vi.advanceTimersByTimeAsync(100)
+    await pass(100)
     await settle()
     expect(who(element)).toContain('Work')
     expect(laneNames(element)).toEqual(['To Do'])
     // Another client makes Other current: its task is atlas's, so the old filter would empty every lane.
     current = 'other'
-    await vi.advanceTimersByTimeAsync(BOARD_POLL_MS)
+    await pass(BOARD_POLL_MS)
     await settle()
     expect(who(element)).toContain('Anyone')
     expect(laneNames(element)).toEqual(['To Do'])
     expect(element.querySelector('section.lane[aria-label="To Do"] button.card')?.textContent).toContain('Task b')
+    act(() => root.unmount())
+    element.remove()
+  })
+
+  it('leads from the rail’s dot to a task blocked on another board: a dot on the picker, not for the board shown', async () => {
+    const { noteBlockedTasks } = await import('../src/renderer/src/state/blockedTasks')
+    setKanbanHost('blocked-drawn')
+    const { element, root } = await draw()
+    const row = (slug: string, blocked: number) => ({ slug, name: slug, total: 1, current: false, blocked })
+    const picker = () => element.querySelector('.board-picker:not(.board-who)')
+    const named = () => element.querySelector('[aria-label="Board, 2 blocked"]')
+    act(() => noteBlockedTasks('blocked-drawn', [row('seabag', 1)]))
+    expect(picker()?.querySelector('.wait-dot')).toBeNull()
+    act(() => noteBlockedTasks('blocked-drawn', [row('seabag', 1), row('other', 2)]))
+    expect(picker()?.querySelector('.wait-dot')).not.toBeNull()
+    expect(named()).not.toBeNull()
+    act(() => root.unmount())
+    element.remove()
+  })
+
+  it('carries the rail’s dot on Tasks’ Board tab while Scheduled shows', async () => {
+    const path = '../src/renderer/src/components/Tasks.tsx'
+    const { Tasks } = (await import(/* @vite-ignore */ path)) as { Tasks: unknown }
+    const element = document.createElement('div')
+    document.body.append(element)
+    const root = createRoot(element)
+    const tab = (name: string) => [...element.querySelectorAll<HTMLElement>('[role="tab"]')].find(b => b.textContent === name)!
+    act(() => root.render(createElement(Tasks as never, { blockedTasks: 2, connected: false, bots: [], profile: null, onProfile: () => {}, onOpenRun: () => {} } as never)))
+    await settle()
+    expect(tab('Board').querySelector('.wait-dot')).toBeNull()
+    act(() => tab('Scheduled').click())
+    await settle()
+    expect(tab('Board').querySelector('.wait-dot')).not.toBeNull()
+    expect(tab('Board').getAttribute('aria-label')).toBe('Board, 2 blocked')
     act(() => root.unmount())
     element.remove()
   })

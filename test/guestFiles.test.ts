@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
+import { deviceZone } from '../src/shared/guestReminders'
 import { GuestAccessStore, memoryVault, type GuestAccess } from '../src/main/guestAccess'
 import { GuestSession } from '../src/main/guestSession'
 import type { OpenedEnvelope } from '../src/main/roomEnvelope'
@@ -112,7 +113,9 @@ describe('guest files on the wire', () => {
     try {
       await session.send(v.chat as string, null, '', null, v.files as never, v.voice as never)
       const body = withoutReq(mailbox.sent[0].opened!.body)
-      const { turn: _turn, ...rest } = body
+      const { turn: _turn, zone, rings, ...rest } = body
+      expect(zone).toBe(deviceZone())
+      expect(rings).toBe(true)
       const { turn: _vturn, ...expected } = withoutReq(v)
       expect(rest).toEqual(expected)
     } finally { session.stop() }

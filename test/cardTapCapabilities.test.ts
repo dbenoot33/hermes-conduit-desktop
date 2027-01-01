@@ -10,7 +10,7 @@ vi.mock('../src/renderer/src/gateway', () => ({
 const { useCardTapCapabilities } = await import('../src/renderer/src/state/cardActions')
 const { askPluginStatus } = await import('../src/renderer/src/state/plugin')
 
-const status = (loaded: string) => ({ version: loaded, loaded_version: loaded, capabilities: ['card-taps', 'card-tap-drop', 'card-state'] })
+const status = (loaded: string) => ({ version: loaded, loaded_version: loaded, capabilities: ['card-taps', 'card-tap-drop', 'card-state', 'board-checklists'] })
 
 afterEach(() => gatewayHttp.mockReset())
 
@@ -20,7 +20,7 @@ describe("a dashboard's card tap capabilities", () => {
     const hook = renderHook(({ connected }: { connected: boolean }) => useCardTapCapabilities(connected, 'https://a'), { connected: true })
     await settle()
     expect(gatewayHttp).toHaveBeenCalledTimes(1)
-    expect(hook.result()).toEqual({ taps: true, drops: true, states: true, written: false, keeps: false, exports: false })
+    expect(hook.result()).toEqual({ taps: true, drops: true, states: true, checklists: true, written: false, keeps: false, exports: false })
     // Another caller's read of the same version asks nothing more.
     await askPluginStatus(async () => status('0.300.0'))
     await settle()

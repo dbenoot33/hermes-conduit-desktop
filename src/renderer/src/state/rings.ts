@@ -10,6 +10,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { gateway, keptGateway, shownHostHttp } from '../gateway'
+import { chatsOpened } from './chatOpens'
 import { STATUS_PATH, askPluginStatus, serves, type PluginStatus } from './plugin'
 import { isTestRing } from './callSettings'
 
@@ -398,6 +399,7 @@ export function useRings(connected: boolean, hosts: readonly RingHost[], activeH
   )
 
   const read = useCallback(async () => {
+    await chatsOpened()
     const asked = generation.current
     await Promise.all(
       targetsRef.current.map(async target => {

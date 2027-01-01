@@ -9,6 +9,7 @@ import { writeFileAtomic } from './atomicWrite'
 import { join } from 'node:path'
 import { LANGUAGES, pickLanguage, setLanguage, type Language } from '../shared/i18n'
 import { storedGraphicsChoice, type GraphicsChoice } from '../shared/graphics'
+import { storedInterfaceSize } from '../shared/interfaceSize'
 import type { EncoderPreference } from '../shared/studio'
 import type { AppIconChoice, HotkeyName, LanguageChoice, LinksOpenIn, PcControlSettings, ThemeChoice, ThisComputerSettings } from '../shared/ipc'
 import { storedHotkey } from '../shared/accelerator'
@@ -24,9 +25,11 @@ interface StoredSettings {
   quickAsk?: unknown
   liveCall?: unknown
   liveCallHere?: unknown
+  voiceControl?: unknown
   hideDock?: unknown
   menuBarIcon?: unknown
   graphics?: unknown
+  interfaceSize?: unknown
   pcControl?: unknown
   thisComputer?: unknown
   linksOpenIn?: unknown
@@ -233,10 +236,22 @@ export function chooseGraphics(choice: GraphicsChoice): boolean {
   }
 }
 
+/** Settings › Appearance › Interface size (desktop issue 2664): 1 until one is picked. */
+export const interfaceSizeChoice = (): number => storedInterfaceSize(read().interfaceSize)
+
+export function chooseInterfaceSize(size: number): boolean {
+  try {
+    writeFileAtomic(path(), JSON.stringify({ ...read(), interfaceSize: size }, null, 2))
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** A global shortcut: the keys picked in Settings, null when it's turned off, its default for this system until either (storedHotkey). */
 export function hotkeyAccelerator(which: HotkeyName): string | null {
   const settings = read()
-  const stored = { quickAsk: settings.quickAsk, liveCall: settings.liveCall, liveCallHere: settings.liveCallHere }
+  const stored = { quickAsk: settings.quickAsk, liveCall: settings.liveCall, liveCallHere: settings.liveCallHere, voiceControl: settings.voiceControl }
   return storedHotkey(which, stored, process.platform)
 }
 

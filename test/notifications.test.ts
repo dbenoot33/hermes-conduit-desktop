@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isPanePick, keepChatRef, namedByBot, notificationTitleFor, type ChatRef, placedNotification, plainLine, requestNotification, showNotification, showSpec, turnNotification, TurnReplies, untitledAsNone } from '../src/renderer/src/state/notifications'
+import { isPanePick, keepChatRef, namedByBot, notificationTitleFor, type ChatRef, placedNotification, plainLine, requestNotification, showNotification, showSpec, turnNotification, TurnReplies, turnTells, untitledAsNone } from '../src/renderer/src/state/notifications'
 import type { PageNotice } from '../src/shared/ipc'
 
 describe('notifications', () => {
@@ -41,7 +41,7 @@ describe('notifications', () => {
   it('tells a finished turn with its reply as one plain line', () => {
     expect(turnNotification('live-1', { text: '**Done.** See the table:\n\n| a | b |\n```\ncode\n```\nMEDIA:/tmp/x.ogg', status: 'complete' }, { storedId: 's1', title: 'Trip' })).toEqual({
       title: 'Trip',
-      body: 'Done. See the table: a b',
+      body: 'Done. See the table: a b 📎 x.ogg',
       tag: 'turn-live-1'
     })
   })
@@ -64,9 +64,11 @@ describe('notifications', () => {
 
   it("says which bot replied in its Bot Chat, which Hermes titles the same for every bot", () => {
     const chat = { storedId: 's', title: 'Agent Chat', bot: 'Herta' }
-    expect(turnNotification('l', { text: '', status: 'complete' }, chat)).toMatchObject({ title: 'Herta', body: 'Replied.' })
+    expect(turnNotification('l', { text: 'On it.', status: 'complete' }, chat)).toMatchObject({ title: 'Herta', body: 'On it.' })
     expect(requestNotification({ id: 'r', method: 'approval', sessionId: 'l', params: { description: 'x' }, receivedAt: 0 }, chat).title).toBe('Needs your OK · Herta')
     expect(placedNotification({ title: 'Herta', body: 'Done.', tag: 't' }, 'W3 · Fix the export', chat).title).toBe('W3 · Fix the export · Herta')
+    // A workstream's chat goes by its name, without the code after it.
+    expect(turnNotification('l', { text: 'Done.' }, { storedId: 's', title: 'Fix the export · 6e69f0b9322f', bot: 'Herta' })?.title).toBe('Fix the export · Herta')
     // A chat the user named so in part keeps its name.
     expect(untitledAsNone('Bot Chat ideas')).toBe('Bot Chat ideas')
   })
@@ -90,7 +92,45 @@ describe('notifications', () => {
     expect(turnNotification('l', { text: '  *NO_REPLY*\n', status: 'complete' }, undefined)).toBeNull()
     expect(turnNotification('l', { text: 'Done.\n\n[SILENT]', status: 'complete' }, undefined)).toMatchObject({ body: 'Done.' })
     expect(turnNotification('l', { text: 'I stayed [SILENT] there.', status: 'complete' }, undefined)).toMatchObject({ body: 'I stayed [SILENT] there.' })
-    expect(turnNotification('l', { text: '', status: 'complete' }, undefined)).toMatchObject({ body: 'Replied.' })
+  })
+
+  it('never tells only that something replied: a turn with no words sent none', () => {
+    const herta = { storedId: 's', title: 'Agent Chat', bot: 'Herta' }
+    for (const chat of [undefined, herta]) {
+      expect(turnNotification('l', { text: '', status: 'complete' }, chat)).toBeNull()
+      // The dashboard lost the Hermes a forwarded turn runs in (owner_forward.py): the turn still runs there.
+      expect(turnNotification('l', { text: '' }, chat)).toBeNull()
+    }
+    expect(turnTells({ text: '' }, 'Said on the way.')).toBe(true)
+    expect(turnTells({ status: 'interrupted', text: 'Half' })).toBe(false)
+    // A reply it can't put in words: told where it came from, not by "Hermes" alone.
+    expect(turnNotification('l', { text: '---', status: 'complete' }, herta)).toMatchObject({ title: 'Herta', body: 'Replied.' })
+    expect(turnNotification('l', { text: '---', status: 'complete' }, undefined)).toBeNull()
+  })
+
+  it('says a failure as Hermes told it, whichever way, and never drops one', () => {
+    const body = (payload: object) => turnNotification('l', { status: 'error', ...payload }, undefined)?.body
+    expect(body({ error: 'Model overloaded', text: 'x' })).toBe('Model overloaded')
+    // The session authority's: no `error`, the account of it is the turn's text.
+    expect(body({ text: 'The provider refused the key.', outcome: 'failed' })).toBe('The provider refused the key.')
+    expect(body({ text: 'The first half of', partial: true })).toBe('The turn failed.')
+    expect(body({ text: '', error: '' })).toBe('The turn failed.')
+  })
+
+  it('names a sent file, a card or a page, and never the host path', () => {
+    const chat = { storedId: 's', bot: 'Herta' }
+    const says = (text: string) => turnNotification('l', { text, status: 'complete' }, chat)?.body
+    expect(says('MEDIA:/root/out/chart one.png')).toBe('📎 chart one.png')
+    expect(says('Here it is:\n\nMEDIA:/root/out/report.pdf')).toBe('Here it is: 📎 report.pdf')
+    expect(says('See MEDIA:/root/out/chart.png')).toBe('See 📎 chart.png')
+    expect(says('::preview{file="/root/out/page.html"}')).toBe('📎 page.html')
+    expect(says('MEDIA:/root/.hermes/cache/doc_0123456789ab_Invoice.pdf')).toBe('📎 Invoice.pdf')
+    expect(says('MEDIA:/root/.hermes/cache/img_0123456789ab.png')).toBe('📎 PNG')
+    expect(says('MEDIA:/data/0123456789abcdef')).toBe('📎 0123456789abcdef')
+    expect(says('![](/root/out/shot.png)')).toBe('📎 shot.png')
+    expect(says('```py\nprint(1)\n```')).toBe('print(1)')
+    expect(says('::conduit-board{id="cb-0123456789ab"}')).toBe('🗂 Card')
+    expect(says('<div>hi</div>')).toBe('🗂 Page')
   })
 
   it('reads a Bot Chat turn that ends with no text by the reply it streamed last', () => {
@@ -144,6 +184,28 @@ describe('notifications', () => {
       { type: 'message.interim', payload: { text: 'Streamed.', already_streamed: true } },
       { type: 'message.complete', payload: { text: '' } }
     ])).toBe('Streamed.')
+  })
+
+  it('shows no reply cut by a lost connection, and the next one whole', () => {
+    const run = (events: Array<{ type: string; payload?: unknown }>) => {
+      const replies = new TurnReplies()
+      return events.map(e => replies.note({ ...e, session_id: 'x' })).find(Boolean)?.streamed
+    }
+    const cut = [
+      { type: 'message.start' },
+      { type: 'message.delta', payload: { text: 'Before.' } },
+      { type: 'session.replay_gap', payload: {} },
+      { type: 'message.delta', payload: { text: 'lf a sentence.' } }
+    ]
+    const end = { type: 'message.complete', payload: { text: '' } }
+    expect(run([...cut, end])).toBe('')
+    const dropped = new TurnReplies()
+    dropped.note({ type: 'message.start', session_id: 'x' }, 1000)
+    dropped.note({ type: 'message.delta', session_id: 'x', payload: { text: 'Before.' } })
+    dropped.disconnected()
+    dropped.note({ type: 'message.delta', session_id: 'x', payload: { text: 'lf a sentence.' } })
+    expect(dropped.note({ ...end, session_id: 'x' })).toEqual({ streamed: '', startedAt: 1000 })
+    expect(run([...cut, { type: 'tool.start' }, { type: 'message.delta', payload: { text: 'All done.' } }, end])).toBe('All done.')
   })
 
   it('says when a turn started, and nothing for a turn it never saw start', () => {

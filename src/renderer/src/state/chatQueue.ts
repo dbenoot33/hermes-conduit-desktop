@@ -9,7 +9,8 @@
  */
 import { t } from '../../../shared/i18n'
 import { GatewayError } from '../gateway'
-import { cleanUserText } from './text'
+import { withoutMentionNote } from './botMentions'
+import { removeVoiceText, sentUserText } from './text'
 
 export type QueueStatus = 'queued' | 'started' | 'unknown' | 'terminal'
 
@@ -127,8 +128,11 @@ export function queueCounts(rows: QueuedPrompt[]): string {
   return t('Yours: {yours} · Automated: {automated}', { yours: String(yours), automated: String(automated) })
 }
 
-/** The words a cut-off turn's Resend sends again: the typed text, without its `@file:` lines and pictures. */
-export const resendWords = (text: string) => cleanUserText(text).text.trim()
+/** A waiting message's words as the dock shows them and Edit opens them: without the bot-mention note, or what a live call added for Hermes. */
+export const queuedWords = (row: Pick<QueuedPrompt, 'text'>) => removeVoiceText(withoutMentionNote(row.text))
+
+/** The words a cut-off turn's Resend sends again: the typed text, without its `@file:` lines and pictures. A call's request keeps what it carries for Hermes. */
+export const resendWords = (text: string) => sentUserText(text).text.trim()
 
 /** A refusal that says the row isn't waiting any more. */
 export function refusalMeansSettled(error: unknown): boolean {

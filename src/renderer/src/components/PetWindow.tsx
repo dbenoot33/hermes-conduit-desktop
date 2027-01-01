@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { t } from '@shared/i18n'
 import type { PetOut } from '@shared/petWindows'
+import { setKeptAnswersHost } from '../state/keptAnswers'
 import { DEFAULT_FRAME_H, DEFAULT_FRAME_W, DEFAULT_PET_SCALE, $petBubble, $petSize, forgetPets, petStateFor, petWalk, usePet, usePetRead, useStore } from '../state/pets'
 import { PetSprite } from './PetSprite'
 import { useTurnBeat } from './FloatingPet'
@@ -13,9 +14,11 @@ const DOUBLE_CLICK_MS = 260
 /**
  * The dashboard a pet window was last told is shown. When the main window says another one is shown, this page's
  * pets are the new Hermes' bots', so the shown host's pets are forgotten and read again at once, as App.tsx does on
- * a dashboard switch; the window's page itself never reloads, so this is its only news of the switch.
+ * a dashboard switch; the window's page itself never reloads, so this is its only news of the switch. The sheet kept
+ * on this computer is that dashboard's too, the one the main window keeps.
  */
 export function usePetWindowHost(host: string | undefined): void {
+  if (host) setKeptAnswersHost(host)
   const seen = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (!host) return
@@ -39,7 +42,8 @@ export function usePetWindowHost(host: string | undefined): void {
 export function PetWindow({ profile }: { profile: string }) {
   const [pet, setPet] = useState<PetOut | null>(null)
   usePetWindowHost(pet?.host)
-  const info = usePet(profile)
+  // Read once it's known whose bot this is: before that there's no kept sheet to draw.
+  const info = usePet(profile, undefined, pet !== null)
   const read = usePetRead(profile)
   const size = useStore($petSize)
   const bubbleLook = useStore($petBubble)
@@ -150,7 +154,7 @@ export function PetWindow({ profile }: { profile: string }) {
   }
 
   return (
-    <div className="pet-window" ref={frame}>
+    <div className="pet-window" ref={frame} data-bubble={bubble ? bubbleLook : undefined}>
       {bubble ? (
         <div className="pet-window-bubble pet-look" data-bubble={bubbleLook} role="status">
           {said?.chat ? (

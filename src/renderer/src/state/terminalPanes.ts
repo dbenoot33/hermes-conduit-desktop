@@ -60,11 +60,12 @@ export function reorder(ids: string[], id: string, index: number) {
 }
 
 const KEY = 'conduit.terminalTabs'
-export function terminalScope(host: string | null | undefined, profile: string | undefined, root: string) {
+/** `account` is the user name signed in with: what a person saves for a folder isn't the next account's. */
+export function terminalScope(host: string | null | undefined, profile: string | undefined, root: string, account?: string) {
   if (!host) return null
   try {
     const url = new URL(host)
-    return JSON.stringify([url.origin, url.pathname, profile || '', root])
+    return JSON.stringify([url.origin, url.pathname, profile || '', root, ...(account ? [account] : [])])
   } catch {
     return null
   }

@@ -50,7 +50,10 @@ beforeEach(() => {
       rpcCalls.push({ method, params })
       if (method === 'session.resume') {
         const id = String(params.session_id)
-        const answer = { ok: true, result: { session_id: resumeLive ?? `live-${id}`, stored_session_id: id, messages: resumes[id]?.messages ?? [], ...(resumes[id]?.info ? { info: resumes[id]!.info } : {}) } }
+        const messages = resumes[id]?.messages ?? []
+        // As Hermes answers: a resume asked without its messages only counts them, and the REST page has them.
+        const rows = params.omit_messages ? { messages: [], messages_omitted: true, message_count: messages.length } : { messages, message_count: messages.length }
+        const answer = { ok: true, result: { session_id: resumeLive ?? `live-${id}`, stored_session_id: id, ...rows, ...(resumes[id]?.info ? { info: resumes[id]!.info } : {}) } }
         if (!holdResumes) return Promise.resolve(answer)
         return new Promise(resolve => pendingResumes.push(() => resolve(answer)))
       }
@@ -62,7 +65,10 @@ beforeEach(() => {
       if (method === 'message.react') return Promise.resolve({ ok: true, result: { row_id: params.row_id, reactions: [{ emoji: params.emoji, author: 'user' }] } })
       return Promise.resolve({ ok: true, result: {} })
     },
-    httpOutcome: async () => ({ ok: false, error: 'none', code: 404 }),
+    httpOutcome: async (_method: string, path: string) => {
+      const id = /^\/api\/sessions\/([^/]+)\/messages\?.*offset=0&/.exec(path)?.[1]
+      return id ? { ok: true, result: { messages: resumes[id]?.messages ?? [] } } : { ok: false, error: 'none', code: 404 }
+    },
     onEvent: (listener: (event: Event) => void) => {
       listeners.push(listener)
       return () => (listeners = listeners.filter(l => l !== listener))
@@ -476,12 +482,34 @@ describe('a chat too long to resume whole (Hermes 4130)', () => {
     }
   }
 
-  it('opens compact and draws the newest stored rows, under a note saying why', async () => {
+  /** The first page read fails, so the open asks for the whole resume, which Hermes refuses. */
+  const failFirstPage = () => {
+    const conduit = (window as unknown as { conduit: { httpOutcome: (m: string, p: string) => Promise<unknown> } }).conduit
+    const read = conduit.httpOutcome
+    let failed = false
+    conduit.httpOutcome = (method, path) => {
+      if (failed) return read(method, path)
+      failed = true
+      return Promise.resolve({ ok: false, error: 'timed out', code: 504 })
+    }
+  }
+
+  it('opens compact on its newest stored rows, never asking for the whole of it', async () => {
     serve([[{ id: 1, role: 'user', content: 'check my mail' }, { id: 2, role: 'assistant', content: 'Two new mails.' }]])
     const hook = mount(chatInApp, { storedId: 'long', connected: true, url: 'h1' })
     await settle()
-    expect(resumeParams.map(p => p.omit_messages === true)).toEqual([false, true])
-    expect(paths[0]).toContain('/api/sessions/long/messages?order=latest&limit=500&offset=0&include_compacted=true')
+    expect(resumeParams.map(p => p.omit_messages === true)).toEqual([true])
+    expect(paths).toEqual([expect.stringContaining('/api/sessions/long/messages?order=latest&limit=500&offset=0&include_compacted=true')])
+    expect(hook.result().error).toBeNull()
+    expect(words(hook.result().transcript)).toEqual(['check my mail', 'Two new mails.'])
+  })
+
+  it('draws the newest stored rows under a note saying why, once Hermes refused the whole resume', async () => {
+    serve([[{ id: 1, role: 'user', content: 'check my mail' }, { id: 2, role: 'assistant', content: 'Two new mails.' }]])
+    failFirstPage()
+    const hook = mount(chatInApp, { storedId: 'long', connected: true, url: 'h1' })
+    await settle()
+    expect(resumeParams.map(p => p.omit_messages === true)).toEqual([true, false])
     expect(hook.result().error).toBeNull()
     expect(words(hook.result().transcript)).toEqual([
       'This chat is too long to open whole, so CollaborativeIA shows its newest messages.',
@@ -492,12 +520,11 @@ describe('a chat too long to resume whole (Hermes 4130)', () => {
 
   it('reads the page before as the reader scrolls up, as a long chat does (desktop#520)', async () => {
     const words500 = Array.from({ length: 500 }, (_, i) => ({ id: 2000 + i, role: i % 2 ? 'assistant' : 'user', content: `line ${2000 + i}` }))
-    // The compact resume is refused too: only the 4130 path opens this chat.
     serve([words500, [{ id: 1, role: 'user', content: 'the first words' }]])
-    noteChatLength('long', 10)
+    failFirstPage()
     const hook = mount(chatInApp, { storedId: 'long', connected: true, url: 'h1' })
     await settle()
-    expect(resumeParams.map(p => p.omit_messages === true)).toEqual([false, true])
+    expect(resumeParams.map(p => p.omit_messages === true)).toEqual([true, false])
     expect(hook.result().olderRows).toBe(true)
     await act(async () => {
       await hook.result().loadOlder()
@@ -553,7 +580,7 @@ describe('a chat too long to resume whole (Hermes 4130)', () => {
     await settle()
     expect(compacts).toBe(2)
     expect(hook.result().transcript.running).toBe(false)
-    expect(words(hook.result().transcript).slice(1)).toEqual(['check my mail', 'All sorted.'])
+    expect(words(hook.result().transcript)).toEqual(['check my mail', 'All sorted.'])
   })
 
   it('fills in more than a page a running chat wrote while its pages were read', async () => {
@@ -614,7 +641,7 @@ describe('a chat too long to resume whole (Hermes 4130)', () => {
     await settle()
     expect(compacts).toBe(3)
     expect(hook.result().transcript.running).toBe(false)
-    expect(words(hook.result().transcript).slice(1)).toEqual(['check my mail', 'All sorted.'])
+    expect(words(hook.result().transcript)).toEqual(['check my mail', 'All sorted.'])
   })
 
   it('a failed read again keeps the card waiting on the user, not the stale reply or queue', async () => {
@@ -643,7 +670,6 @@ describe('a chat too long to resume whole (Hermes 4130)', () => {
     const hook = mount(chatInApp, { storedId: 'long', connected: true, url: 'h1' })
     await settle()
     expect(hook.result().error).toBe(TOO_LONG)
-    // The newest page is read first, before any resume (desktop#291): it came back empty, so the refusal stands.
     expect(paths).toHaveLength(1)
   })
 })
@@ -786,6 +812,32 @@ describe('a send while the chat is still opening (desktop#298)', () => {
 })
 
 describe('a chat picked while offline (desktop#283)', () => {
+  // The chat's newest stored page can land before its session does, and holds neither.
+  it('keeps the reply and the message on their way as the connection comes back, until the session is in', async () => {
+    resumes = { a: { messages: history('one') } }
+    const hook = mount(chatInApp, { storedId: 'a', connected: true, url: 'h1' })
+    await settle()
+    emit({ type: 'message.start', session_id: 'live-a' })
+    emit({ type: 'message.delta', session_id: 'live-a', payload: { text: 'so far' } })
+    await settle()
+    const midTurn = words(hook.result().transcript)
+    expect(midTurn.join(' ')).toContain('so far')
+    expect(hook.result().transcript.running).toBe(true)
+    hook.rerender({ storedId: 'a', connected: false, url: 'h1' })
+    await settle()
+    holdResumes = true
+    hook.rerender({ storedId: 'a', connected: true, url: 'h1' })
+    await settle()
+    expect(hook.result().loading).toBe(true)
+    expect(words(hook.result().transcript)).toEqual(midTurn)
+    expect(hook.result().transcript.running).toBe(true)
+    holdResumes = false
+    resumes = { a: { messages: history('one', 'two') } }
+    pendingResumes.splice(0).forEach(answer => answer())
+    await settle()
+    expect(hook.result().loading).toBe(false)
+  })
+
   it("starts blank instead of showing the last chat's rows, and the open chat stays drawn through a drop", async () => {
     resumes.a = { messages: history('one') }
     const hook = mount(chatInApp, { storedId: 'a', connected: true, url: 'h1' })
@@ -800,10 +852,9 @@ describe('a chat picked while offline (desktop#283)', () => {
 
 describe('tool answers on opening a chat again (desktop#293)', () => {
   it.each([
-    // The page the open read to size the chat up (desktop#291) already answers a call with its arguments (desktop#612).
-    ['fills them from the kept copy instead of reading the REST page again', true, 0, 0, 'a'],
-    ['reads the REST page again for a call the kept copy has no arguments for', false, 1, 2, 'c']
-  ])('%s', async (_label, withArgs, first, reads, id) => {
+    ['takes them from the page the chat opened on', true, 'a'],
+    ['reads nothing more for a call that page has no arguments for', false, 'c']
+  ])('%s', async (_label, withArgs, id) => {
     const paths: string[] = []
     const conduit = (window as unknown as { conduit: { httpOutcome: unknown } }).conduit
     conduit.httpOutcome = async (_method: string, path: string) => {
@@ -816,14 +867,13 @@ describe('tool answers on opening a chat again (desktop#293)', () => {
     const boardReads = () => paths.filter(p => p.includes(`/api/sessions/${id}/messages`) && !p.includes('include_compacted=true'))
     const tool = () => hook.result().transcript.items.find(i => i.kind === 'tool') as { result?: string } | undefined
     expect(tool()?.result).toBe('a.txt')
-    // The page read to size the chat up (desktop#291) isn't a tool-answers read.
-    expect(boardReads()).toHaveLength(first)
+    expect(boardReads()).toHaveLength(0)
     hook.rerender({ storedId: 'b', connected: true, url: 'h1' })
     await settle()
     hook.rerender({ storedId: id, connected: true, url: 'h1' })
     await settle()
     expect(tool()?.result).toBe('a.txt')
-    expect(boardReads()).toHaveLength(reads)
+    expect(boardReads()).toHaveLength(0)
   })
 })
 

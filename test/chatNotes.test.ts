@@ -6,7 +6,7 @@ import { useChat } from '../src/renderer/src/state/useChat'
 import { forgetTranscripts } from '../src/renderer/src/state/transcriptCache'
 import { forgetChatLengths } from '../src/renderer/src/state/chatLength'
 import { useTranscript } from '../src/renderer/src/state/transcriptStore'
-import { addChatNote, chatNotes, forgetChatNote, forgetChatNotes, MAX_CHAT_NOTES, rememberChatNotes, withChatNotes, withoutChatNote, type ChatNote } from '../src/renderer/src/state/chatNotes'
+import { addChatNote, chatNotes, forgetChatNote, forgetChatNotes, MAX_CHAT_NOTES, placeChatNotes, rememberChatNotes, withChatNotes, withoutChatNote, type ChatNote } from '../src/renderer/src/state/chatNotes'
 import type { TranscriptItem, TranscriptState } from '../src/renderer/src/state/transcript'
 
 type Event = { type: string; session_id?: string; payload?: unknown }
@@ -186,6 +186,70 @@ describe("a chat's own notes (issue 3394)", () => {
     // A second answer under that session is drawn too.
     emit({ type: 'background.complete', session_id: 'live-a', payload: { task_id: 'bg_3', text: 'Also never.' } })
     expect(words(hook.result().transcript).at(-1)).toContain('Also never.')
+  })
+})
+
+describe('a /compress note stays where it ran (notifier issue 2171)', () => {
+  const said = (id: number, kind: 'user' | 'assistant', text: string, at?: number) => ({ kind, key: `row-${id}`, text, ...(at === undefined ? {} : { at }) }) as TranscriptItem
+  const state = (...items: TranscriptItem[]): TranscriptState => ({ items, running: false })
+
+  it('after a quit, when it came while another chat was on screen', async () => {
+    resumes.a = rows(1, 'one')
+    addChatNote('h1\ndefault\na', { command: '/compress', text: 'Compressed: 144 → 35 messages', format: 'plain' })
+    mount({ storedId: 'a' })
+    await settle()
+    expect(chatNotes('h1\ndefault\na')[0]).toMatchObject({ after: 'row-2' })
+    // The app quits (no chat is left) and two turns come before the next launch.
+    const saved = localStorage.getItem('conduit.chatNotes.v1')!
+    mounted.forEach(hook => hook.unmount())
+    mounted = []
+    forgetTranscripts()
+    localStorage.setItem('conduit.chatNotes.v1', saved)
+    resumes.a = [...rows(1, 'one'), ...rows(3, 'two', 'three')]
+    const again = mount({ storedId: 'a' })
+    await settle()
+    expect(again.result().transcript.items.map(item => item.kind)).toEqual(['user', 'assistant', 'output', 'user', 'assistant', 'user', 'assistant'])
+  })
+
+  it('above the turns since, when the chat is first opened again after them', async () => {
+    const now = Date.now() / 1000
+    const at = (from: number, seconds: number, ...texts: string[]) => rows(from, ...texts).map(row => ({ ...row, timestamp: now + seconds }))
+    resumes.a = [...at(1, -60, 'one'), ...at(3, 60, 'two')]
+    addChatNote('h1\ndefault\na', { command: '/compress', text: 'c', format: 'plain' })
+    // A copy saved before the newer turn draws first: it doesn't change where the note goes.
+    const copy = withChatNotes(state(said(1, 'user', 'one', (now - 60) * 1000)), chatNotes('h1\ndefault\na'))
+    expect(copy.items.map(i => i.kind)).toEqual(['user', 'output'])
+    const hook = mount({ storedId: 'a' })
+    await settle()
+    expect(hook.result().transcript.items.map(item => item.kind)).toEqual(['user', 'assistant', 'output', 'user', 'assistant'])
+    expect(chatNotes('h1\ndefault\na')[0]).toMatchObject({ after: 'row-2' })
+  })
+
+  it('leaves a note its chat has a place for, and one with no stored row to follow', () => {
+    addChatNote('x', { text: 'late', format: 'plain' })
+    const pending = { kind: 'user', key: 'u-1', text: 'on its way' } as TranscriptItem
+    placeChatNotes('x', withChatNotes(state(said(1, 'user', 'one'), pending), chatNotes('x')))
+    expect(chatNotes('x')[0]!.after).toBeUndefined()
+    placeChatNotes('x', withChatNotes(state(said(1, 'user', 'one')), chatNotes('x')))
+    placeChatNotes('x', withChatNotes(state(said(1, 'user', 'one'), said(2, 'assistant', 'two')), []))
+    expect(chatNotes('x')).toMatchObject([{ after: 'row-1' }])
+  })
+
+  it('when the reply it followed is said again later', () => {
+    const before = state(said(3, 'user', 'Q1', 100), said(4, 'assistant', 'Done.', 200), { kind: 'output', key: 'note-1', command: '/compress', text: 'c', format: 'plain' })
+    rememberChatNotes('x', before)
+    // The compaction stored the kept rows again under new ids; the chat said "Done." before and since.
+    const after = state(
+      said(2, 'assistant', 'Done.', 50),
+      said(20, 'user', 'Q1', 100),
+      said(21, 'assistant', 'Done.', 200),
+      said(22, 'user', 'Q2', 300),
+      said(23, 'assistant', 'Done.', 400)
+    )
+    expect(withChatNotes(after, chatNotes('x')).items.map(i => i.key)).toEqual(['row-2', 'row-20', 'row-21', 'note-1', 'row-22', 'row-23'])
+    // A note kept before times were goes by the nearest id, not to the end.
+    const old: ChatNote = { key: 'note-2', after: 'row-19', afterSays: 'assistant\tDone.', text: 'c', format: 'plain' }
+    expect(withChatNotes(after, [old]).items.map(i => i.key)).toEqual(['row-2', 'row-20', 'row-21', 'note-2', 'row-22', 'row-23'])
   })
 })
 

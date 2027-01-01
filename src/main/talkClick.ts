@@ -10,7 +10,7 @@
  * confirm, never runs a deny, and stops at the first action that fails or when
  * `stillCurrent` says a Stop came in.
  */
-import type { PcAction, PcResult } from './pcExecutor'
+import type { FrontWindow, PcAction, PcResult } from './pcExecutor'
 import { t } from '../shared/i18n'
 import { describeAction, gate, InstantError, planIntent, routeUtterance, type TalkAction, type Verdict } from '../shared/talkClick'
 
@@ -49,6 +49,8 @@ export interface TalkDeps {
   session: string
   /** The app to act in ('' for the front window). */
   app: string
+  /** With no `app`: which window is in front (pcExecutor's frontWindow). */
+  front?: FrontWindow
   mode: TalkMode
   /** Asked before a confirm action runs live; a throw or no answer is a no. */
   confirm?: (step: TalkStep, app: string) => Promise<boolean>
@@ -73,7 +75,7 @@ export async function runTalk(text: string, deps: TalkDeps): Promise<TalkRun> {
   let app = deps.app
   if (intent.kind !== 'open') {
     // A read of the window: what to act on, its size and its elements. Nothing is posted.
-    const capture = await deps.executor.run(deps.session, { action: 'capture', args: { mode: 'som', app: deps.app } })
+    const capture = await deps.executor.run(deps.session, { action: 'capture', args: { mode: 'som', app: deps.app, ...(deps.front ? { front: deps.front } : {}) } })
     if (!capture.ok) return { route: 'instant', mode: deps.mode, steps: [], ok: false, message: capture.message ?? t('Couldn’t capture the window.'), ...(capture.code ? { code: capture.code } : {}) }
     frame = { width: capture.width ?? 0, height: capture.height ?? 0 }
     app = capture.app ?? app

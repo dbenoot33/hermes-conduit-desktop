@@ -17,6 +17,7 @@
  * call in the same chat gets them back: a settled one is told at once, and
  * a running one is read from its chat until its reply is there.
  */
+import { isNeedsYouRequest } from '../../../shared/ipc'
 import { GatewayError, gateway } from '../gateway'
 import { tagVoiceSession } from './voiceList'
 import { namingFiles } from './media'
@@ -220,13 +221,32 @@ export interface VoiceJob {
   stored?: string
   /** When its request went out (ms). */
   sentAt?: number
+  /** What Hermes admitted its request as, where Hermes keeps a queue. */
+  admission?: string
   reply?: string
   error?: string
   /** Its outcome was acknowledged by the call (for GPT-Live, only after matching speech). */
   told?: boolean
   /** Brought back from the saved ledger: an earlier call started it. */
   restored?: boolean
+  /** Latest live execution step observed on Hermes' tool stream. */
+  step?: string
+  /** Last quiet background progress note timestamp (ms). */
+  lastProgressAt?: number
 }
+
+export function progressStepLabel(rawToolName: string | undefined): string {
+  const name = (rawToolName ?? '').trim().toLowerCase()
+  if (name.includes('terminal') || name.includes('bash') || name.includes('exec')) return 'running terminal commands'
+  if (name.includes('search') || name.includes('web') || name.includes('browser')) return 'searching and browsing'
+  if (name.includes('read') || name.includes('grep') || name.includes('find')) return 'inspecting files'
+  if (name.includes('write') || name.includes('edit') || name.includes('patch')) return 'editing files'
+  if (name.includes('delegate') || name.includes('subagent') || name.includes('agent')) return 'coordinating subagents'
+  return name ? `running ${name}` : 'working'
+}
+
+export const backgroundProgressNote = (title: string, step: string) =>
+  `[Background progress only — do not speak or interrupt the user for this note. Hermes job "${title}" is currently ${step}. Use this only if the user asks how it's going or adds details for it.]`
 
 // MARK: Saved ledger
 
@@ -381,9 +401,17 @@ export function statusSummary(jobs: VoiceJob[]): string {
     .join(' ')
 }
 
-export function listResult(jobs: VoiceJob[]): Record<string, string> {
+export function listResult(jobs: VoiceJob[], now = Date.now()): Record<string, string> {
   const result: Record<string, string> = { summary: statusSummary(jobs) }
-  jobs.forEach((job, i) => (result[`job_${i + 1}`] = `id=${job.id}; title=${job.title}; status=${job.status}`))
+  jobs.forEach((job, i) => {
+    let line = `id=${job.id}; title=${job.title}; status=${job.status}`
+    if (job.status === 'running' && job.step) line += `; step=${job.step}`
+    if (job.status === 'running' && typeof job.sentAt === 'number') {
+      const elapsed = Math.max(0, Math.floor((now - job.sentAt) / 1000))
+      if (elapsed > 0) line += `; elapsed=${elapsed}s`
+    }
+    result[`job_${i + 1}`] = line
+  })
   return result
 }
 
@@ -400,12 +428,27 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 export const jobPrompt = (instructions: string) =>
   `[Background job started from a Conduit voice conversation. Nobody is watching this chat live, so work on it on your own. When you are done, end your final message with a plain-language summary that can be read aloud: what you found or did, with the key details.]\n\n${instructions}`
 
+// Call-local only. Neither the ledger nor another call inherits a timer or a prompt.
+class JobProgress {
+  current?: { id?: string; name?: string }
+  timer?: ReturnType<typeof setTimeout>
+  told?: string
+  waiting = new Set<string>()
+  settled = new Set<string>()
+  legacyWait = false
+  // No choice or tool ID comes with a broadcast approval settlement.
+  unknownApproval = false
+  denial?: string
+  lastSeq = -1
+}
+
 /**
  * One call's jobs. `onChange` redraws the call screen; `onOutcome` hands a
  * settled job's notice to the call, which tells it at the next quiet moment.
  */
 export class VoiceJobs {
   jobs: VoiceJob[] = []
+  private progress = new Map<string, JobProgress>()
   private count = 0
   private text = new Map<string, string>()
   private unsubscribe: (() => void) | null = null
@@ -432,9 +475,27 @@ export class VoiceJobs {
       call?: string | null
     ) => Promise<boolean> = adoptJob,
     private tag: typeof tagVoiceSession = tagVoiceSession,
-    private surface: { report: typeof reportTurnSurface; discard: typeof discardTurnSurface } = { report: reportTurnSurface, discard: discardTurnSurface }
+    private surface: { report: typeof reportTurnSurface; discard: typeof discardTurnSurface } = { report: reportTurnSurface, discard: discardTurnSurface },
+    private onProgress?: (note: string, job: VoiceJob) => void
   ) {
-    this.unsubscribe = listen(event => this.event(event))
+    const off = listen(event => this.event(event))
+    // Legacy server requests come through Needs you rather than gateway events.
+    const offRequests = onProgress && typeof window !== 'undefined' && window.conduit?.onRequests?.(requests => {
+      for (const job of this.jobs) {
+        if (!job.sid || job.status !== 'running') continue
+        const legacy = requests.filter(r => !r.authority && r.sessionId === job.sid && isNeedsYouRequest(r))
+        const waiting = legacy.length > 0
+        const state = this.progressFor(job.id)
+        if (legacy.some(r => r.method === 'approval')) state.unknownApproval = true
+        if (state.legacyWait === waiting) continue
+        state.legacyWait = waiting
+        this.checkProgress(job.id, true)
+      }
+    })
+    this.unsubscribe = () => {
+      off()
+      if (offRequests) offRequests()
+    }
   }
 
   /** The call ended: running jobs go on in their chats, kept in the ledger for the next call there; nothing more is told here. */
@@ -442,6 +503,8 @@ export class VoiceJobs {
     this.save()
     this.unsubscribe?.()
     this.unsubscribe = null
+    for (const state of this.progress.values()) clearTimeout(state.timer)
+    this.progress.clear()
     if (this.poll) clearInterval(this.poll)
     this.poll = null
   }
@@ -538,6 +601,10 @@ export class VoiceJobs {
   }
 
   private update(id: string, change: Partial<VoiceJob>) {
+    if (change.status && change.status !== 'running') {
+      clearTimeout(this.progress.get(id)?.timer)
+      this.progress.delete(id)
+    }
     this.jobs = this.jobs.map(job => (job.id === id ? { ...job, ...change } : job))
     this.onChange(this.jobs)
     this.save()
@@ -567,11 +634,20 @@ export class VoiceJobs {
       // Its turn says it was spoken on this computer (the phone's TurnSurface), dropped if Hermes refuses it.
       const surfaceSend = await this.surface.report(sid, text, 'spoken', false)
       try {
-        await this.rpc('prompt.submit', submit)
+        const receipt = (await this.rpc('prompt.submit', submit)) as Row | null
+        const admission = str(receipt?.admission_id)
+        if (admission && this.withdrawn.get(id)?.has(admission)) return this.neverRan(job, admission)
+        if (admission) this.update(id, { admission })
       } catch (e) {
         this.surface.discard(sid, text, e, surfaceSend)
         // No answer back (a timeout, a dropped connection): Hermes may have it.
-        if (correctionMayHaveGone(e)) deliveryUnknown = true
+        if (correctionMayHaveGone(e)) {
+          // Unless one waiting message of the job's own new chat was taken back meanwhile and no turn was heard
+          // there: that was the request (hermes-conduit issue 5640).
+          const withdrawn = [...(this.withdrawn.get(id) ?? [])]
+          if (withdrawn.length === 1 && !this.heard.has(id)) return this.neverRan(job, withdrawn[0]!)
+          deliveryUnknown = true
+        }
         throw e
       }
       // Filed under Voice Jobs, beneath the call's chat; the plugin archives it once Hermes answers.
@@ -596,6 +672,12 @@ export class VoiceJobs {
       job_id: id,
       message: `The job is running in a chat of its own. ${STARTED_SAY} Its result arrives later on this call, so don't guess it.`
     }
+  }
+
+  /** Taken back from its chat's queue before its receipt came: it never ran, so it isn't Work and didn't start. */
+  private neverRan(job: VoiceJob, admission: string): Record<string, string> {
+    this.update(job.id, { admission, status: 'cancelled' })
+    return { status: 'cancelled', job_id: job.id, message: `${job.title} was cancelled before it ran. Tell the user in a few words, and don't start it again unless they ask.` }
   }
 
   list(): Record<string, string> {
@@ -644,10 +726,116 @@ export class VoiceJobs {
     return { status: 'not_sent', message: `${quoted} had already finished, so this wasn't sent. Tell the user, and ask what they want instead.` }
   }
 
-  private event(event: { type: string; session_id?: string; payload?: unknown }) {
+  /** Messages withdrawn from a job's chat before its own receipt named it, by job. */
+  private withdrawn = new Map<string, Set<string>>()
+  /** Jobs whose chat said anything of a turn. */
+  private heard = new Set<string>()
+
+  private progressFor(id: string) {
+    let state = this.progress.get(id)
+    if (!state) this.progress.set(id, (state = new JobProgress()))
+    return state
+  }
+
+  private checkProgress(id: string, afterReceipt = false) {
+    const state = this.progress.get(id)
+    if (!state) return
+    clearTimeout(state.timer)
+    const job = this.jobs.find(j => j.id === id)
+    if (!this.onProgress || !state.current || state.denial || state.legacyWait || state.waiting.size || job?.status !== 'running' || !job.step || state.told === job.step) return
+    const now = Date.now()
+    const due = job.lastProgressAt == null ? (job.sentAt ?? now) + 12_000 : job.lastProgressAt + 20_000
+    // Let a completion delivered alongside settlement retire the step first.
+    if (afterReceipt || now < due) {
+      state.timer = setTimeout(() => this.checkProgress(id), Math.max(state.unknownApproval && afterReceipt ? 750 : 0, due - now))
+      return
+    }
+    state.told = job.step
+    this.update(id, { lastProgressAt: now })
+    const note = state.unknownApproval
+      ? `[Background progress only — do not speak or interrupt. Hermes job "${job.title}" last reported: ${job.step}. No completion received. The approval outcome is unknown; do not assume permission or execution.]`
+      : backgroundProgressNote(job.title, job.step)
+    this.onProgress(note, { ...job, lastProgressAt: now })
+  }
+
+  private event(event: { type: string; session_id?: string; payload?: unknown; seq?: number; replayed?: boolean }) {
     const job = this.jobs.find(j => j.sid && j.sid === event.session_id)
     if (!job || job.status !== 'running') return
     const payload = (event.payload ?? {}) as Row
+    // Taken back from its chat's queue before it ran: no reply is coming.
+    if (event.type === 'message.withdrawn') {
+      const admission = str(payload.admission_id)
+      if (!admission) return
+      if (job.admission === admission) this.update(job.id, { status: 'cancelled' })
+      else if (!job.admission) this.withdrawn.set(job.id, (this.withdrawn.get(job.id) ?? new Set()).add(admission))
+      return
+    }
+    this.heard.add(job.id)
+    if (event.type === 'conduit.approval.denial') {
+      const state = this.progress.get(job.id)
+      const id = str(payload.id)
+      if (!state || !id) return
+      if (payload.state === 'sending') {
+        state.denial = id
+      } else if (state.denial === id) {
+        if (payload.state === 'sent') {
+          state.waiting.delete(`approval:${id}`)
+          state.settled.add(`approval:${id}`)
+        } else state.denial = undefined
+      }
+      this.checkProgress(job.id, true)
+      return
+    }
+    const toolName = str(payload.tool_name) || str(payload.name) || str(payload.tool)
+    const toolId = str(payload.tool_id) || str(payload.tool_call_id) || str(payload.call_id)
+    if (this.onProgress && ['approval.request', 'approval.settled', 'clarify.request', 'clarify.settled', 'tool.start', 'tool.complete'].includes(event.type)) {
+      const state = this.progressFor(job.id)
+      if (event.seq != null) {
+        if (event.seq <= state.lastSeq) return
+        state.lastSeq = event.seq
+      }
+      if (event.type === 'tool.start') {
+        state.current = { id: toolId, name: toolName }
+        state.unknownApproval = false
+        state.denial = undefined
+      } else if (event.type === 'tool.complete') {
+        const step = state.current
+        if (!step) return
+        const distinct = step.id && toolId ? step.id !== toolId : step.name && toolName && step.name !== toolName &&
+          ![step.name, toolName].some(name => name.trim().toLowerCase() === 'tool_call')
+        if (distinct) {
+          // The refused tool ended, but an overlapping step remains open.
+          if (state.denial) {
+            state.denial = undefined
+            state.unknownApproval = true
+            this.checkProgress(job.id, true)
+          }
+          return
+        }
+        state.current = undefined
+        clearTimeout(state.timer)
+        return
+      } else {
+        const prompt = str(payload.prompt_id) || str(payload.request_id)
+        if (!prompt) return
+        const key = `${event.type.split('.')[0]}:${prompt}`
+        if (event.type.endsWith('.request')) {
+          if (!state.settled.has(key)) state.waiting.add(key)
+        } else {
+          state.settled.add(key)
+          if (!state.waiting.delete(key)) return
+          if (event.type === 'approval.settled') state.unknownApproval = true
+          if (payload.reason && payload.reason !== 'resolved') state.current = undefined
+        }
+        this.checkProgress(job.id, true)
+        return
+      }
+    }
+    if (event.type === 'tool.start') {
+      this.update(job.id, { step: progressStepLabel(toolName) })
+      this.checkProgress(job.id, event.replayed)
+      return
+    }
     if (event.type === 'message.delta') {
       this.text.set(job.id, (this.text.get(job.id) ?? '') + (str(payload.text) ?? ''))
       return

@@ -1,7 +1,13 @@
-import { drawChatScale } from '../state/chatScale'
-import { applyScale, nextScale, readScale, scaleFromStorage, scaleStep, shortcutFor, wheelSteps } from '../state/shortcuts'
+import { useWindowChatScale } from '../state/useWindowChatScale'
+import { applyScale, glyphs, nextScale, readScale, reservedCombos, shortcutFor } from '../state/shortcuts'
 import { pressRecord } from '../state/recordKey'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { t } from '@shared/i18n'
+import { $contributions } from '../plugins/contributions'
+import { comboLabel, pluginCommands } from '../plugins/commands'
+import { useValue } from '../plugins/sdk'
+import { CommandPalette, sheetInFront } from './CommandPalette'
+import type { PaletteItem } from '../state/palette'
 import type { ChatWindowRequest, ConnectionStatus } from '@shared/ipc'
 import { SummaryHost } from '../state/useStepSummaries'
 import { ChatScreen } from './ChatScreen'
@@ -44,60 +50,42 @@ import { useWindowPlugins } from '../state/windowPlugins'
  */
 export function ChatWindow({ chat: request }: { chat: ChatWindowRequest }) {
   const [status, setStatus] = useState<ConnectionStatus | null>(null)
-  // The chat's text size, the one setting every window shares: its keys work here too, and a change made
-  // in another window shows here (desktop#449).
-  useEffect(() => {
-    let scale = readScale()
-    drawChatScale(scale)
-    const step = (by: -1 | 0 | 1 | null) => {
-      // Docked in the main window too: keys pressed in the pane never reach that window's page, and the
-      // size it writes reaches every window.
-      if (by === null) return false
-      scale = nextScale(scale, by)
-      applyScale(scale)
-      return true
-    }
-    const mac = window.conduit.platform === 'darwin'
-    const onKey = (event: KeyboardEvent) => {
-      // On a Mac the View menu's own keys arrive as its commands.
-      if (!mac && step(scaleStep(shortcutFor(event, false)))) event.preventDefault()
-    }
-    const follow = (event: StorageEvent) => {
-      const next = scaleFromStorage(event)
-      if (next === null) return
-      scale = next
-      drawChatScale(next)
-    }
-    const read = wheelSteps()
-    const onWheel = (event: WheelEvent) => {
-      const by = read(event)
-      if (by === null) return
-      event.preventDefault()
-      if (by) step(by)
-    }
-    window.addEventListener('keydown', onKey)
-    window.addEventListener('wheel', onWheel, { passive: false })
-    window.addEventListener('storage', follow)
-    const offMenu = window.conduit.onMenu(action => void step(scaleStep(action)))
-    return () => {
-      window.removeEventListener('keydown', onKey)
-      window.removeEventListener('wheel', onWheel)
-      window.removeEventListener('storage', follow)
-      offMenu()
-    }
-  }, [request.docked])
-  // ⌘⇧R, Ctrl+Shift+R off a Mac, records in this chat's composer (issue 1173): docked, the main window passes it on.
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const closePalette = useCallback(() => setPaletteOpen(false), [])
+  const paletteOpenRef = useRef(false)
+  paletteOpenRef.current = paletteOpen
+  const contributions = useValue($contributions)
+  useWindowChatScale()
+  // ⌘⇧R records here (issue 1173) and ⌘K opens this window's palette: on a Mac the menu's commands arrive as commands.
   useEffect(() => {
     const mac = window.conduit.platform === 'darwin'
     const onKey = (event: KeyboardEvent) => {
-      // On a Mac the Chat menu's Record arrives as its command.
-      if (mac || shortcutFor(event, false) !== 'record') return
-      event.preventDefault()
-      pressRecord()
+      const action = shortcutFor(event, false)
+      if (!action) return
+      if (paletteOpenRef.current) {
+        if (action === 'palette') {
+          event.preventDefault()
+          if (!event.repeat) setPaletteOpen(false)
+        }
+        return
+      }
+      if (mac) return
+      if (action === 'palette') {
+        event.preventDefault()
+        // Docked, this page is the main window's pane: that window's palette has all of it.
+        // That window can't see a sheet open in here, so it's checked here.
+        if (event.repeat || sheetInFront()) return
+        if (request.docked) window.conduit.dockedToPane('palette')
+        else setPaletteOpen(true)
+      } else if (action === 'record') {
+        event.preventDefault()
+        pressRecord()
+      }
     }
     window.addEventListener('keydown', onKey)
     const offMenu = window.conduit.onMenu(action => {
-      if (action === 'record') pressRecord()
+      if (action === 'palette') setPaletteOpen(open => !open && !sheetInFront())
+      else if (action === 'record') pressRecord()
     })
     return () => {
       window.removeEventListener('keydown', onKey)
@@ -116,10 +104,33 @@ export function ChatWindow({ chat: request }: { chat: ChatWindowRequest }) {
   useTurnSurfaceHost(status?.phase, status?.url)
   // Its replies draw a plugin's transcript directives (GenUI's ::blocks layout), so this window loads the dashboard's plugins too (issue 2076).
   useWindowPlugins(status?.phase, status?.url)
+  // This window's palette: what a chat's own window can do, plus plugins' commands.
+  const paletteItems = (): PaletteItem[] => {
+    const mac = window.conduit.platform === 'darwin'
+    const items: PaletteItem[] = [
+      { key: 'action:record', group: 'commands', title: t('Record'), glyph: glyphs('record', mac), keywords: 'record voice dictate microphone', run: () => pressRecord() },
+      { key: 'action:text-bigger', group: 'commands', title: t('Make Text Bigger'), glyph: glyphs('text-bigger', mac), keywords: 'text size larger zoom', run: () => applyScale(nextScale(readScale(), 1)) },
+      { key: 'action:text-smaller', group: 'commands', title: t('Make Text Smaller'), glyph: glyphs('text-smaller', mac), keywords: 'text size smaller zoom', run: () => applyScale(nextScale(readScale(), -1)) },
+      { key: 'action:text-normal', group: 'commands', title: t('Make Text Normal Size'), glyph: glyphs('text-normal', mac), keywords: 'text size normal reset', run: () => applyScale(nextScale(readScale(), 0)) }
+    ]
+    for (const command of pluginCommands(contributions, reservedCombos(mac), mac)) {
+      items.push({
+        key: `plugin:${command.key}`,
+        group: 'plugins',
+        title: command.label,
+        subtitle: command.category,
+        keywords: command.keywords.join(' '),
+        glyph: command.combo ? comboLabel(command.combo, mac) : undefined,
+        run: command.run
+      })
+    }
+    return items
+  }
   if (!status?.url) return <div className="chat-window-page" />
   return (
     <SummaryHost.Provider value={status.url}>
       <ChatScreen chat={request} status={status} />
+      {paletteOpen ? <CommandPalette items={paletteItems()} onClose={closePalette} /> : null}
     </SummaryHost.Provider>
   )
 }

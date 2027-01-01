@@ -19,7 +19,7 @@ describe("the Mac's window buttons (desktop issue 1576)", () => {
   it('the rail starts lower under the larger lights, so its first face and badge clear them', () => {
     const css = readFileSync(join(__dirname, '../src/renderer/src/styles/app.css'), 'utf8')
     const rail = (selector: string) => {
-      const at = css.indexOf(`${selector} .app:has(> .titlebar.bare):not(:has(> .banner)) > .body > .rail {`)
+      const at = css.indexOf(`${selector} .titlebar.bare ~ .body:not(.banner ~ .body) > .rail {`)
       expect(at).toBeGreaterThan(-1)
       return Number(/padding-top:\s*(\d+)px/.exec(css.slice(at, css.indexOf('}', at)))?.[1])
     }

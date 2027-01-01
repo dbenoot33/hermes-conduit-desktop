@@ -8,6 +8,8 @@
  * screen, since Hermes' dashboard routes act on the dashboard's own profile
  * only (Eric, 2026-12-12: installed on Furina, missing on Nahida).
  */
+import { t } from '../../../shared/i18n'
+
 export const HUB_PATH = '/api/dashboard/plugins/hub'
 export const CATALOG_PATH = '/api/dashboard/plugins/catalog'
 /**
@@ -292,7 +294,7 @@ export const browseCatalog = (available: CatalogPlugin[], tier: Tier | '', categ
 export type ManageRpc = (method: string, params: Record<string, unknown>) => Promise<unknown>
 
 /** One of the gateway's plugin actions, for the profile on screen (its own plugins folder and switches). */
-export const managePlugins = (rpc: ManageRpc, profile: string, action: 'install' | 'toggle' | 'update' | 'remove', params: Record<string, unknown>) =>
+export const managePlugins = (rpc: ManageRpc, profile: string, action: 'install' | 'toggle' | 'update' | 'remove' | 'check', params: Record<string, unknown>) =>
   rpc('plugins.manage', { ...params, action, profile })
 
 export const installParams = (entry: CatalogPlugin) => ({ catalog_name: entry.name, enable: true })
@@ -317,12 +319,14 @@ export function parseInstall(response: unknown, entry: CatalogPlugin): InstallOu
 
 export type UpdateOutcome = { kind: 'consent'; lines: string[] } | { kind: 'upToDate' } | { kind: 'updated'; restart: boolean }
 
+/** Throws Hermes' reason for a refusal it answers with, such as an update its security scan blocked: nothing changed. */
 export function parseUpdate(response: unknown): UpdateOutcome {
   const r = (response ?? {}) as Row
   if (r.consent_required === true) {
     const lines = strings(r.delta_lines)
     return { kind: 'consent', lines: lines.length ? lines : strings([r.error]) }
   }
+  if (r.ok === false) throw new Error(str(r.error) || t("Hermes didn't make the change."))
   if (r.unchanged === true) return { kind: 'upToDate' }
   return { kind: 'updated', restart: r.restart_required !== false }
 }

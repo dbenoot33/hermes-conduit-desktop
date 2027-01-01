@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os'
 import { join, basename } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { Connection, type SavedConnection } from '../src/main/connection'
-import type { Fetch } from '../src/main/auth'
+import { SESSION_TOKEN_HEADER, type Fetch } from '../src/main/auth'
 import { createHostList } from '../src/main/hosts'
-import type { ConnectionStatus, PendingRequest } from '../src/shared/ipc'
+import type { ConnectionStatus, GatewayEventMessage, PendingRequest } from '../src/shared/ipc'
 import type { WebSocketLike } from '../src/vendor/hermes-shared/json-rpc-gateway'
 
 /** A socket that opens on the next tick and records what's sent. */
@@ -60,7 +60,7 @@ async function until(done: () => boolean) {
   for (let i = 0; i < 200 && !done(); i++) await tick()
 }
 
-function harness(opts: { reply?: (path: string, cookie: string) => Response | Promise<Response> | undefined; ticketsBeforeExpiry?: number; hosts?: boolean; forgetBrowsers?: (url: string) => void; ready?: Record<string, unknown> | null; deviceClosed?: (url: string) => void; windowRequest?: (method: string, params: Record<string, unknown>, id: string) => Promise<Record<string, unknown>> | null } = {}) {
+function harness(opts: { reply?: (path: string, cookie: string) => Response | Promise<Response> | undefined; ticketsBeforeExpiry?: number; hosts?: boolean; forgetBrowsers?: (url: string) => void; ready?: Record<string, unknown> | null; deviceClosed?: (url: string) => void; windowRequest?: (method: string, params: Record<string, unknown>, id: string) => Promise<Record<string, unknown>> | null; onEvent?: (event: GatewayEventMessage) => void } = {}) {
   let session = 0
   let tickets = 0
   const log: string[] = []
@@ -102,8 +102,9 @@ function harness(opts: { reply?: (path: string, cookie: string) => Response | Pr
       return socket as unknown as WebSocketLike
     },
     onStatus: s => statuses.push(s),
-    onEvent: () => undefined,
+    onEvent: opts.onEvent ?? (() => undefined),
     onRequests: list => requests.push(list),
+    appVersion: '1.2.7',
     ...(opts.forgetBrowsers ? { forgetBrowsers: opts.forgetBrowsers } : {}),
     ...(opts.deviceClosed ? { deviceClosed: opts.deviceClosed } : {}),
     ...(opts.windowRequest ? { windowRequest: opts.windowRequest } : {}),
@@ -115,6 +116,21 @@ function harness(opts: { reply?: (path: string, cookie: string) => Response | Pr
 
 /** The refresh handle a logout carried, as Hermes reads it: its session cookie. */
 const revokedHandle = (init?: RequestInit) => (new Headers(init?.headers).get('cookie') ?? '').replace(/^hermes_session_rt=/, '')
+
+describe('a queued message Hermes says won’t run', () => {
+  it('never reaches what listens for a turn’s end, while the running turn’s own does', async () => {
+    const heard: GatewayEventMessage[] = []
+    const h = harness({ onEvent: event => heard.push(event) })
+    await h.connection.signIn({ url: 'https://h', method: 'password', username: 'eric', password: 'pw' })
+    const says = (type: string, seq: number, payload: object) => h.sockets.at(-1)!.serverSends({ jsonrpc: '2.0', method: 'event', params: { type, session_id: 'w-1', seq, payload } })
+    says('message.start', 1, {})
+    // As gateway/session_authority.py `_settle_cancelled` sends it: a background update a newer one replaced.
+    says('message.complete', 2, { text: '', content: '', admission_id: 'adm-2', outcome: 'cancelled' })
+    says('message.complete', 3, { text: 'Done.', content: 'Done.', admission_id: 'adm-1', outcome: 'completed', status: 'complete' })
+    expect(heard.filter(event => event.session_id === 'w-1').map(event => [event.type, event.seq])).toEqual([['message.start', 1], ['message.withdrawn', 2], ['message.complete', 3]])
+    expect(heard.find(event => event.type === 'message.withdrawn')?.payload).toEqual({ admission_id: 'adm-2' })
+  })
+})
 
 describe('a bot whose CollaborativeIA plugin is off (issue 2429)', () => {
   const login = { url: 'https://h', method: 'password', username: 'eric', password: 'pw' } as const
@@ -646,6 +662,16 @@ describe('the connection', () => {
     expect(h.saved()).toMatchObject({ url: 'https://hermes.example.com', method: 'password', password: 'pw', cookies: { hermes_session: 's1' } })
     // It says it answers server requests, as Hermes' own clients do.
     expect(h.sockets[0]!.sent.some(f => f.includes('client.capabilities'))).toBe(true)
+  })
+
+  it('says it is Conduit on a computer, in a call of its own (issue 2671)', async () => {
+    for (const ready of [undefined, { resumed_handshake: true }]) {
+      const h = harness({ ready })
+      await h.connection.signIn({ url: 'https://hermes.example.com', method: 'password', username: 'eric', password: 'pw' })
+      const said = () => h.sockets[0]!.sent.map(f => JSON.parse(f) as { method: string; params?: object }).filter(f => f.method === 'client.capabilities' && 'client' in (f.params ?? {}))
+      await until(() => said().length > 0)
+      expect(said().map(f => f.params)).toEqual([{ client: { name: 'conduit-desktop', version: '1.2.7', kind: 'desktop' } }])
+    }
   })
 
   it('opens with client.hello on a Hermes that offers it, and with client.capabilities on the same socket when hello is refused', async () => {
@@ -1360,6 +1386,24 @@ describe('Needs you requests', () => {
     await expect(answered).resolves.toBe(true)
   })
 
+  it('fences a denial before the authority broadcasts settlement without a choice', async () => {
+    const heard: GatewayEventMessage[] = []
+    const h = harness({ onEvent: e => heard.push(e) })
+    await h.connection.signIn({ url: 'https://h', method: 'token', token: 'tok' })
+    await tick()
+    const socket = h.sockets[0]!
+    socket.serverSends(event('approval.request', { kind: 'approval', prompt_id: 'p', execution_generation: 5, command: 'make', choices: ['once', 'deny'] }))
+    const answered = h.connection.answerRequest('p', { choice: 'deny' })
+    socket.serverSends(event('approval.settled', { prompt_id: 'p', execution_generation: 5 }))
+    await replyTo(socket, 'approval.respond', { status: 'resolved', prompt_id: 'p' })
+    await expect(answered).resolves.toBe(true)
+    expect(heard.slice(-3)).toMatchObject([
+      { type: 'conduit.approval.denial', session_id: 'live-1', payload: { id: 'p', state: 'sending' } },
+      { type: 'approval.settled' },
+      { type: 'conduit.approval.denial', session_id: 'live-1', payload: { id: 'p', state: 'sent' } }
+    ])
+  })
+
   it("answers the authority's approval with approval.respond; one answered elsewhere reads as gone", async () => {
     const h = await open()
     const socket = h.sockets[0]!
@@ -1451,6 +1495,126 @@ describe('Needs you requests', () => {
     })
     await opened
     expect(h.connection.requests()).toEqual([expect.objectContaining({ id: 'srq-11', method: 'approval', sessionId: 'live-1' })])
+  })
+
+  describe('a standalone dashboard, without the session authority (issue 2568)', () => {
+    const asked = (id: string, sessionId = 'live-1') => ({ jsonrpc: '2.0', id, method: 'clarify', params: { session_id: sessionId, question: 'Which?' } })
+    const says = (type: string, sessionId = 'live-1', seq = 9) => ({ jsonrpc: '2.0', method: 'event', params: { type, session_id: sessionId, seq, payload: {} } })
+    async function standalone(ready: Record<string, unknown> = { session_authority: false }) {
+      const h = harness({ ready })
+      await h.connection.signIn({ url: 'https://h', method: 'token', token: 'tok' })
+      await tick()
+      return { h, socket: h.sockets[0]!, ids: () => h.connection.requests().map(r => r.id) }
+    }
+
+    it('lets go of a question answered elsewhere when the chat opens and its resume lists none open', async () => {
+      const { h, socket, ids } = await standalone()
+      socket.serverSends(asked('srq-40'))
+      socket.serverSends(asked('srq-41', 'live-2'))
+      await tick()
+      const opened = h.connection.rpc('session.resume', { session_id: 'live-1' })
+      // Asked while the resume was on its way: newer than it.
+      socket.serverSends(asked('srq-42'))
+      await replyTo(socket, 'session.resume', { session_id: 'live-1', running: false, messages: [] })
+      await opened
+      expect(ids()).toEqual(['srq-41', 'srq-42'])
+    })
+
+    it('keeps its cards when another call, or a refused resume, says nothing of them', async () => {
+      const { h, socket, ids } = await standalone()
+      socket.serverSends(asked('srq-43'))
+      await tick()
+      const titled = h.connection.rpc('session.title', { session_id: 'live-1' })
+      await replyTo(socket, 'session.title', { session_id: 'live-1', title: 'x' })
+      await titled
+      const refused = h.connection.rpc('session.resume', { session_id: 'live-1' })
+      await replyTo(socket, 'session.resume', { error: { code: 4007, message: 'session not found' } })
+      await expect(refused).rejects.toThrow()
+      expect(ids()).toEqual(['srq-43'])
+    })
+
+    it('keeps its cards on the session authority, which always sends the list, when a resume has none', async () => {
+      const { h, socket, ids } = await standalone({ session_authority: true })
+      socket.serverSends(asked('srq-44'))
+      await tick()
+      const opened = h.connection.rpc('session.resume', { session_id: 'live-1' })
+      await replyTo(socket, 'session.resume', { session_id: 'live-1' })
+      await opened
+      socket.serverSends(says('tool.complete'))
+      await tick()
+      expect(ids()).toEqual(['srq-44'])
+      expect(sentFrames(socket).filter(f => f.method === 'session.events.since')).toEqual([])
+    })
+
+    it('asks what is still open once a tool or the turn ends, with the chat left closed', async () => {
+      const { h, socket, ids } = await standalone()
+      const rechecks = () => sentFrames(socket).filter(f => f.method === 'session.events.since')
+      // No card kept for the chat: nothing is asked.
+      socket.serverSends(says('tool.complete'))
+      socket.serverSends(asked('srq-45'))
+      socket.serverSends(asked('srq-46'))
+      await tick()
+      socket.serverSends(says('tool.complete', 'live-2'))
+      socket.serverSends(says('message.delta'))
+      expect(rechecks()).toEqual([])
+      socket.serverSends(says('tool.complete'))
+      expect(rechecks().map(f => f.params)).toEqual([{ session_id: 'live-1', last_seen: 9 }])
+      const open = { id: 'srq-46', method: 'clarify', params: { session_id: 'live-1', question: 'Which?' } }
+      socket.serverSends({ jsonrpc: '2.0', id: rechecks()[0]!.id, result: { events: [], open_requests: [open] } })
+      await tick()
+      // The one still open stays.
+      expect(ids()).toEqual(['srq-46'])
+      socket.serverSends(says('message.complete', 'live-1', 12))
+      socket.serverSends({ jsonrpc: '2.0', id: rechecks()[1]!.id, error: { code: -32000, message: 'busy' } })
+      await tick()
+      expect(ids()).toEqual(['srq-46'])
+      socket.serverSends(says('message.complete', 'live-1', 13))
+      socket.serverSends({ jsonrpc: '2.0', id: rechecks()[2]!.id, result: { events: [], open_requests: [] } })
+      await tick()
+      expect(ids()).toEqual([])
+      expect(h.requests.at(-1)).toEqual([])
+    })
+
+    it('keeps one session.events.since in flight per chat, and follows up once for ends during it (desktop#2586)', async () => {
+      const { socket, ids } = await standalone()
+      const rechecks = () => sentFrames(socket).filter(f => f.method === 'session.events.since')
+      socket.serverSends(asked('srq-47'))
+      await tick()
+      socket.serverSends(says('tool.complete', 'live-1', 10))
+      socket.serverSends(says('message.complete', 'live-1', 11))
+      await tick()
+      expect(rechecks()).toHaveLength(1)
+      expect(rechecks()[0]!.params).toEqual({ session_id: 'live-1', last_seen: 10 })
+      const stillOpen = { id: 'srq-47', method: 'clarify', params: { session_id: 'live-1', question: 'Which?' } }
+      socket.serverSends({ jsonrpc: '2.0', id: rechecks()[0]!.id, result: { events: [], open_requests: [stillOpen] } })
+      await tick()
+      // The ends that arrived while the first read was on its way: one follow-up, with the newest cursor.
+      expect(rechecks()).toHaveLength(2)
+      expect(rechecks()[1]!.params).toEqual({ session_id: 'live-1', last_seen: 11 })
+      socket.serverSends({ jsonrpc: '2.0', id: rechecks()[1]!.id, result: { events: [], open_requests: [stillOpen] } })
+      await tick()
+      // Its answer settled: nothing else is asked until the next end.
+      expect(rechecks()).toHaveLength(2)
+      expect(ids()).toEqual(['srq-47'])
+    })
+
+    it('still runs the follow-up when the read that shared the ends fails (desktop#2586)', async () => {
+      const { socket, ids } = await standalone()
+      const rechecks = () => sentFrames(socket).filter(f => f.method === 'session.events.since')
+      socket.serverSends(asked('srq-48'))
+      await tick()
+      socket.serverSends(says('tool.complete', 'live-1', 10))
+      socket.serverSends(says('message.complete', 'live-1', 11))
+      await tick()
+      expect(rechecks()).toHaveLength(1)
+      socket.serverSends({ jsonrpc: '2.0', id: rechecks()[0]!.id, error: { code: -32000, message: 'busy' } })
+      await tick()
+      expect(rechecks()).toHaveLength(2)
+      expect(rechecks()[1]!.params).toEqual({ session_id: 'live-1', last_seen: 11 })
+      socket.serverSends({ jsonrpc: '2.0', id: rechecks()[1]!.id, result: { events: [], open_requests: [] } })
+      await tick()
+      expect(ids()).toEqual([])
+    })
   })
 
   it('forgets requests when the socket drops for a retry, so the next one replays only what is open', async () => {
@@ -1914,6 +2078,9 @@ describe('a dashboard signed in through the sign-in window', () => {
     // Live dictation's socket, Hermes' own, opens the same way (liveDictation.ts); other core routes don't.
     await h.connection.openSocket('/api/audio/transcribe-stream', { profile: 'furina' })
     expect(h.sockets[2]!.url).toBe('wss://hermes.example.com/api/audio/transcribe-stream?ticket=tk&profile=furina')
+    // So does Hermes' streamed speech, which a Classic call speaks with (hermesSpeechStream.ts).
+    await h.connection.openSocket('/api/audio/speak-stream', { profile: 'furina' })
+    expect(h.sockets[3]!.url).toBe('wss://hermes.example.com/api/audio/speak-stream?ticket=tk&profile=furina')
     await expect(h.connection.openSocket('/api/ws')).rejects.toThrow('Only plugin sockets can be opened.')
     await h.connection.http('GET', '/api/x')
     expect(h.seen.at(-1)!.headers.has('x-hermes-session-token')).toBe(false)
@@ -2112,5 +2279,50 @@ describe('a dashboard signed in through the sign-in window', () => {
   it('says so when this build has no sign-in window', async () => {
     const connection = new Connection({ fetch: async () => json({}), store: createHostList(() => {}, { hosts: [], active: null }), createSocket: () => { throw new Error('none') }, onStatus: () => {}, onEvent: () => {} })
     expect(await connection.signIn({ url, method: 'browser' })).toEqual({ ok: false, error: 'Browser sign-in is unavailable.' })
+  })
+})
+
+describe('a redirect of a signed-in request', () => {
+  // Desktop issue 2516: fetch takes any header but Authorization and cookies along to wherever a redirect points.
+  it.each(['token', 'open', 'password'] as const)('is followed on the dashboard only, so a %s sign-in and a proxy’s headers never leave it', async method => {
+    const seen: { url: string; method: string; token: string | null; cookie: string | null; proxy: string | null }[] = []
+    const moved = (to: string, status = 302) => new Response(null, { status, headers: { Location: to } })
+    const fetchImpl: Fetch = async (input, init = {}) => {
+      const url = String(input)
+      const headers = new Headers(init.headers)
+      seen.push({ url, method: init.method ?? 'GET', token: headers.get(SESSION_TOKEN_HEADER), cookie: headers.get('cookie'), proxy: headers.get('cf-access-client-secret') })
+      const { origin, pathname } = new URL(url)
+      if (origin !== 'https://h') return json({ took: true })
+      // Fetch's own following, with the headers it keeps: what the request must not ask for.
+      const answer = (location: string, status?: number): Promise<Response> | Response => (init.redirect === 'manual' ? moved(location, status) : fetchImpl(new URL(location, url).href, init))
+      if (pathname === '/') return new Response('<script>window.__HERMES_SESSION_TOKEN__="tok"</script>', { headers: { 'Content-Type': 'text/html' } })
+      if (pathname === '/auth/password-login') return new Response('{}', { headers: { 'Set-Cookie': 'session=s1; Path=/' } })
+      if (pathname === '/api/auth/ws-ticket') return json({ ticket: 'T' })
+      if (pathname === '/api/elsewhere') return answer('https://other.example/take')
+      if (pathname === '/api/moved') return answer('/api/here')
+      if (pathname === '/api/kept') return answer('/api/here', 307)
+      return json({ ok: true })
+    }
+    const connection = new Connection({
+      fetch: fetchImpl,
+      store: { load: () => null, save: () => {}, clear: () => {} },
+      createSocket: () => new FakeSocket('wss://h/ws', {}, true) as unknown as WebSocketLike,
+      onStatus: () => {},
+      onEvent: () => {},
+      setTimeout: () => 0 as unknown as ReturnType<typeof setTimeout>,
+      clearTimeout: () => undefined
+    })
+    const signIn = { url: 'https://h', method, headers: { 'CF-Access-Client-Id': 'id', 'CF-Access-Client-Secret': 'proxy' }, ...(method === 'token' ? { token: 'tok' } : {}), ...(method === 'password' ? { username: 'eva', password: 'pw' } : {}) }
+    expect(await connection.signIn(signIn as Parameters<typeof connection.signIn>[0])).toMatchObject({ ok: true })
+    seen.length = 0
+
+    await expect(connection.http('GET', '/api/elsewhere')).rejects.toMatchObject({ code: 302 })
+    expect(seen.map(s => s.url)).toEqual(['https://h/api/elsewhere'])
+
+    const carried = method === 'password' ? { token: null, cookie: 'session=s1' } : { token: 'tok', cookie: null }
+    expect(await connection.http('GET', '/api/moved')).toEqual({ ok: true })
+    expect(seen.at(-1)).toEqual({ url: 'https://h/api/here', method: 'GET', proxy: 'proxy', ...carried })
+    expect(await connection.http('POST', '/api/kept', { a: 1 })).toEqual({ ok: true })
+    expect(seen.at(-1)).toEqual({ url: 'https://h/api/here', method: 'POST', proxy: 'proxy', ...carried })
   })
 })

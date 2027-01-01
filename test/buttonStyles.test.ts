@@ -40,7 +40,7 @@ describe('buttons draw in the app’s styles', () => {
     const bare: string[] = []
     for (const path of mainWindow) {
       const source = readFileSync(path, 'utf8')
-      for (const match of source.matchAll(/<button\b(?:[^>]|=>)*?\sclassName="([^"]+)"/gs)) {
+      for (const match of source.matchAll(/<(?:button|HeldButton)\b(?:[^>]|=>)*?\sclassName="([^"]+)"/gs)) {
         const classes = match[1].split(/\s+/).filter(Boolean)
         if (!classes.some(name => defined.has(name))) bare.push(`${named(path)}: ${match[1]}`)
       }
@@ -52,7 +52,7 @@ describe('buttons draw in the app’s styles', () => {
     const bare: string[] = []
     for (const path of mainWindow) {
       const source = readFileSync(path, 'utf8')
-      for (const match of source.matchAll(/<button\b(?:[^>]|=>)*?\sclassName=\{((?:[^{}]|\{[^{}]*\})*)\}/gs)) {
+      for (const match of source.matchAll(/<(?:button|HeldButton)\b(?:[^>]|=>)*?\sclassName=\{((?:[^{}]|\{[^{}]*\})*)\}/gs)) {
         // A class passed in from outside (className={className}) is the caller's to check.
         if (/\bclassName\b/.test(match[1])) continue
         const written = [...match[1].matchAll(/'([^']*)'|"([^"]*)"|`((?:[^`$]|\$\{[^}]*\})*)`/g)].flatMap(literal =>
@@ -73,6 +73,7 @@ describe('buttons draw in the app’s styles', () => {
     'components/BoardView.tsx': 5, // .shown-table, .shown-person-actions button
     'components/CallCards.tsx': 1, // .screen-card button
     'components/DeviceReports.tsx': 3, // .banner button
+    'components/HeldButton.tsx': 1, // takes its class from where it's drawn, checked there
     'components/KanbanBoard.tsx': 1, // .lane-folded button
     'components/ModelVisibilityEditor.tsx': 2 // .visibility-all button
   }
@@ -81,7 +82,7 @@ describe('buttons draw in the app’s styles', () => {
     const counts: Record<string, number> = {}
     for (const path of mainWindow) {
       const source = readFileSync(path, 'utf8')
-      for (const match of source.matchAll(/<button\b((?:[^>]|=>)*?)>/gs)) {
+      for (const match of source.matchAll(/<(?:button|HeldButton)\b((?:[^>]|=>)*?)>/gs)) {
         if (/className|role=|aria-pressed|aria-selected/.test(match[1])) continue
         const name = named(path)
         counts[name] = (counts[name] ?? 0) + 1
@@ -100,7 +101,12 @@ describe('buttons draw in the app’s styles', () => {
   })
 
   it('dims a disabled round or pill button', () => {
-    expect(rule('.round:disabled')).toContain('opacity: 0.5')
-    expect(rule('.secondary:disabled')).toContain('opacity: 0.5')
+    // One held while its answer is sent (HeldButton) keeps the keyboard and looks the same.
+    for (const held of [':disabled,', "[aria-disabled='true']"]) {
+      expect(css).toContain(`\n.round${held}`)
+      expect(css).toContain(`\n.secondary${held}`)
+    }
+    expect(rule(".round[aria-disabled='true']")).toContain('opacity: 0.5')
+    expect(rule(".secondary[aria-disabled='true']")).toContain('opacity: 0.5')
   })
 })

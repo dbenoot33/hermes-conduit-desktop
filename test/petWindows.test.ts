@@ -104,6 +104,8 @@ describe('a popped-out pet’s window', () => {
 
   it('stays on the screen', () => {
     expect(keptOn({ x: -40, y: 880, width: 80, height: 90 }, area)).toEqual({ x: 0, y: 810, width: 80, height: 90 })
+    // Taller than the screen (a long bubble at a big Interface size): the pet at its foot stays in reach.
+    expect(keptOn({ x: 10, y: 0, width: 80, height: 960 }, area)).toEqual({ x: 10, y: area.y + area.height - 960, width: 80, height: 960 })
     expect(droppedBounds({ x: 1430, y: 10 }, { width: 80, height: 90 }, area)).toEqual({ x: 1360, y: 0, width: 80, height: 90 })
   })
 
@@ -190,6 +192,19 @@ describe('a popped-out pet’s main-process window', () => {
     expect(window.setAlwaysOnTop).toHaveBeenLastCalledWith(true, 'screen-saver')
     keepOnTop(window as never, 'darwin')
     expect(window.setAlwaysOnTop).toHaveBeenLastCalledWith(true, 'floating')
+  })
+
+  it('gives a pet the room its page needs at the Interface size, and again when that changes', () => {
+    let size = 1.5
+    const petWindows = new PetWindows({ preload: '', load: () => {}, mainWindow: () => null, tell: vi.fn(), ask: vi.fn(), toggleApp: vi.fn(), interfaceSize: () => size })
+    petWindows.set([{ profile: 'default', botTitle: 'Hermes', host, activity: {}, needs: 0, roams: true }])
+    const window = electron.windows[0]!
+    petWindows.size(window.webContents as never, { width: 80, height: 90 })
+    expect(window.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ width: 120, height: 135 }))
+    window.bounds = { x: 300, y: 500, width: 120, height: 135 }
+    size = 1
+    petWindows.resized()
+    expect(window.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ width: 80, height: 90 }))
   })
 
   it('hides a petless window for a host switch and anchors the next pet where it stood, not at its saved place', () => {

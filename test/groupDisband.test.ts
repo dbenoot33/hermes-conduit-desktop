@@ -7,9 +7,14 @@ const gw = vi.hoisted(() => ({
   rpc: vi.fn(),
   http: vi.fn()
 }))
-vi.mock('../src/renderer/src/gateway', () => ({ gateway: gw, GatewayError: class extends Error {} }))
+vi.mock('../src/renderer/src/gateway', () => ({ gateway: gw, GatewayError: class extends Error {
+  constructor(message: string, readonly code?: number, readonly reason?: string, readonly detail?: string) {
+    super(message)
+  }
+} }))
 
-import { disbandRoom, readRoomChatsKept, ROOM_CHATS_KEPT_BUDGET_MS, useRooms } from '../src/renderer/src/state/useGroups'
+import { GatewayError } from '../src/renderer/src/gateway'
+import { disbandOn, disbandRoom, readRoomChatsKept, ROOM_CHATS_KEPT_BUDGET_MS, useRooms } from '../src/renderer/src/state/useGroups'
 
 const methods = ['groups.list', 'groups.create', 'groups.state', 'groups.send', 'groups.log', 'groups.disband']
 
@@ -26,6 +31,21 @@ describe('disbanding a group chat from the list (desktop#1171)', () => {
     gw.rpc.mockResolvedValue({ tombstone: {} })
     await disbandRoom('r1')
     expect(gw.rpc).toHaveBeenCalledWith('groups.disband', { room_id: 'r1' })
+  })
+
+  it('says a member’s Hermes didn’t answer and where it stopped, here and on another dashboard (hermes-conduit#5675)', async () => {
+    const words = 'A member’s Hermes didn’t confirm it. Try again once it’s online.'
+    const detail = 'The saved address didn\'t answer a group chat request, after 5.0 s.'
+    gw.rpc.mockRejectedValueOnce(new GatewayError('peer_unreachable', 4001, 'peer_unreachable', detail))
+    await expect(disbandRoom('r1')).rejects.toThrow(new Error(`${words} ${detail}`))
+    // A plugin that sends no detail.
+    const far = { rpc: vi.fn().mockRejectedValue(new GatewayError('peer_unreachable', 4001, 'peer_unreachable')) }
+    await expect(disbandOn(far, 'r2')).rejects.toThrow(new Error(words))
+    expect(far.rpc).toHaveBeenCalledWith('groups.disband', { room_id: 'r2' })
+    // Any other refusal goes on as it came.
+    const other = new GatewayError('room not found', 4001, 'room_not_found', 'x')
+    gw.rpc.mockRejectedValueOnce(other)
+    await expect(disbandRoom('r1')).rejects.toBe(other)
   })
 
   it('reads the room list again after it, so the row goes', async () => {

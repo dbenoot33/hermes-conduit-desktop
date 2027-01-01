@@ -99,7 +99,7 @@ import { t } from '../../shared/i18n'
 import { EditError, applySet, planSound, sceneOps, type FileOf } from './edits'
 import { BEAT_SR, findBeats, nearest, type Beats } from './beats'
 import { FOLDER_GONE, PLAN_DIR, Pages } from './pages'
-import { assemble, clipFrames, conform, conformVideo, contactSheet, decodeMono, drawOver, encoderChanged, fallBackToCpu, filmstrip, frameOf, layout, musicStamp, peaks, poster, probeFrames, probeRate, probeSeconds, videoEncoder, type Mix, type SoundClip, type Tools } from './media'
+import { assemble, clipFrames, conform, conformVideo, contactSheet, decodeMono, drawOver, encoderChanged, fallBackToCpu, filmstrip, frameOf, layout, musicStamp, peaks, poster, probeFrames, probeRate, probeSeconds, sameFile, videoEncoder, type Mix, type SoundClip, type Tools } from './media'
 import { cutDestination, saveCutCopy } from './saveCutCopy'
 import { cleanRender, commandKey, commandLine, fill, logTail, renderHash, rendersRange, runCommand, type Run, type Vars } from './commands'
 import { AUDIO_FILE as SOURCE_AUDIO, FOLDS_CASE, VIDEO_FILE, absOf, hasTranscript, listSources, planPath, readCopies, readTranscript, samePath, writeCopies, writeTranscript } from './sources'
@@ -145,7 +145,10 @@ interface State {
   shelf: ShelfItem[]
   needs?: Need[]
   agents: Record<string, Agent>
-  seq: { note: number; change: number; batch: number; pass: number }
+  /** `cut`: the last Working Cut's number (none until a film from before they were counted is opened). */
+  seq: { note: number; change: number; batch: number; pass: number; cut?: number }
+  /** The numbers Working Cuts were given, by the Cut's key, so one that comes back has its own again. */
+  cutNumbers?: Record<string, number>
   log: { t: number; m: string }[]
   /** batches whose "after" pass waits for the agent to close them and the Working Cut to settle. */
   after?: string[]
@@ -288,6 +291,42 @@ export function memoryTrust(): CommandTrust {
   return { get: (f, k) => m.get(`${f}\n${k}`), set: (f, k, a) => void m.set(`${f}\n${k}`, a) }
 }
 
+/** What an export's shots share: each clip's last frame any of them uses (by its version), and those made at full size so far. */
+interface ExportClips {
+  until: Map<string, number>
+  made: Map<string, { file: string; frames: number; stamp: string }>
+}
+
+/** How many Cuts' numbers a film remembers, the last given. */
+const MAX_CUT_NUMBERS = 500
+
+/**
+ * A film from before its Cuts were counted: the cuts it kept are numbered in the order they were kept, then the Working
+ * Cut, so the count goes on from there, and what was said on one of them says its number too.
+ */
+function numberCuts(s: State): State {
+  if (s.seq.cut !== undefined && s.cutNumbers) return s
+  const numbers = new Map<string, number>()
+  const counted = s.seq.cut !== undefined
+  for (const c of [...s.passes, s.cuts.working]) {
+    if (!c?.key || numbers.has(c.key)) continue
+    const n = counted ? c.version : numbers.size + 1
+    if (n) numbers.set(c.key, n)
+  }
+  // an undo may have brought back a cut kept earlier: it keeps that number
+  for (const c of [...s.passes, s.cuts.working, s.cuts.approved]) {
+    const n = c?.key ? numbers.get(c.key) : undefined
+    if (c && n) c.version = n
+  }
+  for (const n of [...s.notes, ...s.changes]) {
+    const version = n.cutKey ? numbers.get(n.cutKey) : undefined
+    if (version) n.cutVersion ??= version
+  }
+  if (!counted) s.seq = { ...s.seq, cut: numbers.size }
+  s.cutNumbers = Object.fromEntries(numbers)
+  return s
+}
+
 export class Production extends EventEmitter {
   readonly folder: string
   readonly data: string
@@ -397,7 +436,7 @@ export class Production extends EventEmitter {
       // a page saved as the text "null" (an agent's null sent as a string, before plans refused it) is no page
       // a note from before threads: its agent's one line becomes the thread's first answer
       const notes = (kept.notes ?? []).map(n => (n.thread || !n.reply ? n : { ...n, thread: [{ by: n.to ?? '', text: n.reply, t: n.closed ?? n.opened ?? n.created, ...(n.status === 'done' ? { done: true } : {}) }] }))
-      return { ...fresh, ...kept, notes, sceneUrl: pageAddressOf(kept.sceneUrl) ?? fresh.sceneUrl }
+      return numberCuts({ ...fresh, ...kept, notes, sceneUrl: pageAddressOf(kept.sceneUrl) ?? fresh.sceneUrl })
     } catch {
       return fresh
     }
@@ -1287,7 +1326,7 @@ export class Production extends EventEmitter {
     if (items.length) {
       const approved = items.filter(x => this.s.scenes[x.id]?.approved === x.hash).length
       const len = c?.frames ? `, ${mmss(c.frames / fps)} long at ${fps} fps` : ''
-      out.push(`The Working Cut has ${plural(items.length, 'shot')}${len}; ${approved} approved by ${this.person}, ${items.length - approved} not yet.`)
+      out.push(`The Working Cut${c?.version ? ` is version ${c.version}: it` : ''} has ${plural(items.length, 'shot')}${len}; ${approved} approved by ${this.person}, ${items.length - approved} not yet.`)
     } else if (plan.scenes.length) out.push(`The plan lists ${plural(plan.scenes.length, 'scene')}; none is in the Working Cut yet.`)
     // with approved work waiting, the lag lines say there's no Cut yet instead
     else if (!this.s.shelf.some(e => e.approved && !e.declined)) out.push('Nothing is made yet: the plan has no scenes.')
@@ -1870,12 +1909,12 @@ export class Production extends EventEmitter {
   }
 
   /**
-   * Resolves once the background work under way has ended (a render, a Cut build, a probe, a strip, the poster, an export), at most `ms`
+   * Resolves once the background work under way has ended (a render, a Cut build, a probe, a strip, a still, the poster, an export), at most `ms`
    * later: after close() nothing new starts, so then the production's folder can go without FFmpeg still writing in it.
    */
   async settled(ms = 15_000): Promise<void> {
     const end = Date.now() + ms
-    const busy = () => this.job || this.probing || this.probingRenders || this.stripping || this.posterRun || this.exportBusy() || Object.values(this.building).some(b => b.run)
+    const busy = () => this.job || this.probing || this.probingRenders || this.stripping || this.stills.size || this.posterRun || this.exportBusy() || Object.values(this.building).some(b => b.run)
     while (busy() && Date.now() < end) await new Promise(r => setTimeout(r, 20))
   }
 
@@ -2234,6 +2273,8 @@ export class Production extends EventEmitter {
     // while it runs must not make the record name an encoder that did not make the file
     const enc = videoEncoder(tools)
     let used = enc
+    let baseEncoder: VideoEncoder | undefined
+    let strip: Render['strip']
     this.push()
     try {
       const had = sc.renders.find(r => r.hash === hash)
@@ -2273,13 +2314,20 @@ export class Production extends EventEmitter {
           }
         }
         const raw = spec ? this.rawFile(id, base, spec) : null
+        let shared: Awaited<ReturnType<Production['sharedClip']>> = null
         let r: { frames: number } | { size: { w: number; h: number } } | { stale: true }
         if (still) r = { frames: 1 }
-        else if (existsSync(baseOut)) r = { frames: await probeFrames(tools, baseOut) }
-        else if (clip || raw) {
+        else if (existsSync(baseOut)) {
+          r = { frames: await probeFrames(tools, baseOut) }
+          baseEncoder = sc.renders.find(x => x.base === base)?.baseEncoder
+        } else if (clip && (shared = await this.sharedClip(base, baseOut, fps, made ? null : enc))) {
+          r = { frames: shared.frames }
+          baseEncoder = shared.encoder
+          strip = shared.strip
+        } else if (clip || raw) {
           // the base is conformed with this render's encoder; a hardware run that fell back says it is on x264 now
           const base0 = await conformVideo(tools, (clip ?? raw)!, baseOut, this.s.stage, fps, false, enc)
-          used = base0.encoder
+          used = baseEncoder = base0.encoder
           r = { frames: base0.frames }
         } else {
           r = await this.deps.renderer.render(url, baseOut, {
@@ -2324,9 +2372,9 @@ export class Production extends EventEmitter {
             this.enqueue(id)
           } else {
             // the render this replaces is the same content in another encoder: one file, one record
-            sc.renders = [...sc.renders.filter(r => r.hash !== hash), { hash, version: sc.version, file: out, frames, fps, at: this.now(), encoder: used, ...(made ? { base, baseFrames } : {}) }]
+            sc.renders = [...sc.renders.filter(r => r.hash !== hash), { hash, version: sc.version, file: out, frames, fps, at: this.now(), encoder: used, ...(made ? { base, baseFrames, ...(baseEncoder ? { baseEncoder } : {}) } : strip ? { strip } : {}) }]
             sc.error = null
-            this.log(`${id} v${sc.version} ${made ? 'made' : clip ? 'prepared' : spec ? 'rendered by its command' : 'rendered'} in ${((this.now() - t0) / 1000).toFixed(1)} s`)
+            this.log(`${id} v${sc.version} ${made ? 'made' : shared ? 'shares a clip already prepared' : clip ? 'prepared' : spec ? 'rendered by its command' : 'rendered'} in ${((this.now() - t0) / 1000).toFixed(1)} s`)
             this.prune(sc)
             void this.stripRenders()
           }
@@ -2356,6 +2404,44 @@ export class Production extends EventEmitter {
     // so a production of many clips isn't held up by a growing Cut being assembled after each one
     void this.kick()
     void this.rebuild('working').catch(e => this.log('Working Cut failed: ' + (e as Error).message))
+  }
+
+  /**
+   * A clip conformed once serves every scene that shows it: `version` is its content at this frame size and rate, so
+   * another scene's file of it is this one's too, put at `out` (#2680). A plain shot takes only a file made with
+   * `enc`, since a Cut copies its bytes; a picture Studio makes a scene from (`enc` null) is decoded, so any does.
+   * Null when no scene has it, or its file can't be read.
+   */
+  private async sharedClip(version: string, out: string, fps: number, enc: VideoEncoder | null): Promise<{ frames: number; encoder?: VideoEncoder; strip?: Render['strip'] } | null> {
+    for (const sc of Object.values(this.s.scenes)) {
+      for (const r of sc.renders) {
+        if (r.fps !== fps) continue
+        const plain = !r.base && r.hash === version
+        if (!plain && r.base !== version) continue
+        const file = plain ? r.file : join(this.data, 'renders', `base-${sc.id}-${version}.mp4`)
+        const frames = plain ? r.frames : r.baseFrames
+        const encoder = plain ? (r.encoder ?? 'libx264') : r.baseEncoder
+        if (!frames || (enc && encoder !== enc) || !existsSync(file)) continue
+        try {
+          await sameFile(file, out)
+        } catch {
+          continue
+        }
+        // its filmstrip too, for a plain shot; one that can't be shared is drawn again
+        let strip: Render['strip']
+        if (enc && plain && r.strip) {
+          try {
+            this.remove(stripOf(out))
+            await sameFile(stripOf(file), stripOf(out))
+            strip = r.strip
+          } catch {
+            /* drawn again */
+          }
+        }
+        return { frames, encoder, strip }
+      }
+    }
+    return null
   }
 
   /** Keeps the last four renders of a scene, its approved one and any a saved pass uses. */
@@ -2550,6 +2636,9 @@ export class Production extends EventEmitter {
               retried = true
               b.again = true
               this.log(`${kind === 'working' ? 'Working' : 'Approved'} Cut retrying with the new encoder`)
+            } else if (b.again && !this.closed) {
+              // what it was made from changed under it, and that change asked for this next build: it is the one that counts
+              this.log(`${kind === 'working' ? 'Working' : 'Approved'} Cut started again: ${(e as Error).message.slice(0, 160)}`)
             } else throw e
           }
         } while (b.again)
@@ -2584,8 +2673,10 @@ export class Production extends EventEmitter {
     const a = await assemble(tools, join(this.data, 'parts'), join(this.data, 'cuts'), out, music, plan.musicIn ?? 0, fps, mix, audio)
     const prev = this.s.cuts[kind]
     if (kind === 'working' && prev?.key && prev.file && prev.key !== a.key) this.remember(prev)
+    const cutVersion = this.versionOf(kind, a.key)
     this.s.cuts[kind] = {
       key: a.key,
+      ...(cutVersion ? { version: cutVersion } : {}),
       file: a.file,
       frames: a.frames,
       ...(fps !== STUDIO_FPS ? { fps } : {}),
@@ -2715,6 +2806,12 @@ export class Production extends EventEmitter {
         if (status === 'changed') throw changed()
       }
       const full: (CutItem & { file: string; encoded?: VideoEncoder; render: Render })[] = []
+      const clips: ExportClips = { until: new Map(), made: new Map() }
+      for (const { hash, out: end, render } of out) {
+        // a picture Studio makes a shot from is needed whole: its operations may reach any of its frames
+        const v = render.base ?? hash
+        clips.until.set(v, render.base ? Infinity : Math.max(end, clips.until.get(v) ?? 0))
+      }
       for (let i = 0; i < out.length; i++) {
         if (stopped()) throw new Error('stopped')
         const item = out[i]
@@ -2724,7 +2821,7 @@ export class Production extends EventEmitter {
         }
         const file = join(dir, 'renders', `${item.id}-${item.hash}.mp4`)
         step(0)
-        const make = () => this.fullShot(tools, item, item.render, file, fps, step, stopped, enc).catch(() => false as const)
+        const make = () => this.fullShot(tools, item, item.render, file, fps, step, stopped, enc, clips).catch(() => false as const)
         let made = await make()
         // one more go, its files read and checked anew; a file still changing after that leaves the shot to its preview
         if (made === 'touched' && !stopped()) made = await make()
@@ -2841,7 +2938,7 @@ export class Production extends EventEmitter {
    * (a chmod, a backup's hard link), so it's worth making once more. Comparing the bytes afterwards isn't enough:
    * a file swapped and put back would pass, with the other picture already in the shot.
    */
-  private async fullShot(tools: Tools, item: CutItem, r: Render, out: string, fps: number, step: (x: number) => void, stopped: () => boolean, enc: VideoEncoder): Promise<boolean | 'touched'> {
+  private async fullShot(tools: Tools, item: CutItem, r: Render, out: string, fps: number, step: (x: number) => void, stopped: () => boolean, enc: VideoEncoder, clips: ExportClips): Promise<boolean | 'touched'> {
     const sc = this.s.scenes[item.id]
     const plan = this.plan()
     const p = plan.scenes.find(x => x.id === item.id)
@@ -2868,11 +2965,23 @@ export class Production extends EventEmitter {
     const spec = this.renderOf(item.id)
     const raw = spec ? this.rawFile(item.id, base, spec) : null
     if (spec && (!raw || !existsSync(raw))) return false
-    const baseOut = made ? out.replace(/\.mp4$/, '.base.mp4') : out
+    let baseOut = made ? out.replace(/\.mp4$/, '.base.mp4') : out
+    // the last frame of it any shot of the Cut uses, when that isn't its last: nothing after it is encoded
+    const end = clips.until.get(base) ?? Infinity
+    const until = !made && end < r.frames ? end : undefined
     let frames: number
+    let fresh: number | undefined
+    const ready = clip ? clips.made.get(base) : undefined
     if (still) frames = 1
-    else if (clip || raw) frames = await conform(tools, (clip ?? raw)!, baseOut, this.s.stage, fps, true, enc)
-    else {
+    else if (ready && ready.stamp === clipStamp) {
+      // made for an earlier shot of this export, from the same untouched file
+      if (made) baseOut = ready.file
+      else await sameFile(ready.file, out)
+      frames = ready.frames
+    } else if (clip || raw) {
+      frames = await conform(tools, (clip ?? raw)!, baseOut, this.s.stage, fps, true, enc, until)
+      fresh = frames
+    } else {
       const res = await this.deps.renderer.render(this.sceneUrl(item.id), baseOut, {
         tools,
         size: this.s.stage,
@@ -2925,8 +3034,10 @@ export class Production extends EventEmitter {
     }
     // The source may have changed while FFmpeg was reading it.
     if (clip && this.sourceVersion(clip)?.stamp !== clipStamp) return 'touched'
+    // the export's next shot of this clip takes the file made here, now that its source is known to have stayed put
+    if (clip && clipStamp && fresh !== undefined) clips.made.set(base, { file: baseOut, frames: fresh, stamp: clipStamp })
     // the Cut's timing is the render's: a shot that came out another length can't stand in for it
-    return frames === r.frames
+    return frames === (until ?? r.frames)
   }
 
   /**
@@ -3070,6 +3181,20 @@ export class Production extends EventEmitter {
       .update(JSON.stringify([!!music, music ? sums.get(music) : '', music ? musicIn : 0, fps, mix.musicGain ?? null, mix.musicFadeIn ?? null, mix.musicFadeOut ?? null, clips]))
       .digest('hex')
     return { identity, status }
+  }
+
+  /**
+   * The number of the Cut `key`: the one it was given before (an undo brings the same cut back under its own number),
+   * else the next for a Working Cut. An Approved Cut no Working Cut was has none.
+   */
+  private versionOf(kind: 'working' | 'approved', key: string): number | undefined {
+    const known = this.s.cutNumbers?.[key]
+    if (known || kind === 'approved') return known
+    const next = (this.s.seq.cut = (this.s.seq.cut ?? 0) + 1)
+    this.s.cutNumbers = Object.fromEntries([...Object.entries(this.s.cutNumbers ?? {}), [key, next]].slice(-MAX_CUT_NUMBERS))
+    const { approved } = this.s.cuts
+    if (approved?.key === key) approved.version = next
+    return next
   }
 
   /** The Cut a window shows: by id, or a Working Cut that was replaced while the window kept showing it (by its key). */
@@ -3332,7 +3457,8 @@ export class Production extends EventEmitter {
       scene: id,
       version,
       fps,
-      ...(renderDur !== undefined ? { seconds: +renderDur.toFixed(4) } : {}),
+      // the scene's own length, which at_s and frame are held to: a trimmed scene is shorter than its render
+      ...(renderDur !== undefined ? { seconds: +(length !== undefined && length > 0 ? length : renderDur).toFixed(4) } : {}),
       frames: reqs.map(x => ({ scene: id, version, frame: x.frame, time_s: +x.t.toFixed(4) })),
       images: shots.map((buf, i) => ({
         caption: `scene ${id} v${version} at ${reqs[i].t.toFixed(2)} s (frame ${reqs[i].frame} at ${+fps.toFixed(3)} fps)`,
@@ -3347,7 +3473,7 @@ export class Production extends EventEmitter {
    * production's full size where those are what the Cut shows (else the Cut's own frame), or a contact sheet of
    * a stretch, from the Cut itself.
    */
-  async framesFor(a: Record<string, unknown>): Promise<{ cut?: string; scene?: string; version?: number; fps: number; seconds?: number; frames: object[]; images: Image[] }> {
+  async framesFor(a: Record<string, unknown>): Promise<{ cut?: string; cut_version?: number; scene?: string; version?: number; fps: number; seconds?: number; frames: object[]; images: Image[] }> {
     if (a.scene !== undefined) return this.sceneFrames(a)
     if (a.frame !== undefined) throw new Error('frame needs scene: give scene with frame, or at_s/from_s for the Cut')
     const id = typeof a.cut === 'string' && a.cut.trim() ? a.cut.trim() : 'working'
@@ -3400,7 +3526,7 @@ export class Production extends EventEmitter {
         frames.push({ ...w, picture: from })
         images.push({ caption: `${name} at ${w.time_s.toFixed(2)} s (frame ${f} at ${+fps.toFixed(3)} fps)${'scene' in w ? `: ${w.scene} v${w.version}, ${w.scene_s.toFixed(2)} s into it${'crossfade' in w ? ', in the crossfade' : ''}` : ''}, ${from}`, b64: buf.toString('base64'), mime: shot ? 'image/jpeg' : 'image/png' })
       }
-      return { cut: name, fps, seconds: +len.toFixed(4), frames, images }
+      return { cut: name, cut_version: c.version, fps, seconds: +len.toFixed(4), frames, images }
     }
     const from = Math.max(0, num(a.from_s) ?? 0)
     const to = Math.min(len, num(a.to_s) ?? len)
@@ -3413,6 +3539,7 @@ export class Production extends EventEmitter {
     const frames = fs.map(where)
     return {
       cut: name,
+      cut_version: c.version,
       fps,
       seconds: +len.toFixed(4),
       frames,
@@ -3520,7 +3647,7 @@ export class Production extends EventEmitter {
       // the Working Cut the person had on screen (a newer one may wait behind it), else the newest; one the window
       // named that is gone keeps its key, so the before pass is that cut's kept pass or none, never a newer stand-in
       const c = b.cutKey ? this.cutSeen('working', b.cutKey) : this.cutById('working')
-      Object.assign(ch, { seenIn: this.cutName('working'), cut: 'working', cutKey: c?.key ?? b.cutKey, film: true })
+      Object.assign(ch, { seenIn: this.cutName('working'), cut: 'working', cutKey: c?.key ?? b.cutKey, ...(c?.version ? { cutVersion: c.version } : {}), film: true })
     } else if (b.where === 'cut') {
       const c = this.cutSeen(b.cut, b.cutKey)
       if (!c?.starts || !c.file) throw new Error('that Cut is not ready')
@@ -3546,6 +3673,7 @@ export class Production extends EventEmitter {
         seenIn: this.cutName(b.cut!),
         cut: b.cut,
         cutKey: c.key,
+        ...(c.version ? { cutVersion: c.version } : {}),
         cutFrames: [f0, f1],
         ...(fps !== STUDIO_FPS ? { fps } : {}),
         sceneParts: parts,
@@ -3702,8 +3830,22 @@ export class Production extends EventEmitter {
     this.push()
   }
 
+  /**
+   * Who a batch that names nobody can go to (a phone's Send all), the best first: the agents Studio can wake, else the
+   * ones still here, the one heard from last before the others (a bot that joined again under a new id, say).
+   */
+  private agentsToSendTo(): string[] {
+    const here = Object.values(this.s.agents)
+      .sort((a, b) => b.lastCall - a.lastCall)
+      .map(a => ({ id: a.id, c: this.deps.reach.capabilities(a) }))
+      .filter(x => !x.c.gone)
+    const live = here.filter(x => x.c.live)
+    return (live.length ? live : here.slice(0, 1)).map(x => x.id)
+  }
+
   /** Sends the given drafts (default: all with words) as one batch: one note each, one poke for all. */
-  async submit(ids: string[] | null, to: string | null): Promise<string | null> {
+  async submit(ids: string[] | null, named: string | null): Promise<string | null> {
+    const [to = null, ...others] = named ? [named] : this.agentsToSendTo()
     const list = this.s.changes.filter(c => (!ids || ids.includes(c.id)) && c.kind === 'change' && c.status === 'draft' && c.text.trim())
     if (!list.length) return null
     const batch = `B-${++this.s.seq.batch}`
@@ -3720,15 +3862,27 @@ export class Production extends EventEmitter {
     this.log(`${batch} sent: ${notes.length} change${notes.length > 1 ? 's' : ''}`)
     // the cut those changes were made on, as the window showed it
     this.passBefore(batch, notes.find(n => n.cut === 'working' && n.cutKey)?.cutKey)
-    await this.deliver(notes)
+    // kept before it goes out: an agent never hears of notes a stop here would lose
+    this.push()
+    let reached = await this.deliver(notes)
+    // nobody was named, so one that couldn't be woken (its chat was deleted, say) doesn't hold it up
+    for (const other of others) {
+      if (reached) break
+      for (const n of notes) Object.assign(n, { to: other, pokes: 0 })
+      reached = await this.deliver(notes)
+    }
+    // none could be: it waits for the first, who gets it on its next check
+    if (!reached && others.length) for (const n of notes) Object.assign(n, { to, delivery: `queued: ${this.s.agents[to!]?.name ?? 'the agent'} gets it when it next checks` })
     this.push()
     return batch
   }
 
-  private async deliver(ns: Note[], answer?: string): Promise<void> {
+  /** Tells the notes' agent about them; true when it was woken. */
+  private async deliver(ns: Note[], answer?: string): Promise<boolean> {
     const n = ns[0]
-    if (!n) return
-    const set = (d: string) => ns.forEach(x => (x.delivery = d))
+    if (!n) return false
+    const set = (d: string) => (ns.forEach(x => (x.delivery = d)), false)
+    let reached = false
     const a = n.to ? this.s.agents[n.to] : undefined
     if (!a) return set('waiting for an agent to be picked')
     const caps = this.deps.reach.capabilities(a)
@@ -3752,10 +3906,12 @@ export class Production extends EventEmitter {
         r = { ok: false, why: pokeReason(e) }
       }
       ns.forEach(x => (x.pokes = (x.pokes || 0) + 1))
+      reached = r.ok
       set(r.ok ? 'sent to the session' : `queued (${r.why}); the agent gets it when it next checks`)
       if (shown && !r.ok) this.chatLine(a.id, 'studio', `Not delivered yet: ${r.why}. ${a.name} gets it when it next checks.`)
     } else set(`queued: ${caps.why || `${a.name} gets it when it next checks`}`)
     this.log(`${n.batch ?? n.id} to ${a.name}: ${n.delivery}`)
+    return reached
   }
 
   /** Notes sent to this agent earlier and never closed (a poke that didn't reach it, say): named too, so none is left open. */
@@ -3827,7 +3983,7 @@ export class Production extends EventEmitter {
       return n
     }
     const c = this.cutById('working')
-    const n: Note = { id: `N-${++this.s.seq.note}`, by: agentId, to: agentId, text: line, created: this.now(), status: 'done', seenIn: this.cutName('working'), cut: 'working', cutKey: c?.key, film: true, thread: [] }
+    const n: Note = { id: `N-${++this.s.seq.note}`, by: agentId, to: agentId, text: line, created: this.now(), status: 'done', seenIn: this.cutName('working'), cut: 'working', cutKey: c?.key, ...(c?.version ? { cutVersion: c.version } : {}), film: true, thread: [] }
     this.s.notes.unshift(n)
     this.log(`${a.name} said: ${line.slice(0, 120)}`)
     this.push()
@@ -3873,7 +4029,7 @@ export class Production extends EventEmitter {
       const mark = this.markFrom(a.point, a.box)
       if (pointed && !mark) throw new Error('point is [x, y] and box is [x, y, w, h], each a fraction of the frame from 0 to 1')
       where = await this.anchorFor({ where: 'cut', cut: 'working', cutKey: c.key, frame: f0, range: f1 > f0 ? [f0, f1] : null, mark, kind: 'change', text })
-    } else where = { seenIn: this.cutName('working'), cut: 'working', cutKey: c?.key, film: true }
+    } else where = { seenIn: this.cutName('working'), cut: 'working', cutKey: c?.key, ...(c?.version ? { cutVersion: c.version } : {}), film: true }
     const { id: _id, kind: _kind, status: _status, created: _created, text: _text, ...anchorOnly } = where as Change
     const n: Note = {
       ...anchorOnly,
@@ -4570,6 +4726,8 @@ export class Production extends EventEmitter {
       read_first: mine.some(n => n.batch)
         ? `Notes that share a batch were sent together: ${this.person} decided them as one set. Work out how they affect each other (new music can change where cuts belong; taking out a range moves everything after it) before you change anything, then make them all. Never undo anything under keep.`
         : undefined,
+      // beside a note's cut_version: whether the person was watching this cut or one before it
+      working_cut_version: this.s.cuts.working?.version,
       notes: mine.map(n => ({
         id: n.id,
         batch: n.batch,
@@ -4587,6 +4745,7 @@ export class Production extends EventEmitter {
         frame: n.t == null ? undefined : n.asset ? (n.fps ? clipFrame(n.t, n.fps) : undefined) : Math.round(n.t * (n.fps ?? (n.cutFrames ? STUDIO_FPS : this.fps()))),
         ...(n.asset && n.fps && n.t != null ? { clip_fps: n.fps } : {}),
         track: n.track,
+        cut_version: n.cutVersion,
         cut_frames: n.cutFrames,
         ...(n.cutFrames ? { cut_fps: n.fps ?? STUDIO_FPS } : {}),
         scene_ranges: this.withClips(n.sceneParts, n.fps),
@@ -4908,6 +5067,7 @@ export class Production extends EventEmitter {
     if (running) return running
     const made = this.stillRun
       .then(async () => {
+        if (this.closed) return null
         mkdirSync(join(this.data, STILLS_DIR), { recursive: true })
         await poster(tools, f, 15, out, 30).catch(() => poster(tools, f, 0, out, 30))
         return out

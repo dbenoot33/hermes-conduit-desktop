@@ -1,5 +1,5 @@
-import { useRef, useState, type FormEvent } from 'react'
-import type { ClientCertificate, HostSummary, SignInMethod, TroubleshootingTopic } from '@shared/ipc'
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import type { ClientCertificate, HostProbe, HostSummary, SignInMethod, TroubleshootingTopic } from '@shared/ipc'
 import { t } from '@shared/i18n'
 import { ServerCertificate } from './ServerCertificate'
 import { ClientCertificateField } from './ClientCertificateField'
@@ -38,6 +38,16 @@ const methodLabels = (): Record<SignInMethod, string> => ({
   open: t('No sign-in')
 })
 
+// An abandoned edit can still have provisional keys at its target until
+// main answers. Don't let a second form reuse a copy about to be undone.
+const staged = new Map<string, Promise<unknown>>()
+
+function trackCopies<T>(target: string, pending: Promise<T>): Promise<T> {
+  const tracked = pending.finally(() => staged.delete(target))
+  staged.set(target, tracked)
+  return tracked
+}
+
 /** Connect to a Hermes dashboard: its address first, then whatever sign-in it asks for. */
 /** `onCancel`, when adding another host, goes back to the one that's open. */
 /** `editing`: Edit Connection for the open host, its address and user name filled in; `onDone` after it signs in. */
@@ -69,8 +79,24 @@ export function SignIn({
   const [username, setUsername] = useState(editing?.username ?? '')
   const [password, setPassword] = useState('')
   const [token, setToken] = useState('')
-  const [busy, setBusy] = useState(false)
-  const attempt = useRef(0)
+  const [signingIn, setSigningIn] = useState(false)
+  const [probing, setProbing] = useState(false)
+  const busy = signingIn || probing
+  /** Identifies the current address check and any Hermes Cloud lookup it starts. */
+  const probeNumber = useRef(0)
+  const interactive = useRef<string | null>(null)
+  function abandon(waitingOnly: boolean) {
+    const id = interactive.current
+    if (!id) return
+    interactive.current = null
+    void window.conduit.cancelSignIn(id, waitingOnly)
+  }
+  useLayoutEffect(() => () => {
+    probeNumber.current++
+    abandon(true)
+  }, [])
+  /** The dashboard the password and token on the sign-in form were typed for. */
+  const typedFor = useRef<string | null>(null)
   useMouseBack(busy ? undefined : onCancel)
   const [error, setError] = useState<string | null>(notice ?? null)
   /** Repair's address saved as another dashboard: Switch goes there. */
@@ -79,8 +105,6 @@ export function SignIn({
   const [cloud, setCloud] = useState(false)
   /** The Hermes Cloud agent at this address, when this computer is signed in to Hermes Cloud: its browser sign-in goes through that. */
   const [cloudAt, setCloudAt] = useState<{ url: string; agent: string } | null>(null)
-  /** Counts the Hermes Cloud lookups for an address, so only the latest one sets the offer. */
-  const cloudAsk = useRef(0)
   const cloudAgent = cloudAt && cloudAt.url === url ? cloudAt.agent : null
   const [gettingApp, setGettingApp] = useState(false)
   const [proxyOpen, setProxyOpen] = useState(!!editing?.certificate)
@@ -109,22 +133,44 @@ export function SignIn({
     return { ok: true, headers: Object.keys(headers).length ? headers : undefined }
   }
 
-  async function findHost(event: FormEvent) {
-    event.preventDefault()
-    setBusy(true)
+  function clearProbe() {
+    probeNumber.current++
+    setProbing(false)
     setError(null)
     setSavedAs(null)
     setUntrusted(null)
     setHelp(null)
     setSignInPage(null)
+  }
+
+  function leaveAddress(go: () => void) {
+    return () => {
+      if (probing || signingIn) clearProbe()
+      if (interactive.current) {
+        abandon(false)
+        setSigningIn(false)
+      }
+      go()
+    }
+  }
+
+  async function findHost(event: FormEvent) {
+    event.preventDefault()
+    if (busy) return
+    clearProbe()
     const proxy = proxyHeaders()
     if (!proxy.ok) {
-      setBusy(false)
       setError(proxy.error)
       return
     }
-    const probe = await window.conduit.probe(address, proxy.headers, certificate, editing?.url)
-    setBusy(false)
+    setProbing(true)
+    // Editing away and back also abandons this check. Only the current check
+    // can offer actions, start sign-in or release a newer check's busy state.
+    const check = probeNumber.current
+    const probe: HostProbe = await window.conduit.probe(address, proxy.headers, certificate, editing?.url)
+      .catch(() => ({ ok: false as const, error: t('Couldn’t connect') }))
+    if (check !== probeNumber.current) return
+    setProbing(false)
     if (!probe.ok) {
       setError(probe.error)
       setUntrusted(probe.untrusted ?? null)
@@ -132,10 +178,14 @@ export function SignIn({
       setSignInPage(probe.browser ?? null)
       return
     }
+    // What was typed for one dashboard is never sent to another, as on the phone.
+    if (typedFor.current !== null && typedFor.current !== probe.url) {
+      setPassword('')
+      setToken('')
+    }
+    typedFor.current = probe.url
     setCloudAt(null)
-    // A new address drops any older address's lookup still on its way, whether or not one starts.
-    const asked = ++cloudAsk.current
-    if (probe.methods.includes('oidc')) void cloudAgentAt(probe.url, asked)
+    if (probe.methods.includes('oidc')) void cloudAgentAt(probe.url, check)
     setUrl(probe.url)
     setMethods(probe.methods)
     setMethod(editing && probe.methods.includes(editing.method) ? editing.method : (probe.methods[0] ?? 'password'))
@@ -149,32 +199,48 @@ export function SignIn({
   async function cloudAgentAt(target: string, asked: number) {
     // Only the latest address's answer counts: an older one landing last would drop this one's offer.
     const kept = await window.conduit.cloudStatus(false)
-    if (!kept.signedIn || asked !== cloudAsk.current) return
+    if (!kept.signedIn || asked !== probeNumber.current) return
     const listed = await window.conduit.cloudStatus()
-    if (asked !== cloudAsk.current) return
+    if (asked !== probeNumber.current) return
     const agent = listed.ok ? listed.agents?.find(a => a.url === target) : undefined
     if (agent) setCloudAt({ url: target, agent: agent.id })
   }
 
   async function signIn(target: string, chosen: SignInMethod) {
     const viaCloud = chosen === 'oidc' && cloudAgent && target === url ? cloudAgent : undefined
-    const currentAttempt = ++attempt.current
-    setBusy(true)
+    const attemptId = chosen === 'browser' || chosen === 'oidc' ? crypto.randomUUID() : undefined
+    interactive.current = attemptId ?? null
+    setSigningIn(true)
     setError(null)
     setSavedAs(null)
+    const check = probeNumber.current
+    while (staged.has(target)) {
+      await staged.get(target)
+      if (check !== probeNumber.current || (attemptId && attemptId !== interactive.current)) {
+        if (!attemptId) setSigningIn(false)
+        return
+      }
+    }
     const proxy = proxyHeaders()
     const headers = proxy.ok ? proxy.headers : undefined
+    const request = { url: target, method: chosen, cloudAgent: viaCloud, username, password, token, headers, ...(attemptId ? { attemptId } : {}) }
+    // The main result decides the fate of the copies even if the screen
+    // closed in the meantime. Only the live form gets UI updates.
+    function finished() {
+      if (attemptId && interactive.current !== attemptId) return false
+      interactive.current = null
+      setSigningIn(false)
+      return true
+    }
     if (editing) {
       // What this computer keeps for the host goes to its new address before that window opens.
       const copied = copyHostData(editing.url, target)
-      const result = await window.conduit.editHost(editing.url, { url: target, method: chosen, cloudAgent: viaCloud, username, password, token, headers, certificate })
-      if (currentAttempt !== attempt.current) {
-        undoHostCopy(copied)
-        return
-      }
-      setBusy(false)
+      const editingHost = window.conduit.editHost(editing.url, { ...request, certificate })
+      const result = await (attemptId && copied.length ? trackCopies(target, editingHost) : editingHost)
+      const current = finished()
       if (!result.ok) {
         undoHostCopy(copied)
+        if (!current) return
         if (repairing && result.savedAs) {
           setSavedAs(result.savedAs)
           setError(t("This address is your saved dashboard “{name}”. Repair won't change its sign-in; switch to it instead.", { name: hostName(result.savedAs) }))
@@ -186,22 +252,19 @@ export function SignIn({
       composerDrafts.moveHost(editing.url, result.url)
       finishHostMove(editing.url, result.url)
       moveHost(editing.url, result.url)
-      onDone?.()
+      if (current) onDone?.()
       return
     }
     // A saved host whose address this is on the other scheme signs in again in its place:
     // what this computer keeps for it goes to the new address first, as for Edit Connection.
     const moving = hostOnOtherScheme(savedHostUrls(), target)
     const copied = moving ? copyHostData(moving, target) : []
-    const result = await window.conduit.signIn({ url: target, method: chosen, cloudAgent: viaCloud, username, password, token, headers, ...(certificate ? { certificate } : {}) })
-    if (currentAttempt !== attempt.current) {
-      undoHostCopy(copied)
-      return
-    }
-    setBusy(false)
+    const signing = window.conduit.signIn({ ...request, ...(certificate ? { certificate } : {}) })
+    const result = await (attemptId && copied.length ? trackCopies(target, signing) : signing)
+    const current = finished()
     if (!result.ok) {
       undoHostCopy(copied)
-      setError(result.error)
+      if (current) setError(result.error)
       return
     }
     // The main process decides which host moved: its list can hold one this window's read of it
@@ -266,7 +329,7 @@ export function SignIn({
       {url === null ? (
         <form className="signin-card" onSubmit={findHost}>
           {onCancel ? (
-            <button className="signin-back" type="button" onClick={onCancel}>
+            <button className="signin-back" type="button" onClick={leaveAddress(onCancel)}>
               <Icon name="back" />
               {t('Back')}
             </button>
@@ -282,7 +345,11 @@ export function SignIn({
             <input
               autoFocus
               value={address}
-              onChange={event => setAddress(event.target.value)}
+              readOnly={signingIn}
+              onChange={event => {
+                clearProbe()
+                setAddress(event.target.value)
+              }}
               placeholder={t('hermes.example.com or 192.168.1.20:9119')}
               spellCheck={false}
               autoCapitalize="off"
@@ -340,24 +407,24 @@ export function SignIn({
           ) : (
             <>
               <div className="or-line">{t('or')}</div>
-              <button className="secondary pair-button" type="button" onClick={() => setCloud(true)}>
+              <button className="secondary pair-button" type="button" onClick={leaveAddress(() => setCloud(true))}>
                 {t('Sign in with Hermes Cloud')}
               </button>
-              <button className="secondary pair-button" type="button" onClick={() => setPairing(true)}>
+              <button className="secondary pair-button" type="button" onClick={leaveAddress(() => setPairing(true))}>
                 {t('Pair with your iPhone')}
               </button>
               {onJoinAsGuest ? (
-                <button className="secondary pair-button" type="button" onClick={onJoinAsGuest}>
+                <button className="secondary pair-button" type="button" onClick={leaveAddress(onJoinAsGuest)}>
                   {t('Join as guest')}
                 </button>
               ) : null}
-              <button className="link-button" type="button" onClick={() => setGettingApp(true)}>
+              <button className="link-button" type="button" onClick={leaveAddress(() => setGettingApp(true))}>
                 {t('No CollaborativeIA on your iPhone yet?')}
               </button>
             </>
           )}
           {onCancel ? (
-            <button className="link-button" type="button" onClick={onCancel}>
+            <button className="link-button" type="button" onClick={leaveAddress(onCancel)}>
               {t('Cancel')}
             </button>
           ) : null}
@@ -406,13 +473,11 @@ export function SignIn({
             type="button"
             onClick={() => {
               if (busy && (method === 'oidc' || method === 'browser')) {
-                attempt.current++
-                void window.conduit.cancelSignIn()
-                setBusy(false)
+                abandon(false)
+                setSigningIn(false)
               }
               setUrl(null)
-              setError(null)
-              setSavedAs(null)
+              clearProbe()
             }}
           >
             {t('Use a different address')}

@@ -6,15 +6,16 @@
  * newest page instead and reads the pages before it as the reader scrolls up
  * (`olderRows`). The transcript draws a window of the rows it holds
  * (rowWindow.ts): scrolling up first takes on the rows already read, and the
- * page before them is read once the window reaches the first. A chat the
- * list says is shorter than a page resumes whole, with no page read first
- * (chatLength.ts). A resume carrying the whole transcript is refused (4130,
- * "This session is too long to reload safely") past that limit, while the
- * compact one (`omit_messages`) counts only the rows the model still holds,
- * so a chat that compacts in place, like a long-running inbox bot's, still
- * opens and still takes messages. That one opens compact too, under a note
- * saying why, and draws its newest stored rows from the REST transcript, as
- * the phone does (hermes-conduit's map entry "A chat while it opens").
+ * page before them is read once the window reaches the first. A shorter
+ * chat's newest page is all of it, so every chat opens this way
+ * (openTranscript.ts). A resume carrying the whole transcript is refused
+ * (4130, "This session is too long to reload safely") past that limit, while
+ * the compact one (`omit_messages`) counts only the rows the model still
+ * holds, so a chat that compacts in place, like a long-running inbox bot's,
+ * still opens and still takes messages. One that had to be asked for whole
+ * (its page couldn't be read) says why under a note, over its newest stored
+ * rows, as the phone does (hermes-conduit's map entry "A chat while it
+ * opens").
  */
 import { GatewayError } from '../gateway'
 import { t } from '../../../shared/i18n'
@@ -64,13 +65,16 @@ export async function newestRows(
   return (await newestPages(http, storedId, profile, enough)).rows
 }
 
+/** The chat's newest stored rows, and whether it has rows before them. */
+export type NewestPages = { rows: HistoryRow[]; more: boolean }
+
 /** `newestRows`, and whether the chat has rows before them: the last page read came back full. */
 export async function newestPages(
   http: Http,
   storedId: string,
   profile?: string,
   enough: (rows: HistoryRow[]) => boolean = hasWords
-): Promise<{ rows: HistoryRow[]; more: boolean }> {
+): Promise<NewestPages> {
   let rows: HistoryRow[] = []
   let more = false
   for (let page = 0; page < LONG_CHAT_PAGES; page++) {
@@ -135,10 +139,9 @@ export function newestPageItems(rows: HistoryRow[], tooLong = false): Transcript
 }
 
 /**
- * Stored rows drawn as a chat's stand-in while its resume runs, with their
- * tool details: a chat whose length the list doesn't give (a bot's
- * workstream, its Bot Chat) shows the page its open read first, or one read
- * ahead, instead of nothing (desktop#612).
+ * Stored rows drawn as a chat's stand-in while its session is on its way,
+ * with their tool details: the page its open read, or one read ahead
+ * (desktop#612).
  */
 export function rowsStandIn(rows: HistoryRow[]): TranscriptState {
   const page = { messages: rows }

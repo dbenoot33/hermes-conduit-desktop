@@ -39,8 +39,10 @@ import { useMouseBack } from '../state/mouseBack'
 import type { PersonPicture } from '../state/useRoomLooks'
 import { YourPicture } from './YourPicture'
 import { BackgroundSetting, type BackgroundBot } from './BackgroundSetting'
+import { InterfaceSizeSetting } from './InterfaceSizeSetting'
 import { SettingsBack } from './SettingsBack'
 import { PetsSetting } from './PetPicker'
+import { PageScope, ScopeLabel, ScopeNote } from './SettingsScope'
 
 const pageTitle = (page: LaunchPage) =>
   page === 'bots'
@@ -149,10 +151,12 @@ export function AppearancePage({
         <SettingsBack onBack={onBack} />
         <h1>{t('Appearance')}</h1>
       </div>
+      <PageScope page="appearance" />
 
       {host ? (
         <section className="pset-section">
           <h2 data-setting="appearance.openOn">{t('Open on')}</h2>
+          {openFailed ? null : <ScopeNote setting="appearance.openOn" />}
           <p className="meta">{t('The page CollaborativeIA shows when it starts. It’s kept with this dashboard, so a phone signed in to it opens on the same tab.')}</p>
           <div className="segmented" role="group" aria-label={t('Open on')}>
             {LAUNCH_CHOICES.map(page => (
@@ -190,6 +194,8 @@ export function AppearancePage({
           ))}
         </div>
       </section>
+
+      <InterfaceSizeSetting />
 
       {themes.length ? (
         <section className="pset-section" data-plugin-themes>
@@ -239,6 +245,7 @@ export function AppearancePage({
         <YourPicture
           picture={personPicture}
           title={t('You')}
+          scope={<ScopeLabel scope="host" />}
           caption={t('Shown at the top of the sidebar for this Hermes, in place of the app icon, and beside your messages in group chats with other people.')}
         />
       ) : null}

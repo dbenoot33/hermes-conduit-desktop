@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { pinnedSections, readRailLayout } from './state/railSections'
 import { QuickAsk } from './components/QuickAsk'
+import { VoiceControl } from './components/VoiceControl'
 import { ChatWindow } from './components/ChatWindow'
 import type { ChatWindowRequest } from '@shared/ipc'
 import { chatWindowRequest, pulseFrameRequest, roomFrameRequest } from '@shared/chatWindows'
@@ -25,6 +26,7 @@ import { applyStoredPluginTheme } from './plugins/themes'
 import { applyStoredBackground, dropMissingPicture } from './state/background'
 import { keepLoopsOnBeat } from './state/motionBeat'
 import { installMouseBack } from './state/mouseBack'
+import { installOverlayKeys } from './state/overlayKeys'
 import { watchScrolling } from './state/scrollbars'
 import { installTooltips } from './state/tooltips'
 import { followChatWidth } from './state/chatWidth'
@@ -55,6 +57,8 @@ installTooltips()
 keepLoopsOnBeat()
 // The mouse's back button goes back from any page or sheet with a Back.
 installMouseBack()
+// Arrow keys in every menu, Tab kept inside every sheet, and the keyboard back where it was once one closes.
+installOverlayKeys()
 // The quick ask window follows an accent or text style picked in the main one.
 window.addEventListener('storage', () => {
   applyStoredAppearance()
@@ -63,6 +67,8 @@ window.addEventListener('storage', () => {
 })
 const quick = window.location.hash === '#quick'
 if (quick) document.documentElement.dataset.window = 'quick'
+const voice = window.location.hash === '#voice'
+if (voice) document.documentElement.dataset.window = 'voice'
 // A bot's pet popped out of the main window, alone over every app (pets stage 2).
 const petWindow = petWindowProfile(window.location.hash)
 if (petWindow) document.documentElement.dataset.window = 'pet'
@@ -107,7 +113,7 @@ followVocabularyHost()
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <PictureViewerHost>
-      {quick ? <QuickAsk /> : petWindow ? <PetWindow profile={petWindow} /> : chatWindow ? <ChatPage first={chatWindow} /> : pulseFrame ? <DockedPulse /> : roomFrame ? <DockedRoom request={roomFrame} /> : screenWindow ? <ScreenWindow screen={screenWindow} /> : browserWindow ? <BrowserWindowPage bot={browserWindow} /> : <App />}
+      {quick ? <QuickAsk /> : voice ? <VoiceControl /> : petWindow ? <PetWindow profile={petWindow} /> : chatWindow ? <ChatPage first={chatWindow} /> : pulseFrame ? <DockedPulse /> : roomFrame ? <DockedRoom request={roomFrame} /> : screenWindow ? <ScreenWindow screen={screenWindow} /> : browserWindow ? <BrowserWindowPage bot={browserWindow} /> : <App />}
       <DialogHost />
     </PictureViewerHost>
   </StrictMode>

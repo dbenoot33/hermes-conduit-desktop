@@ -1,0 +1,151 @@
+.dt-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.dt-tools input[type='search'] {
+  flex: 1;
+  min-width: 100px;
+  padding: 6px 10px;
+  color: var(--text);
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.dt-tools .secondary {
+  height: 28px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.dt-tools label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dt-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border-block: 1px solid var(--line);
+}
+
+div.dt-scroll > table {
+  display: table;
+  margin: 0;
+  width: max-content;
+  min-width: 100%;
+  max-width: none;
+  border: 0;
+  border-radius: 0;
+  border-spacing: 0;
+  border-collapse: separate;
+  overflow: visible;
+  background: transparent;
+}
+
+.dt-scroll table th,
+.dt-scroll table td {
+  max-width: 32ch;
+  padding: 7px 10px;
+  border-inline-end: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  font: 12px/1.5 var(--mono);
+  text-align: start;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.dt-scroll tr:hover td {
+  background: var(--surface);
+}
+
+.dt-scroll table th {
+  position: sticky;
+  background: var(--backdrop);
+  color: var(--text-2);
+  font-family: inherit;
+}
+
+.dt-scroll th:first-child {
+  inset-inline-start: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.dt-scroll thead th {
+  top: 0;
+  z-index: 1;
+}
+
+.dt-scroll thead th:first-child {
+  z-index: 2;
+}
+
+.dt-scroll th button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  text-align: start;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  border: none;
+  padding: 0;
+  background: none;
+  white-space: nowrap;
+}
+
+.dt-scroll th button b {
+  color: var(--text);
+  max-width: 18ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dt-scroll th[aria-sort] button,
+.dt-scroll th button:hover {
+  color: var(--accent);
+}
+
+.dt-scroll > p {
+  text-align: center;
+}
+
+/* On the Artifacts screen, as a page there (desktop#882): the window's width, and its height, so the headings,
+   the page buttons and the sideways scrollbar stay in view while the rows scroll. */
+.artifacts-section .needs-inner:has(.dt-tools) {
+  max-width: none;
+}
+
+.artifacts-section .needs-inner:has(.dt-scroll) {
+  height: 100%;
+}
+
+/* In a short window the rows keep a height worth reading, and the screen scrolls. */
+.artifacts-section .dt-scroll {
+  min-height: 200px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .dt-scroll {
+    animation: dt-in 0.16s ease-out;
+  }
+
+  @keyframes dt-in {
+    from {
+      opacity: 0;
+    }
+  }
+}

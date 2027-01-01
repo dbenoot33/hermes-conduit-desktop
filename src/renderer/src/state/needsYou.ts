@@ -43,6 +43,12 @@ export function waitingPollDelay(rows: readonly WaitingRow[], failedReads: numbe
   return Math.min(WAITING_CARD_POLL_MS * 2 ** Math.min(failedReads, 8), WAITING_POLL_MS)
 }
 
+/**
+ * While the window is hidden, a list with something on it is read this often and no other is: the app icon's number and
+ * the tray still show it, so what's answered elsewhere has to leave them (desktop issue 2568).
+ */
+export const WAITING_HIDDEN_POLL_MS = 60_000
+
 /** The longest a profile whose list is missing waits between reads. */
 export const WAITING_MISSING_POLL_MS = 10 * 60_000
 

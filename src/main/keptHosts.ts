@@ -67,6 +67,8 @@ export const KEPT_WRITE_PATHS: readonly string[] = [
   '/api/plugins/conduit_push/feeds',
   '/api/plugins/conduit_push/profiles/plugin',
   '/api/plugins/conduit_push/pc/',
+  // Its Bot Chats and group chats read here are read on the user's other devices (hermes-conduit issue 5584).
+  '/api/plugins/conduit_push/bots/read',
   // A call ringing on another combined dashboard is answered and declined through its own connection (desktop#1237).
   '/api/plugins/conduit_push/calls/presence',
   '/api/plugins/conduit_push/calls/outcomes'
@@ -196,6 +198,20 @@ export function keptGuestSetupWritable(method: string, path: string, body: unkno
     key === 'interrupt' || ((key === 'ceiling' || key === 'mcp_servers') && Array.isArray(row[key]) && row[key].every(v => typeof v === 'string')))
 }
 
+/** Only turning the new way of working on for another dashboard's Hermes (state/managedWork.ts), never a bot's own work settings. */
+export function keptManagedWorkWritable(method: string, path: string, body: unknown): boolean {
+  if (method !== 'POST' || path !== '/api/plugins/conduit_push/workstreams/settings') return false
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false
+  return Object.keys(body).length === 1 && (body as Record<string, unknown>).managed_work_host === 'on'
+}
+
+/** Only a bot's Live calls switch for guests, turned on or off while sharing it. */
+export function keptGuestLiveWritable(method: string, path: string, body: unknown): boolean {
+  if (method !== 'POST' || path !== '/api/plugins/conduit_push/guests/live' || !body || typeof body !== 'object' || Array.isArray(body)) return false
+  const row = body as Record<string, unknown>
+  return Object.keys(row).length === 2 && typeof row.enabled === 'boolean' && typeof row.bot === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(row.bot)
+}
+
 /**
  * Whether a window's request pinned to `asked` (a host's URL) may go through the connection that now serves
  * `through`: one that names no host goes wherever the window's requests go, one that names a host goes only there.
@@ -214,6 +230,8 @@ export interface KeptHostsDeps {
   /** A Hermes Cloud agent's next grant (connection.ts's cloudGrant). */
   cloudGrant?: (agent: string, url: string) => Promise<OidcGrant>
   createSocket: SocketFactory
+  /** This app's version, as Connection's. */
+  appVersion?: string
   onChange: (hosts: KeptHost[]) => void
   /** The hosts with a dashboard window of their own (main/dashboardWindows.ts), kept whether combined or not. */
   windowed?: () => readonly string[]
@@ -327,7 +345,9 @@ export class KeptHosts {
       !keptTapDropWritable(method, path) &&
       !keptProfileDeleteWritable(method, path, body) &&
       !keptGuestInviteWritable(method, path, body) &&
-      !keptGuestSetupWritable(method, path, body)
+      !keptGuestSetupWritable(method, path, body) &&
+      !keptGuestLiveWritable(method, path, body) &&
+      !keptManagedWorkWritable(method, path, body)
     )
       throw new Error('Only reads can go to another dashboard.')
     const kept = this.kept.get(url)
@@ -363,6 +383,7 @@ export class KeptHosts {
       oidcStore: store,
       cloudGrant: this.deps.cloudGrant,
       createSocket: this.deps.createSocket,
+      appVersion: this.deps.appVersion,
       onStatus: status => {
         const kept = this.kept.get(url)
         // One handed over to a switch, or stopped, says nothing more.

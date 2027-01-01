@@ -103,7 +103,7 @@ describe('the decision model', () => {
   it('says Hermes chooses when nothing is picked, and that can be tested', async () => {
     await show(base({ decision_model: { provider: '', model: '', endpoint: '', format: '', has_key: false, automatic: true } }))
     expect(box.textContent).toContain('Automatic')
-    expect(box.textContent).toContain('Hermes chooses the helper model.')
+    expect(box.textContent).toContain('main chat model.')
     expect([...box.querySelectorAll('button')].find(b => b.textContent === 'Test')!.disabled).toBe(false)
   })
 

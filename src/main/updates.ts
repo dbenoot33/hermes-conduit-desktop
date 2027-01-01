@@ -7,10 +7,10 @@
  */
 import { app, autoUpdater as nativeUpdater } from 'electron'
 import { autoUpdater } from 'electron-updater'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileAtomic } from './atomicWrite'
-import { CHECK_EVERY_MS, FIRST_CHECK_MS, mayCheck, mayDownload, nextUpdateState, replacesWaiting, updatesOff, type UpdateEvent, type UpdateState } from '../shared/updates'
+import { CHECK_EVERY_MS, FIRST_CHECK_MS, mayCheck, mayDownload, nextUpdateState, replacesWaiting, updatesByHand, updatesOff, type UpdateEvent, type UpdateState } from '../shared/updates'
 
 const file = () => join(app.getPath('userData'), 'updates.json')
 
@@ -19,6 +19,15 @@ function readAuto(): boolean {
     return (JSON.parse(readFileSync(file(), 'utf8')) as { auto?: unknown }).auto !== false
   } catch {
     return true
+  }
+}
+
+/** The drive a file is on, or null when it can't be read. */
+function driveOf(path: string): number | null {
+  try {
+    return statSync(path).dev
+  } catch {
+    return null
   }
 }
 
@@ -70,10 +79,12 @@ export function startUpdates(changed: (state: UpdateState) => void): void {
     windowsStore: Boolean(process.windowsStore),
     appImage: Boolean(process.env.APPIMAGE)
   })
-  state = { current: app.getVersion(), off, auto: readAuto(), phase: 'idle' }
+  // The Mac's updater works in the temporary folder, which stays on macOS's own drive even when the home folder doesn't.
+  const byHand = updatesByHand(process.platform, driveOf(app.getPath('exe')), driveOf(app.getPath('temp')))
+  state = { current: app.getVersion(), off, auto: readAuto(), ...(byHand ? { byHand } : {}), phase: 'idle' }
   if (off) return
-  autoUpdater.autoDownload = state.auto
-  autoUpdater.autoInstallOnAppQuit = true
+  autoUpdater.autoDownload = state.auto && !byHand
+  autoUpdater.autoInstallOnAppQuit = !byHand
   // electron-updater's own log goes to the console, where a packaged app keeps nothing.
   autoUpdater.logger = null
   autoUpdater.on('checking-for-update', () => apply({ kind: 'checking' }))
@@ -125,7 +136,7 @@ export async function checkForUpdates(): Promise<UpdateState> {
     // The updater's error event has usually said so already.
     if (state.phase === 'checking' || state.rechecking) apply({ kind: 'failed' })
   } finally {
-    if (checkingPastWaiting) autoUpdater.autoDownload = state.auto
+    if (checkingPastWaiting) autoUpdater.autoDownload = state.auto && !state.byHand
     checkingPastWaiting = false
   }
   return state
@@ -165,7 +176,7 @@ export function setAutoUpdate(auto: boolean): UpdateState {
   } catch {
     // Not saved: it still applies until Conduit quits.
   }
-  if (!checkingPastWaiting) autoUpdater.autoDownload = auto
+  if (!checkingPastWaiting) autoUpdater.autoDownload = auto && !state.byHand
   apply({ kind: 'auto', on: auto })
   if (auto && (state.phase === 'available' || state.phase === 'download-failed')) void downloadUpdate()
   return state

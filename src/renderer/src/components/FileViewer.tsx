@@ -7,10 +7,12 @@ import { changePath, listPath, parseListing, parsePreview, readTextPath } from '
 import { askPluginStatus, askAgainMs, serves, STATUS_PATH } from '../state/plugin'
 import { WORKSPACE_FILES_CAPABILITY, canEditPath, editRoot, editVersion, hasUnsavedWords, isConfiguration, readBack, saveOutcome, saveRefused, unsettledAfter } from '../state/artifactEditing'
 import { usePageDialogs } from '../state/dialogs'
+import { DelimitedPreview, type KeptTable } from './DelimitedPreview'
+import { HeldButton } from './HeldButton'
 import { Markdown } from './Markdown'
 import { PageFrame, pageAddress } from './PagePreview'
 import { inSelectMenu } from './Select'
-import { openPageInBrowser } from '../state/saveMedia'
+import { openPageInBrowser, saveFromUrl } from '../state/saveMedia'
 import { insertTwoSpaces, isIndentTab } from '../state/editorTab'
 import { OverWindow } from './OverWindow'
 
@@ -30,7 +32,7 @@ export function viewerKind(path: string): ViewerKind {
   return 'text'
 }
 
-type Shown = { url: string } | { text: string } | { error: string } | null
+type Shown = { url: string } | { text: string; truncated?: boolean } | { error: string } | null
 
 /** How a file staged in the composer is shown: by its name, or its type when its name doesn't say; a page as its text, since it isn't on the host to draw. */
 export function stagedViewerKind(staged: Pick<StagedAttachment, 'name' | 'mime'>): ViewerKind {
@@ -54,7 +56,7 @@ export function stagedText(base64: string): string | null {
 /** Where the viewer's file is: on the Hermes host, which Download saves, or staged in the composer, not sent yet. */
 export type ViewedFile =
   | { path: string; profile?: string; saving: boolean; onDownload: () => void }
-  | { staged: ViewedBytes }
+  | { staged: ViewedBytes; onDownload?: () => void }
   | { reading: 'now' | 'failed' }
 
 /** What the viewer needs of a file whose bytes are here: a staged file, or one read back for a sent message. */
@@ -149,6 +151,10 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
   }, [editHere, profile])
   const [opening, setOpening] = useState(false)
   const pendingEdit = useRef(false)
+  /** The ticket this viewer's copy is held by, while a picture, sound, video or PDF is shown from it (desktop#2546). */
+  const viewTicket = useRef<string | null>(null)
+  // A table's filter, sort and page, through an edit.
+  const table = useMemo<KeptTable>(() => ({ current: null }), [path, staged])
   useEffect(() => {
     return () => {
       pendingEdit.current = false
@@ -167,7 +173,15 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
         const text = stagedText(staged.base64)
         show(text === null ? { error: t("This file isn't text, so it can't be shown here.") } : { text })
       } else {
-        window.conduit.viewStagedFile(staged.name, staged.mime, staged.base64).then(answer => show('url' in answer ? { url: answer.url } : { error: answer.error }), failed)
+        // Closing the viewer, or its file changing, stops a copy still downloading, and lets a shown one go (desktop#2546).
+        const ticket = crypto.randomUUID()
+        viewTicket.current = ticket
+        window.conduit.viewStagedFile(staged.name, staged.mime, staged.base64, ticket).then(answer => show('url' in answer ? { url: answer.url } : { error: answer.error }), failed)
+        return () => {
+          live = false
+          if (viewTicket.current === ticket) viewTicket.current = null
+          window.conduit.cancelViewHostFile(ticket)
+        }
       }
     } else if (kind === 'page') {
       void pageAddress(path, profile).then(url => show(url ? { url } : { error: t("Couldn't open this file.") }), failed)
@@ -176,15 +190,17 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
         .http('GET', readTextPath(path, profile), undefined, 30_000)
         .then(raw => {
           const preview = parsePreview(raw)
-          show(preview.binary ? { error: t("This file isn't text, so it can't be shown here.") } : { text: preview.text })
+          show(preview.binary ? { error: t("This file isn't text, so it can't be shown here.") } : { text: preview.text, truncated: preview.truncated })
         })
         .catch(failed)
     } else {
-      // Closing the viewer, or its file changing, stops a copy still downloading.
+      // Closing the viewer, or its file changing, stops a copy still downloading, and lets the copy it showed go (desktop#2546).
       const ticket = crypto.randomUUID()
+      viewTicket.current = ticket
       window.conduit.viewHostFile(path, profile, ticket).then(answer => show('url' in answer ? { url: answer.url } : { error: answer.error }), failed)
       return () => {
         live = false
+        if (viewTicket.current === ticket) viewTicket.current = null
         window.conduit.cancelViewHostFile(ticket)
       }
     }
@@ -285,7 +301,14 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [close])
-  const unplayable = () => setShown({ error: t("Couldn't open this file.") })
+  /** A picture, sound or video that couldn't show its copy: let it go now, since the effect's cleanup only runs when the viewer closes. */
+  const unplayable = () => {
+    if (viewTicket.current) {
+      window.conduit.cancelViewHostFile(viewTicket.current)
+      viewTicket.current = null
+    }
+    setShown({ error: t("Couldn't open this file.") })
+  }
   const body = () => {
     if (draft !== null)
       return (
@@ -312,15 +335,17 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
         />
       )
     if (shown === null) return <p className="meta file-viewer-note">{t('Loading…')}</p>
-    if ('error' in shown) return <p className="meta file-viewer-note">{shown.error}</p>
+    if ('error' in shown) return <p className="meta file-viewer-note" role="alert">{shown.error}</p>
     if ('text' in shown)
       return kind === 'markdown' ? (
-        <div className="file-viewer-text file-viewer-markdown">
+        <div className="file-viewer-text file-viewer-markdown" role="region" aria-label={name} tabIndex={0}>
           <Markdown text={shown.text} />
         </div>
       ) : (
-        // A long paste is prose to read, so its lines wrap; any other text keeps its lines, as code does.
-        <pre className={isPastedTextName(staged?.name ?? path) ? 'file-viewer-text file-viewer-paste' : 'ws-code file-viewer-text'}>{shown.text}</pre>
+        <DelimitedPreview path={staged?.name ?? path} text={shown.text} truncated={shown.truncated} kept={table}>
+          {/* A stop for Tab, so the arrows scroll it. */}
+          <pre className={isPastedTextName(staged?.name ?? path) ? 'file-viewer-text file-viewer-paste' : 'ws-code file-viewer-text'} role="region" aria-label={name} tabIndex={0}>{shown.text}</pre>
+        </DelimitedPreview>
       )
     switch (kind) {
       case 'page':
@@ -334,13 +359,13 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
       case 'audio':
         return (
           <div className="file-viewer-media">
-            <audio controls autoPlay src={shown.url} onError={unplayable} />
+            <audio controls autoPlay aria-label={name} src={shown.url} onError={unplayable} />
           </div>
         )
       case 'video':
         return (
           <div className="file-viewer-media">
-            <video controls autoPlay src={shown.url} onError={unplayable} />
+            <video controls autoPlay aria-label={name} src={shown.url} onError={unplayable} />
           </div>
         )
       default:
@@ -348,18 +373,19 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
     }
   }
   // `assistant`: drawn on the page now, it keeps the reply's text styles (Markdown, code) it had inside the reply.
+  // It takes the focus itself, not its first button: a held Enter would press that.
   return (
     <OverWindow>
-      <div className="page-full file-viewer assistant" role="dialog" aria-label={name}>
+      <div className="page-full file-viewer assistant" role="dialog" aria-modal="true" aria-label={name} tabIndex={-1}>
         <div className="page-full-head">
           <span className="page-preview-name" title={path || name}>
             {name}
           </span>
           {draft !== null ? (
             <>
-              <button
+              <HeldButton
                 className="secondary"
-                disabled={saving}
+                held={saving}
                 onClick={async () => {
                   if (dropsWords() && !(await askOnce(t('Discard unsaved changes?')))) return
                   unsettledSave.current = null
@@ -368,10 +394,10 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
                 }}
               >
                 {t('Cancel')}
-              </button>
-              <button className="primary" disabled={saving} onClick={() => void save()}>
+              </HeldButton>
+              <HeldButton className="primary" held={saving} onClick={() => void save()}>
                 {saving ? t('Saving…') : t('Save')}
-              </button>
+              </HeldButton>
             </>
           ) : (
             <>
@@ -380,15 +406,15 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
                   {t('Open in Browser')}
                 </button>
               ) : null}
-              {'path' in file ? (
-                <button className="secondary" disabled={file.saving} onClick={file.onDownload}>
+              {'path' in file || ('staged' in file && file.onDownload) ? (
+                <HeldButton className="secondary" held={'path' in file && file.saving} onClick={file.onDownload!}>
                   {t('Download')}
-                </button>
+                </HeldButton>
               ) : null}
               {editHere && savesFiles ? (
-                <button className="secondary" disabled={opening} onClick={() => void startEdit()}>
+                <HeldButton className="secondary" held={opening} onClick={() => void startEdit()}>
                   {t('Edit')}
-                </button>
+                </HeldButton>
               ) : null}
             </>
           )}
@@ -396,7 +422,7 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
             {t('Done')}
           </button>
         </div>
-        {note ? <p className="meta file-viewer-note">{note}</p> : null}
+        {note ? <p className="meta file-viewer-note" role="alert">{note}</p> : null}
         {body()}
       </div>
     </OverWindow>
@@ -406,9 +432,10 @@ function FileView({ file, name, onClose, profile }: FileViewerProps & { profile?
 /**
  * A sent message's file whose bytes are read when it's opened (a room's file,
  * from Hermes or the plugin's store), shown as a staged file is. A read that
- * answers null, or fails, says the file couldn't be opened.
+ * answers null, or fails, says the file couldn't be opened. `downloads`: a file of another combined dashboard's
+ * host, which Download saves from the bytes read.
  */
-export function BytesViewer({ read, name, onClose }: { read: () => Promise<ViewedBytes | null>; name: string; onClose: () => void }) {
+export function BytesViewer({ read, name, onClose, downloads = false }: { read: () => Promise<ViewedBytes | null>; name: string; onClose: () => void; downloads?: boolean }) {
   const [bytes, setBytes] = useState<ViewedBytes | null | undefined>(undefined)
   const reader = useRef(read)
   useEffect(() => {
@@ -421,6 +448,12 @@ export function BytesViewer({ read, name, onClose }: { read: () => Promise<Viewe
       live = false
     }
   }, [])
-  const file = useMemo<ViewedFile>(() => (bytes ? { staged: bytes } : { reading: bytes === null ? 'failed' : 'now' }), [bytes])
+  const file = useMemo<ViewedFile>(
+    () =>
+      bytes
+        ? { staged: bytes, onDownload: downloads ? () => void saveFromUrl(`data:${bytes.mime};base64,${bytes.base64}`, name) : undefined }
+        : { reading: bytes === null ? 'failed' : 'now' },
+    [bytes, downloads, name]
+  )
   return <FileViewer file={file} name={name} onClose={onClose} />
 }

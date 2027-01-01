@@ -8,7 +8,7 @@
  * would ignore.
  */
 import { t } from '../../../shared/i18n'
-import { THINKING_KEY, FOLD_NOTES_KEY, PROACTIVE_BOARDS_KEY, THINKING_OPEN_KEY, TOOL_CARDS_OPEN_KEY, thinkingMode, thinkingOpen, toolCardsOpen, withThinking, withToolCardsOpen, type ThinkingMode, type ToolCardsOpen } from './display'
+import { THINKING_KEY, FOLD_NOTES_KEY, PROACTIVE_BOARDS_KEY, THINKING_OPEN_KEY, WHOLE_REPLIES_KEY, TOOL_CARDS_OPEN_KEY, thinkingMode, thinkingOpen, toolCardsOpen, withThinking, withToolCardsOpen, type ThinkingMode, type ToolCardsOpen } from './display'
 
 type Row = Record<string, unknown>
 const object = (v: unknown): Row | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Row) : null)
@@ -181,6 +181,12 @@ export function chatSections(config: Row): Section[] {
             'Hermes draws a board or a diagram without being asked when a picture makes an answer easier to understand, like how a system fits together or the steps of a process. The explanation stays in its reply. Off, it draws only when you ask or an answer would be hard to read without one. Needs a CollaborativeIA plugin update.'
           ),
           control: { kind: 'toggle', defaultValue: false }
+        },
+        {
+          key: WHOLE_REPLIES_KEY,
+          label: t('Read finished replies in full'),
+          help: t('On, a screen reader reads each finished reply. Off, it only says that the reply is ready.'),
+          control: { kind: 'toggle', defaultValue: true }
         },
         {
           key: 'display.memory_notifications',

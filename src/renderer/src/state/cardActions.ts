@@ -18,6 +18,7 @@ import { list, plainMessage, text, type Card } from './boards'
 import { REPLY_CARDS_CAPABILITY } from './replyCards'
 import { CARD_EXPORT_CAPABILITY } from './cardExport'
 import { CARD_PAGES_CAPABILITY } from './livePages'
+import { REVIEW_ACTION, forgetReviews, type ReviewTap } from './reviewCards'
 
 export { plainMessage }
 import { STATUS_PATH, askAgainMs, askPluginStatus, onPluginStatusRead } from './plugin'
@@ -28,6 +29,8 @@ export const TAPS_CAPABILITY = 'card-taps'
 /** DELETE /boards/taps?id= (plugin 0.140.2+). */
 export const TAP_DROP_CAPABILITY = 'card-tap-drop'
 export const CARD_STATE_CAPABILITY = 'card-state'
+/** GET and POST /boards/checklists (state/checklists.ts). */
+export const CHECKLISTS_CAPABILITY = 'board-checklists'
 export const CARD_STATE_PATH = '/api/plugins/conduit_push/boards/card-state'
 /** What the host keeps of a text field's value (the plugin's MAX_VALUE_CHARS). */
 export const MAX_FIELD_TEXT = 2000
@@ -55,6 +58,8 @@ export interface CardChat {
   drops: boolean
   /** The plugin keeps an interactive card's state (`card-state`), so every Conduit draws it as the user left it. */
   states: boolean
+  /** The plugin keeps a checklist's ticks (`board-checklists`); without it a chat's checklist can't be ticked. */
+  checklists?: boolean
   /** The plugin compiles the cards a reply writes (`ui-cards`, replyCards.ts); null until it has said. */
   written: boolean | null
   /** The plugin keeps a reply's card as a Live Page (`card-pages`). */
@@ -98,13 +103,13 @@ export function useCardChat(given: Omit<CardChat, 'chat' | 'latest'> | null): Ca
     () => (given ? { ...given, chat, latest } : null),
     // `send` is read through the given object each time the chat or its gate changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [chat, given?.canSend, given?.taps, given?.drops, given?.states, given?.written, given?.keeps, given?.exports, given?.send, latest]
+    [chat, given?.canSend, given?.taps, given?.drops, given?.states, given?.checklists, given?.written, given?.keeps, given?.exports, given?.send, latest]
   )
 }
 
 /** Whether this dashboard's plugin takes taps and forgets the ones whose message didn't go; asked again when it couldn't tell. */
-export function useCardTapCapabilities(connected: boolean, host: string | undefined): { taps: boolean; drops: boolean; states: boolean; written: boolean | null; keeps: boolean; exports: boolean } {
-  const [served, setServed] = useState<{ host: string | undefined; taps: boolean; drops: boolean; states: boolean; written: boolean; keeps: boolean; exports: boolean } | null>(null)
+export function useCardTapCapabilities(connected: boolean, host: string | undefined): { taps: boolean; drops: boolean; states: boolean; checklists: boolean; written: boolean | null; keeps: boolean; exports: boolean } {
+  const [served, setServed] = useState<{ host: string | undefined; taps: boolean; drops: boolean; states: boolean; checklists: boolean; written: boolean; keeps: boolean; exports: boolean } | null>(null)
   useEffect(() => {
     if (!connected) return
     let live = true
@@ -124,7 +129,7 @@ export function useCardTapCapabilities(connected: boolean, host: string | undefi
         if (!status) return void (timer = window.setTimeout(() => read(attempt + 1), askAgainMs(attempt)))
         loaded = status.state === 'reported' ? status.loadedVersion : null
         const has = (capability: string) => status.state === 'reported' && status.capabilities.includes(capability)
-        setServed({ host, taps: has(TAPS_CAPABILITY), drops: has(TAP_DROP_CAPABILITY), states: has(CARD_STATE_CAPABILITY), written: has(REPLY_CARDS_CAPABILITY), keeps: has(CARD_PAGES_CAPABILITY), exports: has(CARD_EXPORT_CAPABILITY) })
+        setServed({ host, taps: has(TAPS_CAPABILITY), drops: has(TAP_DROP_CAPABILITY), states: has(CARD_STATE_CAPABILITY), checklists: has(CHECKLISTS_CAPABILITY), written: has(REPLY_CARDS_CAPABILITY), keeps: has(CARD_PAGES_CAPABILITY), exports: has(CARD_EXPORT_CAPABILITY) })
         if ([...heard].some(version => version !== loaded)) read(0)
       })
     }
@@ -145,7 +150,7 @@ export function useCardTapCapabilities(connected: boolean, host: string | undefi
       setServed(null)
     }
   }, [connected, host])
-  return served && served.host === host ? { taps: served.taps, drops: served.drops, states: served.states, written: served.written, keeps: served.keeps, exports: served.exports } : { taps: false, drops: false, states: false, written: null, keeps: false, exports: false }
+  return served && served.host === host ? { taps: served.taps, drops: served.drops, states: served.states, checklists: served.checklists, written: served.written, keeps: served.keeps, exports: served.exports } : { taps: false, drops: false, states: false, checklists: false, written: null, keeps: false, exports: false }
 }
 
 /** The message the user sends with a tap: what they tapped and on what, the title only while it stays a plain message. */
@@ -237,10 +242,11 @@ export function keepFieldValues(card: Card, chat: string | null, values: Record<
   keptFields = [...keptFields.filter(entry => !(entry.card === key && entry.chat === chat)), { card: key, chat, values }].slice(-MAX_KEPT_CARDS)
 }
 
-/** A dashboard signed out or removed takes its chats' kept field values and taps with it. */
+/** A dashboard signed out or removed takes its chats' kept field values, unsent review marks and taps with it. */
 export function forgetCardState(hosts: readonly string[]) {
   const kept = (chat: string) => hosts.includes(chat.split('\u001F')[0]!)
   keptFields = keptFields.filter(entry => kept(entry.chat))
+  forgetReviews(hosts)
   taps = Object.fromEntries(Object.entries(taps).filter(([key]) => kept(key.split('\u0000')[0]!)))
   tapListeners.forEach(listener => listener())
 }
@@ -315,12 +321,12 @@ export class TapNotSent extends Error {
 }
 
 /**
- * Posts a tap to the chat's own dashboard (refused once another is shown) and sends the user's message about it.
- * When the message can't go any more (the chat changed, a draft was typed, the dashboard switched, the send failed),
- * the tap is forgotten on the host where it can be, so no later message hears it, and this throws.
+ * Posts a tap's body to the chat's own dashboard (refused once another is shown) and sends the
+ * user's message about it. When the message can't go any more (the chat changed, a draft was typed,
+ * the dashboard switched, the send failed), the tap is forgotten on the host where it can be, so no
+ * later message hears it, and this throws.
  */
-export async function sendTap(context: CardChat, card: Card, button: string, values: Record<string, string>, message: string): Promise<void> {
-  const body = { card, action: button, values, sessions: context.sessionIds.slice(0, 4) }
+async function postTap(context: CardChat, body: Record<string, unknown>, message: string): Promise<void> {
   const post = shownHostHttp(context.host)
   let answer: { id?: unknown } | null
   try {
@@ -333,4 +339,18 @@ export async function sendTap(context: CardChat, card: Card, button: string, val
   if (sent) return
   if (context.drops && typeof answer?.id === 'string') await dropTap(context.host, withProfile(TAPS_PATH, context.profile, { id: answer.id }))
   throw new TapNotSent(true)
+}
+
+/** A tap button on a composed card, after the phone's RichCardButtonRow: its id, the fields as the user left them, and the message. */
+export async function sendTap(context: CardChat, card: Card, button: string, values: Record<string, string>, message: string): Promise<void> {
+  await postTap(context, { card, action: button, values, sessions: context.sessionIds.slice(0, 4) }, message)
+}
+
+/**
+ * A review card's marks: a tap with action "review" carrying the marks, then the user's message about
+ * them, as a tap button does. The plugin checks the marks against the round it keeps and saves them;
+ * the message's label is what it hears the tap by.
+ */
+export async function sendReviewTap(context: CardChat, card: Card, review: ReviewTap, message: string): Promise<void> {
+  await postTap(context, { card, action: REVIEW_ACTION, review, sessions: context.sessionIds.slice(0, 4) }, message)
 }

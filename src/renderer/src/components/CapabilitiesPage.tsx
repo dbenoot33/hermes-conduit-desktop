@@ -37,7 +37,10 @@ import { Select } from './Select'
 import { ToolsetPage } from './ToolsetPage'
 import { PageLoading } from './PageLoading'
 import { AddMcpServer } from './AddMcpServer'
+import { UpdatesSheet } from './UpdatesSheet'
+import { useUpdateCheck } from '../state/useUpdateCheck'
 import { SettingsBack } from './SettingsBack'
+import { PageScope } from './SettingsScope'
 
 interface Props {
   bots: { name: string; title: string }[]
@@ -192,6 +195,23 @@ export function CapabilitiesPage({ bots, profile: initialProfile, host, apps, on
     [profile, host, test]
   )
 
+  /** Check for Updates' sheet, over every tab. */
+  const [updatesOpen, setUpdatesOpen] = useState(false)
+  /** Counts the plugin updates it made, so the Plugins tab reads its lists again. */
+  const [pluginUpdates, setPluginUpdates] = useState(0)
+  const updates = useUpdateCheck({
+    profile,
+    host,
+    onSkills: () => void load('skills'),
+    onPlugins: () => setPluginUpdates(n => n + 1)
+  })
+  const checkForUpdates = () => {
+    setUpdatesOpen(true)
+    // What's still on its way keeps what the sheet says about it.
+    void updates.check()
+  }
+  const closeUpdates = useCallback(() => setUpdatesOpen(false), [])
+
   // Another profile, or another dashboard, drops everything read for the last one, opening on what its tabs showed last time.
   const asked = useRef(new Set<CapabilityTab>())
   useEffect(() => {
@@ -208,6 +228,7 @@ export function CapabilitiesPage({ bots, profile: initialProfile, host, apps, on
     setOpen(null)
     setOpenServer(null)
     setAddingServer(false)
+    setUpdatesOpen(false)
     setHubOpen(false)
     setOpenToolset(null)
     const ask = appsAsk.current
@@ -219,6 +240,8 @@ export function CapabilitiesPage({ bots, profile: initialProfile, host, apps, on
   // The apps card's Browse Apps: Connectors, on the card's bot, with its picks first.
   useEffect(() => {
     if (!apps) return
+    // Its page draws over the tab, and coming back shouldn't find the sheet up again.
+    setUpdatesOpen(false)
     setTab('connectors')
     const target = apps.profile && bots.some(bot => bot.name === apps.profile) ? apps.profile : profile
     if (target !== profile) {
@@ -588,6 +611,9 @@ export function CapabilitiesPage({ bots, profile: initialProfile, host, apps, on
         <SettingsBack onBack={onBack} />
         <h1>{t('Skills & tools')}</h1>
         <span className="spacer" />
+        <button className="secondary" onClick={checkForUpdates}>
+          {updates.updating ? t('Updating…') : updates.checking ? t('Checking…') : t('Check for Updates')}
+        </button>
         {bots.length > 1 ? (
           <Select className="language-select" value={profile} aria-label={t('Agent')} onChange={picked => setProfile(picked)}>
             {bots.map(bot => (
@@ -598,6 +624,7 @@ export function CapabilitiesPage({ bots, profile: initialProfile, host, apps, on
           </Select>
         ) : null}
       </div>
+      <PageScope page="capabilities" name={bots.find(b => b.name === profile)?.title ?? profile} />
       <div className="cap-bar">
         <div className="segmented" role="tablist" aria-label={t('Skills & tools')}>
           {(['skills', 'tools', 'connectors', 'plugins'] as CapabilityTab[]).map(id => (
@@ -628,8 +655,9 @@ export function CapabilitiesPage({ bots, profile: initialProfile, host, apps, on
       ) : tab === 'connectors' ? (
         connectorsTab()
       ) : (
-        <PluginsTab key={host} profile={profile} query={query} host={host} />
+        <PluginsTab key={host} profile={profile} query={query} host={host} updates={pluginUpdates} updating={updates.updating} />
       )}
+      {updatesOpen ? <UpdatesSheet updates={updates} host={host} onClose={closeUpdates} /> : null}
     </div>
   )
 }

@@ -7,11 +7,12 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { HostSummary, KeptHost, KeptHostState, OpenChatRequest, RpcOutcome } from '../../../shared/ipc'
+import type { PulseDue } from './appBadge'
 import { isMissingMethod } from './missingMethod'
 import { t } from '../../../shared/i18n'
 import { badgeLetters } from '../../../shared/hostNames'
 import { WAITING_CHANGED } from './lockAnswer'
-import { WAITING_POLL_MS, noteChatGone, rowGone, waitingFromResponse, waitingPath, type WaitingRow } from './needsYou'
+import { WAITING_HIDDEN_POLL_MS, WAITING_POLL_MS, noteChatGone, rowGone, waitingFromResponse, waitingPath, type WaitingRow } from './needsYou'
 import { CHAT_LIST_PAGE, CHAT_LIST_PATH, keepSameRows, rowsFromResponse, type ChatRow } from './chats'
 import { keptRosters, rosterFromProfiles, type Bot } from './bots'
 import { PULSE, parseFeed } from './pulse'
@@ -22,7 +23,7 @@ import { PREFS_PATH } from './pinnedOrder'
 import { COPIES_PATH, parseCopies, type RoomCopy } from './roomCopies'
 import { keptCopies } from './useRoomCopies'
 import { keptOwnRooms } from './useGroups'
-import { WORK, botDoing, parseWork, readWork, sameBotWork } from './work'
+import { WORK, botDoing, onWorkLimits, parseWork, readWork, sameBotWork } from './work'
 import { isItsWork, workChats } from './workSide'
 import { STATUS_PATH, pluginStatus } from './plugin'
 import { DASHBOARD_PROFILES_CAPABILITY } from './dashboardProfile'
@@ -30,7 +31,7 @@ import type { BotWork } from './useWork'
 import type { NewChatLink } from '../../../shared/linkUrls'
 import { keepsFor } from './savedHosts'
 import { keptWaitsCounted } from '../../../shared/dashboardWindows'
-import { GUESTS_CAPABILITY, isGuestPrivate, privateChatIds } from './guests'
+import { GUESTS_CAPABILITY, isGuestPrivate, readGuestChats, withGuestStarter } from './guests'
 import { keptGateway } from '../gateway'
 
 export const keptStateLabel = (state: KeptHostState): string =>
@@ -150,7 +151,8 @@ export const KEPT_PROFILES_MAX_AGE_MS = 5 * 60_000
 
 /**
  * Every live kept host's waits, for each of its profiles, on Needs you's
- * 20 s poll while the window is on screen. A profile whose read fails keeps
+ * 20 s poll while the window is on screen; while it's hidden, once a minute
+ * and only the profiles with waits. A profile whose read fails keeps
  * what it showed; a host let go shows nothing more.
  */
 export function useKeptWaiting(kept: readonly KeptHost[]): KeptWaitingRow[] {
@@ -174,10 +176,13 @@ export function useKeptWaiting(kept: readonly KeptHost[]): KeptWaitingRow[] {
     show()
     if (!urls.length) return
     let stopped = false
-    const readHost = async (url: string) => {
+    /** The host's profiles with waits: all that can go stale on the app icon's number while the window is hidden. */
+    const counted = (url: string) => [...(byHost.current.get(url) ?? [])].flatMap(([name, waits]) => (waits.length ? [name] : []))
+    let readAt = 0
+    const readHost = async (url: string, away: boolean) => {
       const last = profiles.current.get(url)
-      let names = last?.names
-      if (!last || Date.now() - last.at > KEPT_PROFILES_MAX_AGE_MS) {
+      let names = away ? counted(url) : last?.names
+      if (!away && (!last || Date.now() - last.at > KEPT_PROFILES_MAX_AGE_MS)) {
         const outcome = await window.conduit.keptHttp(url, '/api/profiles')
         const read = outcome.ok ? profileNames(outcome.result) : null
         if (read) profiles.current.set(url, { names: read, at: Date.now() })
@@ -195,12 +200,15 @@ export function useKeptWaiting(kept: readonly KeptHost[]): KeptWaitingRow[] {
           )
         })
       )
-      for (const name of [...host.keys()]) if (!names.includes(name)) host.delete(name)
+      if (!away) for (const name of [...host.keys()]) if (!names.includes(name)) host.delete(name)
       if (!stopped && urls.includes(url)) byHost.current.set(url, host)
     }
     const read = async () => {
-      if (document.hidden) return
-      await Promise.all(urls.map(readHost))
+      const away = document.hidden
+      const due = away ? urls.filter(url => counted(url).length) : urls
+      if (!due.length || (away && Date.now() - readAt < WAITING_HIDDEN_POLL_MS)) return
+      readAt = Date.now()
+      await Promise.all(due.map(url => readHost(url, away)))
       if (!stopped) show()
     }
     void read()
@@ -330,10 +338,10 @@ export function useKeptChats(kept: readonly KeptHost[], on: boolean): OtherChatR
           if (stopped || !outcomes.some(o => o.ok)) return
           // A profile whose read failed keeps nothing back: the rest still show.
           const chats = mergeKeptChats(url, outcomes.filter(o => o.ok).map(o => (o as { result: unknown }).result))
-          const hidden = await privateChatIds(path => keptGateway(url).http('GET', path))
-          if (!hidden || stopped || ticket < (applied.get(url) ?? 0)) return
+          const guests = await readGuestChats(path => keptGateway(url).http('GET', path))
+          if (!guests || stopped || ticket < (applied.get(url) ?? 0)) return
           applied.set(url, ticket)
-          byHost.current.set(url, keepSameRows(byHost.current.get(url) ?? null, chats.filter(row => !isGuestPrivate([row.id, row.lineageRoot], hidden))))
+          byHost.current.set(url, keepSameRows(byHost.current.get(url) ?? null, chats.filter(row => !isGuestPrivate([row.id, row.lineageRoot], guests.hidden)).map(row => withGuestStarter(row, guests))))
           keptChatsRead.add(url)
         })
       )
@@ -880,6 +888,8 @@ export function useKeptWork(others: readonly OtherBot[], on: boolean): ReadonlyM
     show()
     if (!bots.length) return
     let stopped = false
+    /** How often each bot's limit changed: a read asked before the last change doesn't know how many are free. */
+    const limits = new Map<string, number>()
     const read = async () => {
       if (document.hidden) return
       await Promise.all(
@@ -897,15 +907,22 @@ export function useKeptWork(others: readonly OtherBot[], on: boolean): ReadonlyM
               .filter(b => b.host === host)
               .map(async b => {
                 const path = keptWorkPath(b.name, dashboardProfiles)
+                const limit = limits.get(b.key)
                 // Its workstream chats only when they changed (readWork, notifier issue 1732).
                 const result = await readWork(`${host}\u0000${path}`, path, async asked => {
                   const outcome = await window.conduit.keptHttp(host, asked)
                   if (!outcome.ok) throw new Error('unread')
                   return outcome.result
                 }).catch(() => undefined)
-                if (stopped || result === undefined) return
+                if (stopped) return
+                if (result === undefined) {
+                  // What it last said stays, but not how many are free.
+                  const kept = byBot.current.get(b.key)
+                  if (kept?.capacity) byBot.current.set(b.key, { ...kept, capacity: null })
+                  return
+                }
                 const answer = parseWork(result)
-                byBot.current.set(b.key, { working: answer.working, needsYou: answer.needsYou, doing: botDoing(answer), chats: workChats(answer.items), sessions: answer.sessionIds })
+                byBot.current.set(b.key, { working: answer.working, waiting: answer.waiting, capacity: limits.get(b.key) === limit ? answer.capacity : null, needsYou: answer.needsYou, doing: botDoing(answer), chats: workChats(answer.items), sessions: answer.sessionIds })
               })
           )
         })
@@ -919,10 +936,21 @@ export function useKeptWork(others: readonly OtherBot[], on: boolean): ReadonlyM
       if (!document.hidden) void read()
     }
     document.addEventListener('visibilitychange', onVisible)
+    // Its Edit Bot was saved as the window switched to another host.
+    const offLimits = onWorkLimits((host, bot) => {
+      const key = keptWorkKey(host, bot)
+      if (!bots.some(b => b.key === key)) return
+      limits.set(key, (limits.get(key) ?? 0) + 1)
+      const kept = byBot.current.get(key)
+      if (kept?.capacity) byBot.current.set(key, { ...kept, capacity: null })
+      show()
+      void read()
+    })
     return () => {
       stopped = true
       clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisible)
+      offLimits()
     }
   }, [names])
 
@@ -1002,14 +1030,17 @@ export function takeEditProfileAfterSwitch(host: string, bots: readonly Bot[] | 
   return bots.find(b => b.name.toLowerCase() === name) ?? null
 }
 
+type KeptPulse = PulseDue & { unseen: number }
+
 /**
  * How many Pulse cards are new on each live kept host, read with the page's
  * minute read while Pulse is on screen. A host whose Pulse doesn't answer has
- * no count (and no chip).
+ * no count (and no chip). `due`: what each has urgent or due, for the app
+ * icon's number, read with the window hidden too under `forBadge`.
  */
-export function useKeptPulse(kept: readonly KeptHost[], on: boolean): Map<string, number> {
-  const [counts, setCounts] = useState<Map<string, number>>(() => new Map())
-  const live = on
+export function useKeptPulse(kept: readonly KeptHost[], on: boolean, forBadge = false): { unseen: Map<string, number>; due: readonly PulseDue[] } {
+  const [counts, setCounts] = useState<Map<string, KeptPulse>>(() => new Map())
+  const live = on || forBadge
     ? kept
         .filter(h => h.state === 'live')
         .map(h => h.url)
@@ -1021,15 +1052,16 @@ export function useKeptPulse(kept: readonly KeptHost[], on: boolean): Map<string
     if (!urls.length) return
     let stopped = false
     const read = async () => {
-      if (document.hidden) return
+      if (document.hidden && !forBadge) return
       const read = await Promise.all(
         urls.map(async url => {
           const outcome = await window.conduit.keptHttp(url, `${PULSE}/feed`)
-          return [url, outcome.ok ? parseFeed(outcome.result).unseen : null] as const
+          const feed = outcome.ok ? parseFeed(outcome.result) : null
+          return [url, feed && { unseen: feed.unseen, due: feed.due, homeChatId: feed.homeChatId }] as const
         })
       )
       if (stopped) return
-      setCounts(new Map(read.filter((entry): entry is readonly [string, number] => entry[1] !== null)))
+      setCounts(new Map(read.filter((entry): entry is readonly [string, KeptPulse] => entry[1] !== null)))
     }
     void read()
     const timer = setInterval(() => void read(), KEPT_CHATS_POLL_MS)
@@ -1037,8 +1069,14 @@ export function useKeptPulse(kept: readonly KeptHost[], on: boolean): Map<string
       stopped = true
       clearInterval(timer)
     }
-  }, [live])
-  return counts
+  }, [live, forBadge])
+  return useMemo(
+    () => ({
+      unseen: new Map([...counts].map(([url, count]) => [url, count.unseen])),
+      due: [...counts.values()]
+    }),
+    [counts]
+  )
 }
 
 export interface PulseChip {

@@ -9,8 +9,11 @@
  * last seen at, a room by the newest event of its log (`latestSeq`) shown.
  * Activity from before the first look counts as read, so this update doesn't
  * light every bot up; a room is read up to what it held when first listed.
+ * What's read here and on the user's other devices is kept in step through the
+ * plugin (state/botsReadSync, hermes-conduit issue 5584).
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { noteBotRead, useReadOnceWatched } from './botsReadSync'
 
 export interface BotsSeen {
   /** Bot Chat activity at or before this (ms) counts as read. */
@@ -102,17 +105,46 @@ export function markBotSeen(host: string, profile: string, at: number): void {
 }
 
 /**
+ * The bot whose Bot Chat is on screen. The roster names a Bot Chat by its newest segment, so once Hermes compacts it
+ * the chat on screen goes by an older id: a pick made as a Bot Chat, or one that matched before, is still that bot's.
+ * A remembered match belongs to the dashboard it was made on; another dashboard starts fresh (desktop#2586).
+ * Otherwise the app icon would count the chat being read, with no dot in the bots list to say why (desktop issue 2568).
+ */
+export function useShownBot<B extends { name: string; botChatId?: string }>(
+  bots: readonly B[] | null | undefined,
+  selected: { id: string | null; profile?: string; botChat?: boolean },
+  host = ''
+): B | undefined {
+  const matched = useRef<{ host: string; id: string; name: string } | null>(null)
+  if (!selected.id) return undefined
+  const byId = bots?.find(bot => bot.botChatId === selected.id)
+  if (byId) {
+    matched.current = { host, id: selected.id, name: byId.name }
+    return byId
+  }
+  const remembered = matched.current?.host === host && matched.current.id === selected.id ? matched.current.name : undefined
+  const name = selected.botChat ? (selected.profile ?? 'default') : remembered
+  return name === undefined ? undefined : bots?.find(bot => bot.name.toLowerCase() === name.toLowerCase())
+}
+
+/**
  * While a Bot Chat shows (`host` and `profile` given), it's read up to now: when it comes up, as `activity` moves (its
  * replies landing, a turn ending) and when it goes. The roster's activity time comes from a debounced read that can
- * land after it's left, so the mark doesn't wait on it (DeepSeek, desktop#2005).
+ * land after it's left, so the mark doesn't wait on it (DeepSeek, desktop#2005). The user's other devices read it too
+ * once this window is in front, or, for a docked page, once `watched` says the main one is (issue 5584), and only while
+ * the chat is `live`: a saved copy, drawn while it opens or Hermes can't be reached, may lack its newest reply.
  */
-export function useSeesBotChat(host: string | undefined, profile: string | undefined, activity: readonly unknown[]): void {
+export function useSeesBotChat(host: string | undefined, profile: string | undefined, live: boolean, activity: readonly unknown[], watched?: () => Promise<boolean>): void {
+  const readOnceWatched = useReadOnceWatched(!!host && !!profile && live, watched)
   useEffect(() => {
     if (!host || !profile) return
-    const see = () => markBotSeen(host, profile, Date.now())
+    const see = () => {
+      markBotSeen(host, profile, Date.now())
+      if (live) readOnceWatched(() => noteBotRead(host, profile, Date.now()))
+    }
     see()
     return see
-  }, [host, profile, ...activity])
+  }, [host, profile, live, ...activity])
 }
 
 /** Two copies as one: each bot and room at the later of the two, so no window's mark is lost. */

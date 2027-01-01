@@ -173,6 +173,7 @@ export function ModelPicker({ chat, profile, defaultModel, onClose, setModel, se
         model={model}
         provider={provider}
         providers={providers}
+        visibility={visibility}
         withProvider={withProvider}
         on={current(model, provider)}
         busy={busy === key}
@@ -198,6 +199,7 @@ export function ModelPicker({ chat, profile, defaultModel, onClose, setModel, se
       model={chat.model || defaultModel || t('Model')}
       provider={chatProvider}
       providers={providers}
+      visibility={visibility}
       busy={!!busy && busy.includes('/')}
       actions={
         <>

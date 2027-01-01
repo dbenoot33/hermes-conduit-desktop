@@ -20,6 +20,7 @@ import { askedInChat, rowCards } from '../state/needsYou'
 import { useCommands } from '../state/useCommands'
 import { useAgents } from '../state/useAgents'
 import { useChatTasks } from '../state/useChatTasks'
+import { chatsOpened } from '../state/chatOpens'
 import type { ChatTask } from '../state/chatTasks'
 import { useReplySpeeds } from '../state/useReplySpeeds'
 import { useFollowUps, usePredictions } from '../state/usePredictions'
@@ -55,10 +56,12 @@ import { ControlDock } from './ControlDock'
 import { DockMotion } from './DockMotion'
 import { ChatQueueDock } from './ChatQueueDock'
 import { LiveWorkDock } from './LiveWorkDock'
+import { ChatCheckLine } from './ChatCheckLine'
 import { useLiveWork } from '../state/useLiveWork'
 import { ConnectionActionsContext } from './ConnectionCardView'
 import { useReplyFace } from './BotsHome'
 import { AskedQuestionBar, WorkPanel } from './WorkPanel'
+import { usePanelFocus, useWorkWayBack } from '../state/sectionFocus'
 import { useKeptBeside } from '../state/useKeptBeside'
 import { useChatCall } from './ChatCall'
 import { ChatHeader } from './ChatHeader'
@@ -97,6 +100,8 @@ import { useChatFolder } from './ChatFolder'
 import { glyphs, shortcutFor } from '../state/shortcuts'
 import { useQuoteDesk } from '../state/quoteDesk'
 import { useSeesBotChat } from '../state/botsUnread'
+import { isBotChatTitle } from '../state/botChatTitle'
+import { showDashboard } from '../state/guestOver'
 
 const pageWatched = () => window.conduit.pageWatched()
 const muteHttp = (method: 'GET' | 'PUT', path: string, body?: unknown) => gateway.http(method, path, body)
@@ -227,7 +232,6 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
   const roster = useBots(connected, host, { withSessions: false })
   const rosterAll = useMemo(() => allBots(roster), [roster.bots, roster.hidden])
   const profile = currentBotProfile(request.profile, rosterAll)
-  const botChat = request.botChat === true
   const docked = request.docked === true
   useDashboardProfiles(status.phase, status.url)
   // A chat in a window of its own shows its bot's own background, if it has one (desktop#1265); a docked one is the main window's pane.
@@ -236,6 +240,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
   }, [docked, host, profile])
   const display = useChatDisplay(profile, connected, true)
   const busyMode = useBusyMode(profile, connected, true)
+  const [goalActive, setGoalActive] = useState(false)
   const savedOrder = useSavedBotOrder(host)
   const bot = roster.bots?.find(b => b.name === (profile ?? 'default'))
   const face = useReplyFace(bot)
@@ -245,6 +250,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
     chat,
     loading,
     chatOpening,
+    switching,
     error,
     chatGone,
     send,
@@ -280,8 +286,13 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
     noteCorrection,
     removeNote,
     setFolder,
-    compressing
-  } = useChat(request.fresh ? null : request.id, profile, status.sessionAuthority === true, connected, botChat, undefined, host, undefined, undefined, undefined, request.profile)
+    compressing,
+    check,
+    checkAgain
+  } = useChat(request.fresh ? null : request.id, profile, status.sessionAuthority === true, connected, request.botChat === true, undefined, host, undefined, undefined, undefined, request.profile)
+  // Hermes titles every Bot Chat "Bot Chat": a compacted one opened by an older id is still the bot's own (desktop#2586
+  // leftovers). By the title Hermes gives as it opens, never the request's, which can be the chat's first message.
+  const botChat = request.botChat === true || isBotChatTitle(chat.title)
   // A chat drawn in a window's side panel notifies from its own screen; the main window's notifier asks
   // state/panelChat.ts and stays quiet for it, so the same question isn't shown twice.
   useEffect(() => {
@@ -385,7 +396,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
   // Docked too, while it shows: the lists' activity times come from polls that can land after it's left.
   const shownItems = useTranscriptValue(transcriptStore, state => state.items.length)
   const seesBotChat = botChat && !!host && (!docked || dockedShown)
-  useSeesBotChat(seesBotChat ? host : undefined, seesBotChat ? (profile ?? 'default') : undefined, [shownItems, running])
+  useSeesBotChat(seesBotChat ? host : undefined, seesBotChat ? (profile ?? 'default') : undefined, !!shownSession, [shownItems, running], docked ? pageWatched : undefined)
 
   // The chat's id on its dashboard: a new chat's once Hermes has stored it.
   const chatId = request.fresh ? (chat.storedId ?? null) : (chat.storedId ?? request.id)
@@ -439,6 +450,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
   // A workstream opened from its Bot Chat's Work panel or a reply's link shows live in the panel's place,
   // keeping the Bot Chat open beside it with Back to the list (kept per chat for this session, as in App.tsx).
   const [workBeside, keepWorkBeside] = useKeptBeside<BesideChat>(host, chatId)
+  const workWay = useWorkWayBack()
   // The bot's browser (Eric, 2026-11-29): its own tabs and sign-ins, per dashboard and profile, the same in every chat with it.
   const browserBot = useMemo(() => (host ? { host, profile: profile ?? 'default', botName: botTitle } : null), [host, profile, botTitle])
   // A chat window's own side panel; in the main window's side panel the pane IS the panel.
@@ -451,6 +463,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
         ...(browserBot ? (['browser'] as const) : [])
       ]
   const shownTab = panelOpen && panelTabs.includes(panelOpen) ? panelOpen : null
+  usePanelFocus(!!shownTab)
   // The header's Browser button, beside the chat or in its own window (desktop issue 1155).
   const browserOpens = useBrowserOpens()
   // A docked chat's browser opens beside it too: the main window says where the frame sits (desktop#1088).
@@ -792,6 +805,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
           reload: reloadWork,
           stillShown: () => shownChatRef.current === clickedIn,
           inPanel: () => {
+            workWay.opened()
             keepWorkBeside({ id: sessionId, profile, title })
             openTab('work')
           },
@@ -864,6 +878,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
       n.onclick = () => {
         // In the main window's side panel: the chat comes forward in the main window, as its pane's button does.
         if (embedded) {
+          showDashboard()
           place?.onShow?.()
           return
         }
@@ -876,6 +891,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
     [docked, request.id, request.fresh, profile, host, botChat, embedded, place]
   )
   const turnReplies = useRef(new TurnReplies())
+  useEffect(() => void (connected || turnReplies.current.disconnected()), [connected])
   useEffect(
     () =>
       window.conduit.onEvent(event => {
@@ -923,12 +939,14 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
       }
     } else visible = document.hasFocus()
     if (!visible) return
-    const ref = chatRef.current
-    const base = [ref.liveId, ref.storedId, request.id].filter((id): id is string => !!id)
-    if (!base.length) return
-    const list = chatReadIds(base, waitingRowsRef.current)
-    closeCompletionNotificationsForSessions(list, notificationScope(host, profile))
+    const idsNow = () => [chatRef.current.liveId, chatRef.current.storedId, request.id].filter((id): id is string => !!id)
+    if (!idsNow().length) return
+    closeCompletionNotificationsForSessions(chatReadIds(idsNow(), waitingRowsRef.current), notificationScope(host, profile))
     if (!connected) return
+    // Told once the chat is open, under the ids it settles on, rather than at each id its open learns.
+    await chatsOpened()
+    const base = idsNow()
+    const list = chatReadIds(base, waitingRowsRef.current)
     const key = `${normalizeHost(host)}\u0000${profileKey(profile)}\u0000${base.slice().sort().join('\u0000')}`
     if (reportedRead.current === key || reportingRead.current === key) return
     reportingRead.current = key
@@ -1292,7 +1310,9 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
               <LiveTranscript
                 coordinatorRows={workItem?.coordinatorRows}
                 store={transcriptStore}
+                check={check}
                 chatId={request.id || undefined}
+                switching={switching}
                 loading={loading}
                 error={error}
                 requests={openRequests}
@@ -1302,6 +1322,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
                 face={face}
                 onQuote={setQuote}
                 quoteDesk={quoteDesk}
+                inCall={calling}
                 onCommand={text => void onSend(text)}
                 teammates={teammates}
                 display={display}
@@ -1348,7 +1369,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
         {calls ? chatCall.view({ requests: openRequests, everyRequest: requests, onSend }) : null}
         <DockMotion chatKey={request.id}>
           {embedded ? null : <BrowserElsewhere tasks={awayBrowsers} here={shownTab === 'browser' ? chatBrowser.key : null} />}
-          <ControlDock liveId={chat.liveId} profile={profile} connected={connected} pulse={turnsDone + outputs} />
+          <ControlDock liveId={chat.liveId} profile={profile} connected={connected} pulse={turnsDone + outputs} onGoalActive={setGoalActive} />
           <BackgroundWorkDock
             agents={delegates.agents}
             running={running}
@@ -1376,6 +1397,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
               </button>
             </div>
           ) : null}
+          {takeover ? null : <ChatCheckLine check={check} store={transcriptStore} connected={connected} elsewhere={liveWork?.running === true} onRetry={checkAgain} />}
           {/* A turn running in the gateway, on hermes dashboard, with its subagents' own steps (liveWork.ts). */}
           <LiveWorkDock work={liveWork} running={running} />
           <ChatQueueDock
@@ -1395,6 +1417,9 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
           pluginSessions={[chat.liveId ?? '', storedId ?? '']}
           pluginPrimary={!embedded}
           chooseBusyMode
+          filesInterrupt={status.sessionAuthority === true}
+          busyMode={busyMode}
+          goalActive={goalActive}
           fieldId={embedded ? 'beside-composer-input' : undefined}
           compressing={compressing}
           browserPage={chatBrowser.viewing}
@@ -1492,7 +1517,10 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
               connected={connected}
               work={work}
               livePages={place?.livePages}
-              onBack={() => keepWorkBeside(null)}
+              onBack={() => {
+                keepWorkBeside(null)
+                workWay.back()
+              }}
               onOpenChat={() => {
                 keepWorkBeside(null)
                 openOther(workBeside.id, workBeside.title, { profile: workBeside.profile, workstream: true })
@@ -1520,6 +1548,7 @@ export function ChatScreen({ chat: request, status, place }: { chat: ChatWindowR
             onReadAhead={item => readChatAhead(item.sessionId, profile, host)}
             onOpenChat={item => {
               if (botChat) {
+                workWay.opened()
                 keepWorkBeside({ id: item.sessionId, profile, title: shownTitle(item) })
                 return
               }

@@ -91,6 +91,38 @@ describe('a popped-out pet window when another dashboard is shown', () => {
   })
 })
 
+describe('a popped-out pet at the next launch', () => {
+  it('draws the sheet the main window kept on this computer, and downloads it only once it changed', async () => {
+    const { forgetPets } = await import('../src/renderer/src/state/pets')
+    const { memoryLargeStore, setLargeStore } = await import('../src/renderer/src/state/keptLarge')
+    const { setKeptAnswersHost } = await import('../src/renderer/src/state/keptAnswers')
+    const path = '../src/renderer/src/components/PetWindow.tsx'
+    const { PetWindow } = (await import(/* @vite-ignore */ path)) as { PetWindow: (props: { profile: string }) => unknown }
+    const calls: string[] = []
+    stubGateway(() => 'a', calls)
+    Object.assign((window as unknown as { conduit: Record<string, unknown> }).conduit, {
+      petWindowState: async () => ({ profile: 'default', botTitle: 'Hermes', host: 'https://a.example', activity: {}, needs: 0, roams: false })
+    })
+    setLargeStore(memoryLargeStore())
+    setKeptAnswersHost('')
+    try {
+      for (const asked of [['pet.info.meta', 'pet.info'], ['pet.info.meta']]) {
+        const hook = renderHook(() => PetWindow({ profile: 'default' }), {})
+        await settle()
+        hook.unmount()
+        expect(calls).toEqual(asked)
+        // The app quits: a page's memory goes, the disk stays.
+        forgetPets()
+        setKeptAnswersHost('')
+        calls.length = 0
+      }
+    } finally {
+      setLargeStore(null)
+      setKeptAnswersHost('')
+    }
+  })
+})
+
 describe('the popped-out pet windows when the shell goes or is merely remounted', () => {
   afterEach(async () => {
     const { forgetPets } = await import('../src/renderer/src/state/pets')

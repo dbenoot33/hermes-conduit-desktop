@@ -241,11 +241,11 @@ describe('the Hermes list closes', () => {
 describe('the brand is in one place (app.css)', () => {
   const css = readFileSync(join(__dirname, '../src/renderer/src/styles/app.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
   it("hides the bare title bar's brand without a banner, and the rail's with one", () => {
-    const rule = /\.app:not\(:has\(> \.banner\)\) > \.titlebar\.bare > \.brand,\s*\.app:has\(> \.banner\) \.rail-brand \{\s*display: none;/
+    const rule = /\.titlebar\.bare:not\(:has\(~ \.banner\)\) > \.brand,\s*\.banner ~ \.body \.rail-brand \{\s*display: none;/
     expect(css).toMatch(rule)
   })
   it('lifts the island only without a banner', () => {
-    expect(css).toMatch(/\.app:has\(> \.titlebar\.bare\):not\(:has\(> \.banner\)\) > \.body > \.rail,/)
+    expect(css).toMatch(/\.titlebar\.bare ~ \.body:not\(\.banner ~ \.body\) > \.rail,/)
   })
 })
 

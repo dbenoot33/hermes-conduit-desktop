@@ -8,11 +8,21 @@
  */
 import type { Row } from './runs'
 
-/** Rows a window holds at its smallest: a tall window's worth, and then some. */
-export const WINDOW_ROWS = 200
+/**
+ * Rows a window holds at its smallest, a few screens' worth. Opening a chat
+ * lays all of them out before it shows anything, so every row more is a
+ * longer wait: 200 took half a second where 60 take a tenth.
+ */
+export const WINDOW_ROWS = 60
 
 /** Rows a window takes on when the reader scrolls to the top of it. */
-export const WINDOW_PAGE = 200
+export const WINDOW_PAGE = 60
+
+/** The least a row takes, in px, so a tall screen's window holds enough rows to fill it and scroll. */
+const ROW_LEAST = 16
+
+/** Rows a window holds on this screen when the reader is at its end. */
+export const windowRows = (height = globalThis.innerHeight || 0): number => Math.max(WINDOW_ROWS, Math.ceil(height / ROW_LEAST))
 
 /** How near the top of the drawn rows, in px, a scroll takes on the rows above them. */
 export const WINDOW_EDGE = 800
@@ -24,20 +34,20 @@ export interface RowWindow {
 }
 
 /**
- * The rows a window draws for a chat of `count` rows: its newest WINDOW_ROWS,
+ * The rows a window draws for a chat of `count` rows: its newest (windowRows),
  * or from `start` when the reader scrolled up, and never above them — a chat
  * that got shorter (an undo) draws its newest rows rather than nothing.
  */
 export function rowWindow(count: number, start: number | null): RowWindow {
   const end = Math.max(0, count)
-  const newest = Math.max(0, end - WINDOW_ROWS)
+  const newest = Math.max(0, end - windowRows())
   const from = start === null ? newest : Math.min(Math.max(0, start), newest)
   return { start: from, end }
 }
 
 /** The start a window takes on when the reader scrolls to the top of it: WINDOW_PAGE rows more, or the chat's first row. */
 export function olderStart(start: number | null, count: number): number {
-  const from = start === null ? Math.max(0, count - WINDOW_ROWS) : start
+  const from = start === null ? Math.max(0, count - windowRows()) : start
   return Math.max(0, from - WINDOW_PAGE)
 }
 
@@ -109,8 +119,8 @@ export function heldStart(rows: readonly Row[], start: number | null, anchor: st
 
 /** The start a window takes on to draw the row at `index` near its middle: a jump to a row the window left out. */
 export function startAt(index: number, count: number): number {
-  const newest = Math.max(0, count - WINDOW_ROWS)
-  return Math.max(0, Math.min(index - Math.floor(WINDOW_ROWS / 2), newest))
+  const newest = Math.max(0, count - windowRows())
+  return Math.max(0, Math.min(index - Math.floor(windowRows() / 2), newest))
 }
 
 /** A windowed transcript's way to draw a row it left out, answering whether the chat has that row at all. */

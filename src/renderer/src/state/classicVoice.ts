@@ -71,6 +71,11 @@ export function afterReply(options: { muted: boolean; pushToTalk: boolean; conti
   if (options.muted) return 'muted'
   return options.pushToTalk || !options.continuous ? 'ready' : 'listen'
 }
+/** Asking to hang up, in English: on a Classic call and on the live ones (endCall.ts). */
+export const HANG_UP_PHRASES = [
+  'hang up', 'end the call', 'end this call', 'end call', 'end the conversation',
+  'end this conversation', 'close the call', 'you can hang up', 'go ahead and hang up'
+]
 // Only a complete user final. Repeated exclamation marks are emphatic and one
 // final period is ordinary punctuation, so those are stripped; a period before
 // trailing exclamation marks ("hang up.!") is stripped too, while bangs before
@@ -79,12 +84,8 @@ export function afterReply(options: { muted: boolean; pushToTalk: boolean; conti
 // hanging up.
 // Quotes and internal punctuation stay significant too: Live's model marker
 // isn't a Classic command either.
-const hangUp = [
-  'hang up', 'end the call', 'end this call', 'end call', 'end the conversation',
-  'end this conversation', 'close the call', 'you can hang up', 'go ahead and hang up'
-]
 const classicEnds = new Set([
-  ...hangUp.flatMap(phrase => [phrase, `please ${phrase}`, `${phrase} please`]),
+  ...HANG_UP_PHRASES.flatMap(phrase => [phrase, `please ${phrase}`, `${phrase} please`]),
   'raccroche', 'tu peux raccrocher', 'vous pouvez raccrocher',
   "c'est bon, tu peux raccrocher", "c'est bon tu peux raccrocher",
   "ouais, c'est bon, tu peux raccrocher", "ouais c'est bon tu peux raccrocher"

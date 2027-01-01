@@ -54,6 +54,19 @@ describe('the app dropdown', () => {
     expect(html).not.toContain('Alpha')
   })
 
+  it('says what is picked after its name, which hides the words inside', async () => {
+    const { Select } = await import(path)
+    const field = (props: object) => renderToStaticMarkup(createElement(Select, { value: 'b', onChange: () => {}, ...props }, [option('a', 'Alpha'), option('b', 'Beta')]))
+    for (const name of [{ 'aria-label': 'Pick' }, { 'aria-labelledby': 'heading' }]) {
+      const html = field(name)
+      const id = html.match(/aria-describedby="([^"]+)"/)?.[1]
+      expect(id).toBeTruthy()
+      expect(html).toContain(`<span id="${id}" class="conduit-select-value">Beta</span>`)
+    }
+    // Unnamed, its words are its name already.
+    expect(field({})).not.toContain('aria-describedby')
+  })
+
   it("keeps an option's language, so a native name draws in its own script", async () => {
     const { Select } = await import(path)
     const html = renderToStaticMarkup(createElement(Select, { value: 'ja', onChange: () => {} }, [createElement('option', { key: 'ja', value: 'ja', lang: 'ja' }, '日本語')]))

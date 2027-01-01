@@ -1,9 +1,9 @@
 /**
  * The commands Hermes Desktop plugins bring: `palette` rows (Hermes' ⌘K list)
  * and `keybinds` (its shortcut settings). Conduit's place for both is the
- * Keyboard Shortcuts sheet (⌘/ or ⌘K): each is a row there that a click runs,
- * and a keybind's default key works while Conduit and no earlier plugin
- * already use it.
+ * Keyboard Shortcuts sheet (⌘/) and the command palette (⌘K): each is a row
+ * there that a click runs, and a keybind's default key works while Conduit
+ * and no earlier plugin already use it.
  *
  * No React here, so the tests read it directly.
  */

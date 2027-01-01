@@ -20,7 +20,7 @@ describe('terminals', () => {
     expect(parseFrame(JSON.stringify({ type: 'hello', terminal: { id: 'a' }, start: 2, end: 5 }))).toMatchObject({ type: 'hello', start: 2, end: 5 })
     expect(parseFrame('not json')).toBeNull()
     expect(parseFrame(JSON.stringify({ type: 'output', b64: '%%%' }))).toBeNull()
-    expect(JSON.parse(inputFrame('ls\r'))).toEqual({ type: 'input', data: 'ls\r' })
+    expect(JSON.parse(inputFrame('ls\r')!)).toEqual({ type: 'input', data: 'ls\r' })
     expect(JSON.parse(resizeFrame(80, 24))).toEqual({ type: 'resize', cols: 80, rows: 24 })
   })
 
@@ -47,4 +47,17 @@ describe('terminals', () => {
     expect(socketQuery('t1', 42)).toEqual({ id: 't1', since: '42' })
     expect(socketQuery('t1', 0, 'work')).toMatchObject({ id: 't1', since: '0' })
   })
+})
+
+it('checks UTF-8 input bytes and the escaped socket frame independently, including both limits', () => {
+  for (const text of ['a'.repeat(65536), '😀'.repeat(16384), '界'.repeat(21845) + 'a']) {
+    expect(inputFrame(text)).toBe(JSON.stringify({ type: 'input', data: text }))
+    expect(inputFrame(text + 'x') === null).toBe(true)
+  }
+  // Python counts Unicode code points in the JSON, not JS code units.
+  const prefix = '😀' + '\x01'.repeat(21840)
+  const room = 128 * 1024 - Array.from(JSON.stringify({ type: 'input', data: prefix })).length
+  const fits = prefix + 'a'.repeat(room)
+  expect(inputFrame(fits)).toBe(JSON.stringify({ type: 'input', data: fits }))
+  expect(inputFrame(fits + 'x') === null).toBe(true)
 })

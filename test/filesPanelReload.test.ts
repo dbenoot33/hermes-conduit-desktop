@@ -26,6 +26,8 @@ const asked: string[] = []
 let askAnswer = true
 let heldAsk: ((ok: boolean) => void) | null = null
 let holdAsk = false
+// What the rename question is answered with.
+let renameTo: string | null = null
 vi.mock('../src/renderer/src/gateway', () => ({
   gateway: {
     http: async (_method: string, path: string, body?: unknown) => {
@@ -34,14 +36,16 @@ vi.mock('../src/renderer/src/gateway', () => ({
         return {
           entries: [
             { name: 'notes.md', path: '/r/notes.md', mtime: version },
-            { name: 'notes.txt', path: '/r/notes.txt', mtime: 1 }
+            { name: 'notes.txt', path: '/r/notes.txt', mtime: 1 },
+            { name: 'data.tsv', path: '/r/data.tsv', mtime: 1 },
+            { name: 'more.tsv', path: '/r/more.tsv', mtime: 1 }
           ]
         }
       if (url.pathname.endsWith('/read-text')) {
         const file = url.searchParams.get('path')!
         reads.push(file)
         if (readFails) throw new Error('Could not read the file.')
-        const text = written ?? `version ${version}`
+        const text = written ?? (file.endsWith('.tsv') ? 'Name\tCost\nA\t3\nB\t2' : `version ${version}`)
         if (holdReads) await new Promise<void>(resolve => (held = resolve))
         return { path: file, text }
       }
@@ -70,7 +74,7 @@ vi.mock('../src/renderer/src/state/dialogs', () => {
     if (holdAsk) return new Promise<boolean>(resolve => (heldAsk = resolve))
     return askAnswer
   }
-  return { usePageDialogs: () => ({ ask, askText: async () => null }) }
+  return { usePageDialogs: () => ({ ask, askText: async () => renameTo }) }
 })
 
 beforeEach(() => {
@@ -90,6 +94,7 @@ beforeEach(() => {
   askAnswer = true
   holdAsk = false
   heldAsk = null
+  renameTo = null
   localStorage.clear()
   ;(window as unknown as { conduit: unknown }).conduit = new Proxy(
     { platform: 'linux' } as Record<string, unknown>,
@@ -451,6 +456,134 @@ describe('a Folder save that lands after its tab or draft changed', () => {
     await type('after repair')
     await click(button('Save'))
     expect(saves[1]).toMatchObject({ content: 'after repair', expected_mtime: 5 })
+    act(() => root.unmount())
+  })
+
+  it('sorts in the Folder without changing the numbered source or the edit draft', async () => {
+    const { host, root, row, button, click } = await mountFolder()
+    await click(row('data.tsv'))
+    await click(host.querySelectorAll('thead button')[1])
+    expect(host.querySelector('tbody th')?.textContent).toBe('3')
+    await click(host.querySelector('.dt-tools button'))
+    expect(host.querySelectorAll('.ws-line')[1].textContent).toContain('A\t3')
+    await click(button('Edit'))
+    expect(host.querySelector('textarea')?.value).toBe('Name\tCost\nA\t3\nB\t2')
+    expect(saves).toHaveLength(0)
+    act(() => root.unmount())
+  })
+
+  it('keeps the filter and the sort when Hermes adds rows to the table on screen, and starts over on other columns', async () => {
+    const { host, root, row, click } = await mountFolder()
+    await click(row('data.tsv'))
+    await click(host.querySelectorAll('thead button')[1])
+    const input = host.querySelector<HTMLInputElement>('.dt-tools input[type=search]')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'b')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const names = () => [...host.querySelectorAll('tbody td:nth-child(2)')].map(cell => cell.textContent)
+    expect(names()).toEqual(['B'])
+    written = 'Name\tCost\nA\t3\nB\t2\nBee\t1'
+    await click(host.querySelector('button[aria-label="Refresh"]'))
+    expect(names()).toEqual(['Bee', 'B'])
+    expect(host.querySelector<HTMLInputElement>('.dt-tools input[type=search]')?.value).toBe('b')
+    written = 'Name\tCost\tNote\nA\t3\t\nB\t2\t'
+    await click(host.querySelector('button[aria-label="Refresh"]'))
+    expect(names()).toEqual(['A', 'B'])
+    expect(host.querySelector('th[aria-sort]')).toBeNull()
+    act(() => root.unmount())
+  })
+
+  it('keeps the filter and the sort through an edit, and the header switch through a file of one row, until the file is closed', async () => {
+    const { host, root, row, click } = await mountFolder()
+    const head = (label: string) => [...host.querySelectorAll('.ws-viewer-head button')].find(b => b.textContent === label)!
+    const refresh = async (text: string) => {
+      written = text
+      await click(host.querySelector('button[aria-label="Refresh"]'))
+    }
+    const search = () => host.querySelector<HTMLInputElement>('.dt-tools input[type=search]')!
+    const names = () => [...host.querySelectorAll('tbody td:nth-child(2)')].map(cell => cell.textContent)
+    await click(row('data.tsv'))
+    await click(host.querySelectorAll('thead button')[1])
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search(), 'b')
+      search().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await click(head('Edit'))
+    expect(host.querySelector('.dt-tools')).toBeNull()
+    act(() => {
+      const field = host.querySelector<HTMLTextAreaElement>('.ws-editor')!
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Name\tCost\nA\t3\nB\t2\nBee\t1')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await click(head('Save'))
+    expect(saves).toHaveLength(1)
+    expect(search().value).toBe('b')
+    expect(names()).toEqual(['Bee', 'B'])
+
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search(), '')
+      search().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await click(host.querySelector('.dt-tools input[type=checkbox]'))
+    await refresh('Name\tCost')
+    await refresh('Name\tCost\nA\t3')
+    expect(host.querySelector<HTMLInputElement>('.dt-tools input[type=checkbox]')?.checked).toBe(false)
+    expect(names()).toContain('Name')
+
+    // Back to the tree keeps the tab, and so its table; closing the tab doesn't.
+    const back = () => click(host.querySelector('.ws-viewer-head [aria-label="Back"]'))
+    await back()
+    await click(row('data.tsv'))
+    expect(host.querySelector<HTMLInputElement>('.dt-tools input[type=checkbox]')?.checked).toBe(false)
+    await back()
+    await click(host.querySelector('.ws-tab-close'))
+    await click(row('data.tsv'))
+    expect(host.querySelector<HTMLInputElement>('.dt-tools input[type=checkbox]')?.checked).toBe(true)
+    expect(host.querySelector('th[aria-sort]')).toBeNull()
+    act(() => root.unmount())
+  })
+
+  it('keeps each open table’s filter and header with its own tab, through a rename, and forgets them when that tab closes', async () => {
+    const { host, root, row, tabs, click } = await mountFolder()
+    const search = () => host.querySelector<HTMLInputElement>('.dt-tools input[type=search]')!
+    const header = () => host.querySelector<HTMLInputElement>('.dt-tools input[type=checkbox]')!
+    const filter = (text: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search(), text)
+        search().dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    const tab = (name: string) => tabs().find(b => b.textContent?.includes(name))
+    const tree = () => click(host.querySelector('.ws-viewer-head [aria-label="Back"]'))
+    await click(row('data.tsv'))
+    filter('b')
+    await click(header())
+    // Another table in a tab of its own starts fresh, and each keeps what it showed.
+    await tree()
+    await click(row('more.tsv'))
+    expect([search().value, header().checked]).toEqual(['', true])
+    filter('a')
+    await click(tab('data.tsv'))
+    expect([search().value, header().checked]).toEqual(['b', false])
+    await click(tab('more.tsv'))
+    expect([search().value, header().checked]).toEqual(['a', true])
+
+    // A renamed file's tab stays open, and so does what its table shows.
+    await tree()
+    renameTo = 'less.tsv'
+    act(() => row('more.tsv').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
+    await settle()
+    await click([...document.querySelectorAll('button')].find(b => b.textContent === 'Rename'))
+    await click(tab('less.tsv'))
+    expect(search().value).toBe('a')
+
+    // Its own tab closed while the other stays open: opened again, it starts over.
+    await click(tab('data.tsv')!.closest('.ws-tab')!.querySelector('.ws-tab-close'))
+    expect(tab('data.tsv')).toBeUndefined()
+    expect(search().value).toBe('a')
+    await tree()
+    await click(row('data.tsv'))
+    expect([search().value, header().checked]).toEqual(['', true])
     act(() => root.unmount())
   })
 

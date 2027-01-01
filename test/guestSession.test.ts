@@ -60,6 +60,62 @@ describe('guest session', () => {
     } finally { session.stop() }
   })
 
+  it('makes a Live call through the owner, keeps no key, and binds each turn to the call', async () => {
+    const marker = 'a'.repeat(64)
+    const { session, mailbox, store } = fixture(o => o.kind === 'guest.live' ? ok(o, { call: 'call-0001', sdp: 'v=0 answer' })
+      : ok(o, o.kind === 'guest.live.turn' ? { chat: 'c_1', turn: o.body.turn } : {}))
+    session.start()
+    try {
+      expect(await session.liveStart('call-0001', 'furina', marker, 'v=0 offer')).toBe('v=0 answer')
+      await session.liveOn('call-0001')
+      const sent = await session.send('new', 'furina', 'Dinner?', null, [], null, marker, { call: 'call-0001', delegation: 'item_1' })
+      await session.liveEnd('call-0001')
+      expect(mailbox.kinds).toEqual(['guest.live', 'guest.live.on', 'guest.live.turn', 'guest.live.end'])
+      expect(mailbox.sent[0].opened!.body).toMatchObject({ call: 'call-0001', bot: 'furina', classic: marker, sdp: 'v=0 offer' })
+      const { req, zone, rings, ...turn } = mailbox.sent[2].opened!.body
+      expect(req).toBeTruthy()
+      expect(rings).toBe(true)
+      expect(zone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone) // "at five" is five where the guest is
+      expect(turn).toEqual({ classic: marker, call: 'call-0001', delegation: 'item_1', turn: sent.turn, chat: 'new', text: 'Dinner?', bot: 'furina' })
+      expect(store.access(session.access.ownerInbox)!.openTurns[0]).toMatchObject({ live: { call: 'call-0001', delegation: 'item_1' } })
+      expect(JSON.stringify(session.turnRows())).not.toContain(marker)
+    } finally { session.stop() }
+  })
+
+  it('refuses a Live answer that is no answer, and passes on why the owner ended a call', async () => {
+    const over: unknown[] = []
+    const clock = new TestClock()
+    const a = access()
+    const store = new GuestAccessStore(memoryVault())
+    store.save(a)
+    const mailbox = new FakeOwnerMailbox(clock, a.keys)
+    mailbox.respond = o => ok(o, { sdp: 'nonsense' })
+    const session = new GuestSession(a, store, mailbox, { now: () => clock.now(), requestWait: 0.05, onLiveOver: (...args) => over.push(args) })
+    session.start()
+    try {
+      await expect(session.liveStart('call-0001', 'furina', 'a'.repeat(64), 'v=0 offer')).rejects.toMatchObject({ code: 'live_failed' })
+      mailbox.deliver('guest.live.over', { call: 'call-0001', reason: 'access_changed' }, a.deviceId)
+      await until(() => over.length > 0)
+      expect(over).toEqual([[a.ownerInbox, 'call-0001', 'access_changed']])
+    } finally { session.stop() }
+  })
+
+  it('a Live turn restored from before a relaunch resends as its call\'s, never as a typed message', async () => {
+    const live = { call: 'call-0001', delegation: 'item_1' }
+    const { session, mailbox } = fixture((o) => [['guest.reply', { req: o.body.req, ok: false, code: o.kind === 'guest.sync' ? 'unknown' : 'call_ended' }]],
+      [open({ classic: 'a'.repeat(64), live })])
+    session.start()
+    try {
+      await until(() => mailbox.kinds.includes('guest.live.turn'))
+      expect(mailbox.sent.find((s) => s.opened?.kind === 'guest.live.turn')!.opened!.body).toMatchObject({ turn: 't_open', ...live })
+      expect(mailbox.kinds).not.toContain('guest.send')
+      expect(mailbox.kinds).not.toContain('guest.classic')
+      // Its call is over, so it never runs: not "didn't reach the bot", with a Retry.
+      await until(() => session.snapshot('t_open')?.state.kind === 'failed')
+      expect(session.snapshot('t_open')!.state).toMatchObject({ code: 'call_ended' })
+    } finally { session.stop() }
+  })
+
   it('does not fall back to a dashboard, cached roster or typed send without Classic access', async () => {
     for (const data of [{ bots: access().bots }, { bots: [], classic: 'b'.repeat(64) }]) {
       const { session, mailbox } = fixture(o => ok(o, data))

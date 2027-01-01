@@ -39,6 +39,9 @@ export interface WorkItem {
   kind: WorkKind
   status: string
   assignmentState?: string
+  reportDeliveryUnconfirmed?: boolean
+  /** The refused notice of its saved report, which the user can send again once (notifier issue 2081): the id its tap names. */
+  retryNotice?: string
   coordinatorRows?: import('./transcript').CoordinatorReceipt[]
   title: string
   goal: string
@@ -75,11 +78,26 @@ export interface WorkItem {
   fromCall?: boolean
 }
 
+/** A bot's places for workstreams, by the count its plugin starts one by. */
+export interface WorkCapacity {
+  limit: number
+  held: number
+  /** How many more it could start now. */
+  free: number
+  /** Those whose records the plugin can't read, counted as in use. */
+  unclear: number
+}
+
 export interface WorkSnapshot {
   /** "off" when the bot's workstreams are off. */
   policy: string
   items: WorkItem[]
+  /** Those in a turn now, a call's jobs too. A plugin before 0.350.0 counts healthy waits in. */
   working: number
+  /** Those that go on by themselves (a background job, an answer, their agents), which keep their place meanwhile; null when the plugin counts them as working. */
+  waiting: number | null
+  /** How much more the bot can take on (plugin 0.350.0+); null when it doesn't say, and then no free number shows. */
+  capacity: WorkCapacity | null
   needsYou: number
   ready: number
   /** Background processes the Bot Chat and its open workstreams started that still run (plugin 0.248.0+; 0 before). */
@@ -126,6 +144,7 @@ export type QuestionAnswer =
 type Row = Record<string, unknown>
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+const whole = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
 const rows = (v: unknown): Row[] => (Array.isArray(v) ? v.filter((r): r is Row => !!r && typeof r === 'object') : [])
 const KINDS: WorkKind[] = ['workstream', 'ask_out', 'ask_in']
 const ACTIONS: WorkAction[] = ['send', 'stop', 'continue', 'check']
@@ -176,6 +195,8 @@ export function parseItem(row: Row): WorkItem | null {
     kind: KINDS.includes(row.kind as WorkKind) ? (row.kind as WorkKind) : 'workstream',
     status: str(row.status),
     ...(row.kind === 'workstream' && str(row.assignment_state) ? { assignmentState: str(row.assignment_state) } : {}),
+    ...(row.kind === 'workstream' && row.report_delivery_unconfirmed === true ? { reportDeliveryUnconfirmed: true } : {}),
+    ...retryNotice(row),
     title: str(row.title).trim(),
     goal: str(row.goal).trim(),
     sessionId: str(row.session_id),
@@ -211,6 +232,13 @@ export function parseItem(row: Row): WorkItem | null {
     updatedAt: num(row.updated_at) * 1000,
     ...(['phone', 'watch'].includes(str(row.from_call)) ? { fromCall: true } : {})
   }
+}
+
+/** Apart from `actions`: it needs the id of the notice shown, so the card's menu can't offer it without one. */
+function retryNotice(row: Record<string, unknown>): { retryNotice?: string } {
+  const id = str((row.notification as { id?: unknown } | null | undefined)?.id)
+  const offered = row.kind === 'workstream' && Array.isArray(row.actions) && row.actions.includes('retry_notification')
+  return offered && id ? { retryNotice: id } : {}
 }
 
 const QUESTION_ACTIONS = ['approve', 'decline', 'answer', 'words', 'dismiss'] as const
@@ -357,9 +385,37 @@ export function forgetHeldSessions(): void {
   heldSessions.clear()
 }
 
+/** The plugin's count, or null for one that's missing or doesn't add up: a place is never called free on a guess. */
+export function parseCapacity(raw: unknown): WorkCapacity | null {
+  const o = (raw && typeof raw === 'object' ? raw : {}) as Row
+  const [limit, held, free, waiting, unclear] = [o.limit, o.held, o.free, o.waiting, o.unclear]
+  if (!whole(limit) || !whole(held) || !whole(free) || !whole(waiting) || !whole(unclear)) return null
+  return free === Math.max(0, limit - held) && waiting + unclear <= held ? { limit, held, free, unclear } : null
+}
+
+/** "5 free", with any the plugin couldn't read. The limit itself stays in Edit Bot (Eric, 2026-11-01). */
+export function capacityText(capacity: WorkCapacity): string {
+  return [
+    t('{count} free', { count: capacity.free }),
+    ...(capacity.unclear ? [t('{count} unclear', { count: capacity.unclear })] : [])
+  ].join(' · ')
+}
+
+/** Told when a setting that changes how many a bot could start was saved, or may have been. */
+const limitWatchers = new Set<(host: string, bot: string) => void>()
+export function noteWorkLimits(host: string, bot: string): void {
+  for (const told of [...limitWatchers]) told(host, bot)
+}
+export function onWorkLimits(told: (host: string, bot: string) => void): () => void {
+  limitWatchers.add(told)
+  return () => void limitWatchers.delete(told)
+}
+
 export function parseWork(raw: unknown): WorkSnapshot {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Row
   const counts = (o.counts && typeof o.counts === 'object' ? o.counts : {}) as Row
+  const room = (o.capacity && typeof o.capacity === 'object' ? o.capacity : {}) as Row
+  const atWork = whole(counts.at_work) ? counts.at_work : null
   const seen = new Set<string>()
   const items: WorkItem[] = []
   for (const row of rows(o.work)) {
@@ -372,7 +428,12 @@ export function parseWork(raw: unknown): WorkSnapshot {
   return {
     policy: str(o.policy),
     items,
-    working: num(counts.working),
+    working: atWork ?? num(counts.working),
+    // Apart from the free count, which may not add up: a wait is still one. The plugin's number unless it says more wait
+    // than hold a place, as on the phone; then the rows that say so.
+    waiting: atWork === null ? null : whole(room.waiting) && !(whole(room.held) && room.waiting > room.held) ? room.waiting : items.filter(item => !item.closed && isHeldUp(item)).length,
+    // With its workstreams off it starts none, whatever is free.
+    capacity: o.policy === 'off' ? null : parseCapacity(o.capacity),
     needsYou: num(counts.needs_you),
     ready: num(counts.ready),
     background: Math.max(0, num(counts.background)),
@@ -469,7 +530,7 @@ export function statusText(item: WorkItem): string {
   if (item.closed && ['needs_you', 'interrupted', 'starting', 'running', 'waiting'].includes(item.status)) return t('Resolved')
   if (item.kind === 'workstream' && !item.closed && item.screenAsk) return t('Needs you')
   if (isHeldUp(item)) return statusWord('waiting')
-  if (isForItsBot(item)) return t('Agent will check')
+  if (isForItsBot(item)) return item.reportDeliveryUnconfirmed ? t('Delivery unconfirmed') : t('Agent will check')
   const other = item.bot || t('Another agent')
   if (item.kind === 'ask_out') {
     if (item.status === 'waiting') return item.delivered ? t('Waiting on {bot}', { bot: other }) : t('Not delivered to {bot} yet', { bot: other })
@@ -567,6 +628,8 @@ export function sameBotWork(a: ReadonlyMap<string, BotWork>, b: ReadonlyMap<stri
   if (a.size !== b.size) return false
   for (const [bot, work] of a) {
     const other = b.get(bot)
+    const [places, otherPlaces] = [work.capacity, other?.capacity]
+    if ((work.waiting ?? 0) !== (other?.waiting ?? 0) || (places ? capacityText(places) : '') !== (otherPlaces ? capacityText(otherPlaces) : '')) return false
     if (!other || other.working !== work.working || other.needsYou !== work.needsYou || (other.doing ?? null) !== (work.doing ?? null)) return false
     if (!sameWorkChats(work.chats, other.chats)) return false
     const [ids, otherIds] = [work.sessions ?? [], other.sessions ?? []]

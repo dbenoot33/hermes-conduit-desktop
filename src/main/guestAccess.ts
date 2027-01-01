@@ -9,6 +9,7 @@
 import type { GuestKeys } from './roomEnvelope'
 import type { GuestBot } from './guestInvite'
 import type { GuestUploadRef, GuestVoiceRef } from '../shared/guestFiles'
+import type { GuestReminderCard } from '../shared/guestReminders'
 
 /** A turn this computer sent that hasn't closed yet, kept so a relaunch asks after it (sync) instead of sending it again. */
 export interface GuestOpenTurn {
@@ -20,6 +21,8 @@ export interface GuestOpenTurn {
   sentAt: number
   retryOf: string | null
   classic?: string
+  /** The Live call and handover this turn answers: a resend stays that call's, so it never runs after it. */
+  live?: { call: string; delegation: string }
   /** The uploads the send named (stage 3): a resend names the same ones. Absent on a stage 2 record. */
   files?: GuestUploadRef[]
   voice?: GuestVoiceRef | null
@@ -59,6 +62,13 @@ export interface GuestAccess {
   features?: string[]
   /** Settings > Notifications for this owner; absent means on. */
   notify?: boolean
+  /** Arrived `guest.reminder` cards not yet dismissed, newest last (at most 20). Absent on older records. */
+  reminders?: GuestReminderCard[]
+  /** Reminder arrival ids already shown (redelivery dedupe), newest last (at most 50). Absent on older records. */
+  reminderSeen?: string[]
+  /** Which sharing of a bot this is: an id made each time the owner shares one that wasn't on the list, none for
+   * those since the join. What waits in a chat's box belongs to one sharing (GuestAccess.botShares on iPhone). */
+  botShares?: Record<string, string>
 }
 
 export const isJoined = (a: GuestAccess) => a.sendToken !== null && a.guestId !== null

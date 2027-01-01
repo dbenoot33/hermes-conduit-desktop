@@ -7,6 +7,10 @@
 export const CHUNK_BYTES = 96 * 1024
 export const MAX_FILE_BYTES = 16 * 1024 * 1024
 export const MAX_FILES_PER_SEND = 10
+/** The longest message a guest can send (guest_protocol.MAX_TEXT). */
+export const MAX_TEXT = 32_000
+/** Measured as the owner does, in code points: an emoji counts once, not as its two UTF-16 units. */
+export const fitsMessage = (text: string) => text.length <= MAX_TEXT || (text.length <= 2 * MAX_TEXT && [...text].length <= MAX_TEXT)
 export const FILE_WINDOW = 16
 
 export type GuestFileKind = 'image' | 'audio' | 'video' | 'file'

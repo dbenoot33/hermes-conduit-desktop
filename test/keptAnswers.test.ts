@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import {
   KEPT_ROUTES,
   answerKeeper,
+  changeKeptAnswers,
   forgetKeptAnswers,
   isCredentialName,
   keptAnswer,
@@ -52,6 +53,28 @@ describe('kept answers', () => {
     expect(keptAnswer('/api/skills', store)).toBeUndefined()
     setKeptAnswersHost('https://a')
     expect(keptAnswer('/api/skills', store)).toBeUndefined()
+  })
+
+  it('are changed as they land when the change came after they were asked for, on that dashboard alone', () => {
+    const store = new Store()
+    const add = (n: number) => (_: string, value: unknown) => ({ n: (value as { n: number }).n + n })
+    setKeptAnswersHost('https://one.example')
+    const asked = answerKeeper('/a', store)
+    const old = answerKeeper('/b', store)
+    changeKeptAnswers('https://one.example', add(1), store)
+    changeKeptAnswers('https://two.example', add(10), store)
+    changeKeptAnswers('https://one.example', path => (path === '/a' ? { n: 7 } : undefined), store)
+    asked({ n: 0 })
+    expect(keptAnswer('/a', store)).toEqual({ n: 7 })
+    old({ n: 0 })
+    expect(keptAnswer('/b', store)).toEqual({ n: 1 })
+    // One asked before more changes than are remembered can't be put right, so it isn't kept.
+    const lost = answerKeeper('/a', store)
+    for (let i = 0; i < 201; i++) changeKeptAnswers('https://two.example', () => undefined, store)
+    lost({ n: 5 })
+    expect(keptAnswer('/a', store)).toEqual({ n: 7 })
+    answerKeeper('/a', store)({ n: 5 })
+    expect(keptAnswer('/a', store)).toEqual({ n: 5 })
   })
 
   it('keep the newest routes only', () => {

@@ -51,7 +51,7 @@ export function PastedTextEditor({
   const name = t('Pasted text')
   return (
     <OverWindow>
-      <div className="page-full file-viewer pasted-text-editor" role="dialog" aria-label={name}>
+      <div className="page-full file-viewer pasted-text-editor" role="dialog" aria-modal="true" aria-label={name}>
         <div className="page-full-head">
           <span className="page-preview-name">{name}</span>
           {readOnly ? null : (

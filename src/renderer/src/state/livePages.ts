@@ -245,6 +245,37 @@ export function ownStores(profile: string | null, all: readonly string[], bots: 
   return stores
 }
 
+// --- A file a page opens ------------------------------------------------------------
+
+/** Why `window.hermes.openFile` was refused, as on the phone. */
+export type OpenRefusal = 'bad_request' | 'not_allowed' | 'not_listed' | 'gone' | 'busy' | 'unavailable'
+
+export interface PageFile {
+  /** As the profile's Artifacts list has it. */
+  path: string
+  name: string
+}
+
+/** `GET /artifacts/file`: the file's row in the profile's Artifacts, or null when no chat lists it. */
+export const pageFilePath = (path: string, profile?: string | null): string =>
+  `/api/plugins/conduit_push/artifacts/file?${new URLSearchParams({ path, ...(profile && profile !== 'default' ? { profile } : {}) })}`
+
+/** The file a page asked for, once the host says the profile's Artifacts list it, or why it isn't opened. */
+export async function findPageFile(http: PageHttp, profile: string | undefined, path: unknown): Promise<PageFile | OpenRefusal> {
+  if (typeof path !== 'string' || !path.trim()) return 'bad_request'
+  try {
+    const response = await http('GET', pageFilePath(path, profile))
+    if (!isRow(response) || response.ok !== true) return 'unavailable'
+    if (response.file === null) return 'not_listed'
+    if (!isRow(response.file) || typeof response.file.path !== 'string' || !response.file.path) return 'unavailable'
+    if (response.file.exists === false) return 'gone'
+    return { path: response.file.path, name: text(response.file.name) || response.file.path }
+  } catch (error) {
+    // A 404 is a plugin without the route.
+    return (error as { code?: unknown } | null)?.code === 400 ? 'bad_request' : 'unavailable'
+  }
+}
+
 // --- A page's storage ---------------------------------------------------------------
 
 /** A dashboard call for one page's store; throws with the status as `code`, as the gateway does. */

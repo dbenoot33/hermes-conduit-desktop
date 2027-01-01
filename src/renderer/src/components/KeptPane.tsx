@@ -15,7 +15,7 @@ export function KeptPane({ away, onShown, children }: { away: boolean; onShown?:
   if (!away) shown.current = children
   useShownAgain(away, onShown)
   return (
-    <div className={`chats-section${away ? ' away' : ''}`} inert={away}>
+    <div className={`chats-section ${away ? 'away' : 'here'}`} inert={away}>
       <PaneAway value={away}>{shown.current}</PaneAway>
     </div>
   )

@@ -5,12 +5,14 @@ import type { PanelTab } from '../state/botPanelTab'
 
 export type { PanelTab }
 
-/** The count a bot's work shows, as its status's colour: needs you orange, then ready green, then working blue. */
-export function workCount(snapshot: WorkSnapshot | null | undefined): { tone: 'needs' | 'ready' | 'working'; count: number; label: string } | null {
+/** The count a bot's work shows, as its status's colour: needs you orange, then ready green, then working blue, then waiting grey. */
+export function workCount(snapshot: WorkSnapshot | null | undefined): { tone: 'needs' | 'ready' | 'working' | 'waiting'; count: number; label: string } | null {
   if (!snapshot) return null
   if (snapshot.needsYou > 0) return { tone: 'needs', count: snapshot.needsYou, label: t('{count} needs you', { count: snapshot.needsYou }) }
   if (snapshot.ready > 0) return { tone: 'ready', count: snapshot.ready, label: t('{count} ready', { count: snapshot.ready }) }
   if (snapshot.working > 0) return { tone: 'working', count: snapshot.working, label: t('{count} working', { count: snapshot.working }) }
+  const waiting = snapshot.waiting ?? 0
+  if (waiting > 0) return { tone: 'waiting', count: waiting, label: t('{count} waiting', { count: waiting }) }
   return null
 }
 

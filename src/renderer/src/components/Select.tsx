@@ -151,6 +151,7 @@ function Menu({ value, onChange, onOpen, children, disabled, className, title, i
   const menu = useRef<HTMLDivElement>(null)
   const typed = useRef({ text: '', at: 0 })
   const listId = useId()
+  const valueId = useId()
 
   function openMenu() {
     if (disabled || rows.length === 0) return
@@ -267,6 +268,8 @@ function Menu({ value, onChange, onOpen, children, disabled, className, title, i
         aria-controls={open ? listId : undefined}
         aria-label={aria['aria-label']}
         aria-labelledby={aria['aria-labelledby']}
+        // A name takes the place of the words inside, so what's picked is said after it.
+        aria-describedby={aria['aria-label'] || aria['aria-labelledby'] ? valueId : undefined}
         onClick={() => (open ? close(false) : openMenu())}
         onKeyDown={e => {
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -275,7 +278,7 @@ function Menu({ value, onChange, onOpen, children, disabled, className, title, i
           }
         }}
       >
-        <span className="conduit-select-value" lang={shown?.lang}>
+        <span id={valueId} className="conduit-select-value" lang={shown?.lang}>
           {shown ? (shownLabel ?? shown.label) : null}
         </span>
         <Icon name="chevronDown" className="conduit-select-chevron" />

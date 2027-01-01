@@ -6,7 +6,7 @@
  */
 import { BrowserWindow, screen } from 'electron'
 import { join } from 'node:path'
-import { IPC } from '../shared/ipc'
+import { IPC, type QuickAskWords } from '../shared/ipc'
 import { t } from '../shared/i18n'
 import { QUICK_ASK_FIELD_HEIGHT, QUICK_ASK_HEIGHT } from '../shared/quickAsk'
 import { confineNavigation } from './navigation'
@@ -20,11 +20,25 @@ export function quickAskHeight(expanded: boolean | number): number {
   return Math.min(QUICK_ASK_HEIGHT, Math.max(QUICK_ASK_FIELD_HEIGHT, Math.ceil(expanded)))
 }
 
+/** Where it goes on a display: a third of the way down (higher where a big Interface size needs the room), its foot where the full height's would be. */
+export function quickAskBounds(area: { x: number; y: number; width: number; height: number }, height: number, size: number): { x: number; y: number; width: number; height: number } {
+  const width = Math.min(area.width, Math.round(WIDTH * size))
+  const full = Math.min(area.height, Math.ceil(QUICK_ASK_HEIGHT * size))
+  const tall = Math.min(full, Math.ceil(height * size))
+  const top = Math.min(area.y + area.height / 4, area.y + area.height - full)
+  return { x: Math.round(area.x + (area.width - width) / 2), y: Math.round(top + full - tall), width, height: tall }
+}
+
 export class QuickAsk {
+  /** `interfaceSize`: how big its page is drawn (interfaceSize.ts); its heights are in the page's own pixels. */
+  constructor(private readonly interfaceSize: () => number = () => 1) {}
+
   private window: BrowserWindow | null = null
   private height = QUICK_ASK_FIELD_HEIGHT
   /** A popped-out pet's bot to ask, until the page takes it (a window just made hasn't a page listening yet). */
   private aim: string | null = null
+  /** A question said to Voice Control, until the page takes it to send. */
+  private words: QuickAskWords | null = null
 
   /**
    * Shows it, or hides it when it's in front; `aim` runs just before it shows (the Hermes it asks, stage 2c).
@@ -44,6 +58,24 @@ export class QuickAsk {
     window.webContents.send(IPC.quickAskShown)
   }
 
+  /** Sends a question said to Voice Control and shows its answer, the keyboard staying where it is. */
+  send(words: QuickAskWords, aim?: (contents: Electron.WebContents) => void): void {
+    const window = this.ensure()
+    this.words = words
+    aim?.(window.webContents)
+    if (!window.isVisible()) {
+      this.place(window)
+      window.showInactive()
+    }
+    window.webContents.send(IPC.quickAskShown)
+  }
+
+  takeWords(): QuickAskWords | null {
+    const words = this.words
+    this.words = null
+    return words
+  }
+
   /** The pet's bot it was opened to ask, once: the page takes it as it shows and as it first mounts. */
   takeAim(): string | null {
     const aim = this.aim
@@ -61,8 +93,15 @@ export class QuickAsk {
     if (!window || window.isDestroyed() || height === this.height) return
     this.height = height
     const bounds = window.getBounds()
+    const tall = quickAskBounds(screen.getDisplayMatching(bounds).workArea, height, this.interfaceSize()).height
     // Grow upward from where the field sits, so the field doesn't jump.
-    window.setBounds({ ...bounds, y: bounds.y + bounds.height - height, height })
+    window.setBounds({ ...bounds, y: bounds.y + bounds.height - tall, height: tall })
+  }
+
+  /** Interface size changed while it's up; hidden, it takes its place again as it shows. */
+  resized(): void {
+    const window = this.window
+    if (window && !window.isDestroyed() && window.isVisible()) window.setBounds(quickAskBounds(screen.getDisplayMatching(window.getBounds()).workArea, this.height, this.interfaceSize()))
   }
 
   hide(): void {
@@ -87,14 +126,7 @@ export class QuickAsk {
   /** On the display the pointer is on, a third of the way down. */
   private place(window: BrowserWindow): void {
     const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
-    const area = display.workArea
-    const height = this.height
-    window.setBounds({
-      x: Math.round(area.x + (area.width - WIDTH) / 2),
-      y: Math.round(area.y + area.height / 4 + QUICK_ASK_HEIGHT - height),
-      width: WIDTH,
-      height
-    })
+    window.setBounds(quickAskBounds(display.workArea, this.height, this.interfaceSize()))
   }
 
   private ensure(): BrowserWindow {

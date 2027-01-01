@@ -40,7 +40,7 @@ describe('notifications in chat windows and docked chats', () => {
     expect(read).toContain('if (!paneShown.current || !dockedShown) return')
     expect(read).toContain('visible = await window.conduit.pageWatched()')
     expect(read).toContain('else visible = document.hasFocus()')
-    expect(read).toContain('closeCompletionNotificationsForSessions(list, notificationScope(host, profile))')
+    expect(read).toContain('closeCompletionNotificationsForSessions(chatReadIds(idsNow(), waitingRowsRef.current), notificationScope(host, profile))')
     expect(read).toContain('const ok = await reportNotificationRead(profile, list, host)')
     expect(read).toContain('if (reportingRead.current === key) {')
     expect(read).toContain("if (reportingRead.current === key) {\n      reportingRead.current = ''\n      if (ok) reportedRead.current = key\n    }")
@@ -63,6 +63,22 @@ describe('a click on a notification', () => {
     expect(app).toContain('window.conduit.onOpenChat(ref => openAskedChat.current(ref))')
   })
 
+  // Over a dashboard the guest app can be on screen: every click that stays in this window has to put it away.
+  it('shows the dashboard under the guest app before what it opens there', () => {
+    const chatScreen = source('src/renderer/src/components/ChatScreen.tsx')
+    const clicks = [...app.split('n.onclick = ').slice(1), ...chatScreen.split('n.onclick = ').slice(1)].map(text => text.slice(0, text.indexOf('\n      }\n')))
+    const stays = clicks.filter(click => click.includes('window.conduit.window.show()') || click.includes('onShow?.()'))
+    expect(stays).toHaveLength(5)
+    for (const click of stays) {
+      const shown = click.indexOf('showDashboard()')
+      expect(shown).toBeGreaterThan(-1)
+      for (const opens of ["setSection('needs')", 'setOpenInvite(id)', 'place?.onShow?.()']) {
+        if (click.includes(opens)) expect(click.indexOf(opens)).toBeGreaterThan(shown)
+      }
+    }
+    expect(between(chatScreen, 'if (embedded) {\n          showDashboard()', 'return')).toContain('place?.onShow?.()')
+  })
+
   it('is heard by the main process alone: no page makes a system notification of its own but Try a test call', () => {
     const made = ['App.tsx', 'components/ChatScreen.tsx', 'state/notifications.ts', 'state/guestNotify.ts'].flatMap(file => source(`src/renderer/src/${file}`).match(/new Notification\(/g) ?? [])
     expect(made).toHaveLength(1)
@@ -76,7 +92,10 @@ describe('App read gating and retry', () => {
     const read = between(app, 'const readOpenChat = useCallback(async () => {', '  useEffect(() => {\n    reportedRead.current = \'\'')
     expect(read).toContain("if (ctx.section !== 'chats' || ctx.dockedChat) return")
     expect(read).toContain("if (document.visibilityState !== 'visible' || !document.hasFocus()) return")
-    expect(read).toContain('closeCompletionNotificationsForSessions(list, notificationScope(ctx.host, profile))')
+    expect(read).toContain('closeCompletionNotificationsForSessions(list, notificationScope(ctx.host, ctx.selected.profile))')
+    // The host hears of it once the chat is open, under the ids it settled on, not once for each id its open learns.
+    expect(read.indexOf('await reportNotificationRead(')).toBeGreaterThan(read.indexOf('await chatsOpened()'))
+    expect(read.indexOf('await chatsOpened()')).toBeGreaterThan(-1)
     // Explicit selection/open effect re-runs on a reconnect so a read made while disconnected reports when back;
     // still gated within readOpenChat by visibility/focus.
     expect(app).toContain(

@@ -28,6 +28,11 @@ describe('a Classic call turn', () => {
     expect(run([[0, 0.3], [400, 0.3], [500, 0.01], [1000, 0.3], [1200, 0.01], [1300, 0.01]])).toBeNull()
   })
 
+  it('listens for minutes while someone reads aloud', () => {
+    const reading = Array.from({ length: 299 * 4 }, (_, i): [number, number] => [i * 250, i % 2 ? 0.3 : 0.1])
+    expect(run(reading)).toBeNull()
+  })
+
   it('stops at the longest turn', () => {
     expect(callStep(start, 0.3, 0, MAX_TURN_S).done).toBe(true)
   })

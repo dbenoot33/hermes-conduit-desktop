@@ -131,6 +131,28 @@ describe('a voice message sent', () => {
     expect(composerDrafts.peek(draftStoreKey('', 'chat-d'))).toBeNull()
   })
 
+  it('takes the files attached here with it, and brings them back when it did not go (hermes-conduit 5631)', async () => {
+    const receipt = { id: 'f-1', name: 'receipt.jpg', kind: 'image' as const, mime: 'image/jpeg', size: 3, base64: 'AAAA' }
+    for (const went of [true, false]) {
+      const key = draftStoreKey('', `chat-files-${went}`)
+      composerDrafts.save(key, { text: '', attachments: [receipt], quotes: [] })
+      const sent: { name: string }[][] = []
+      await sendVoiceIn(`chat-files-${went}`, (...args) => {
+        sent.push(args[1] as { name: string }[])
+        return asks(Promise.resolve(went ? undefined : false))(...args)
+      })
+      hear('what is this')
+      await new Promise(resolve => setTimeout(resolve, 0))
+      await settle()
+      act(() => roots.forEach(root => root.unmount()))
+      roots = []
+      expect(sent.map(files => files.length)).toEqual([2])
+      expect(sent[0]![1]!.name).toBe('receipt.jpg')
+      const kept = composerDrafts.peek(key)?.attachments ?? []
+      expect(kept.filter(a => a.name === 'receipt.jpg')).toHaveLength(went ? 0 : 1)
+    }
+  })
+
   it('waits in its chat\'s draft when another chat opens while its audio is read, never lost', async () => {
     const path = '../src/renderer/src/components/Composer'
     const { Composer } = (await import(/* @vite-ignore */ path)) as { Composer: unknown }

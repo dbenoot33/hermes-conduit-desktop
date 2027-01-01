@@ -3,6 +3,7 @@ import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderHook, settle } from './hookHarness'
 import { useChatList } from '../src/renderer/src/state/useChatList'
+import { CHAT_LIST_PAGE } from '../src/renderer/src/state/chats'
 import { CHANGE_READ_GAP_MS } from '../src/renderer/src/state/visibility'
 
 type Listener = (event: { type: string }) => void
@@ -328,3 +329,78 @@ describe('a chat list the dashboard could not answer (desktop#400)', () => {
   })
 })
 
+
+describe('the pages past the first', () => {
+  /** One full page of chats, newest first, `from` the top of the whole list. */
+  const pageOf = (from: number, count = CHAT_LIST_PAGE) => ({
+    sessions: Array.from({ length: count }, (_, i) => ({ id: `c${from + i}`, title: `Chat ${from + i}`, last_active: 10_000 - from - i, message_count: 2 }))
+  })
+  /** A dashboard with 450 chats whose answers to one page wait until the test lets them. */
+  function longList(holds: Record<number, Promise<unknown>[]> = {}) {
+    const asked: number[] = []
+    const failing = new Set<number>()
+    ;(window as unknown as { conduit: unknown }).conduit = {
+      httpOutcome: async (_method: string, path: string) => {
+        if (path.includes('archived=only')) return { ok: true, result: { sessions: [] } }
+        const offset = Number(new URL(path, 'https://h').searchParams.get('offset'))
+        asked.push(offset)
+        await holds[offset]?.shift()
+        if (failing.delete(offset)) return { ok: false, error: 'timed out' }
+        return { ok: true, result: pageOf(offset, Math.max(0, Math.min(CHAT_LIST_PAGE, 450 - offset))) }
+      },
+      onEvent: (listener: Listener) => {
+        listeners.push(listener)
+        return () => (listeners = listeners.filter(l => l !== listener))
+      }
+    }
+    return { asked, failing }
+  }
+  const gate = () => {
+    let open!: () => void
+    return { promise: new Promise<void>(resolve => (open = resolve)), open: () => open() }
+  }
+
+  it('are all read though a change reads the first page again meanwhile', async () => {
+    const second = gate()
+    const { asked } = longList({ [CHAT_LIST_PAGE]: [second.promise] })
+    const hook = renderHook(() => useChatList(true, 'https://h'), {})
+    await settle()
+    expect(hook.result().rows).toHaveLength(CHAT_LIST_PAGE)
+    await changed()
+    second.open()
+    await settle()
+    expect(hook.result().rows).toHaveLength(450)
+    expect(new Set(hook.result().rows?.map(r => r.id)).size).toBe(450)
+    // The change read the first page alone: no later page was asked for twice.
+    expect(asked).toEqual([0, CHAT_LIST_PAGE, 0, 2 * CHAT_LIST_PAGE])
+    hook.unmount()
+  })
+
+  it('are read by the change that came before the first page was in', async () => {
+    const first = gate()
+    const { asked } = longList({ 0: [first.promise] })
+    const hook = renderHook(() => useChatList(true, 'https://h'), {})
+    await settle()
+    await changed()
+    first.open()
+    await settle()
+    expect(hook.result().rows).toHaveLength(450)
+    expect(asked).toEqual([0, 0, CHAT_LIST_PAGE, 2 * CHAT_LIST_PAGE])
+    hook.unmount()
+  })
+
+  it('are read on from the one that failed at the next change', async () => {
+    const { asked, failing } = longList()
+    failing.add(2 * CHAT_LIST_PAGE)
+    const hook = renderHook(() => useChatList(true, 'https://h'), {})
+    await settle()
+    expect(hook.result().rows).toHaveLength(2 * CHAT_LIST_PAGE)
+    await changed()
+    expect(hook.result().rows).toHaveLength(450)
+    expect(asked).toEqual([0, CHAT_LIST_PAGE, 2 * CHAT_LIST_PAGE, 0, 2 * CHAT_LIST_PAGE])
+    // Read whole: the next change asks for the first page alone.
+    await changed()
+    expect(asked.slice(5)).toEqual([0])
+    hook.unmount()
+  })
+})

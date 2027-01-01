@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { t } from '@shared/i18n'
 import { GatewayError, gateway } from '../gateway'
 import { withProfile } from '../state/callSettings'
+import { savingVideoSetting } from '../state/localLiveVideo'
 import { updateConfig, type Http } from '../state/profileConfig'
 import {
   SPEECH_SERVER_MISSING,
@@ -127,7 +128,10 @@ export function SpeechServerSettings({ profile, onChanged }: { profile?: string;
     setTest(null)
     let saved = false
     try {
-      await updateConfig(http, profile ?? 'default', config => withSpeechServer(config, change))
+      const saveConfig = () => updateConfig(http, profile ?? 'default', config => withSpeechServer(config, change))
+      if (change.video !== undefined || change.protocol !== undefined || change.url !== undefined) {
+        await savingVideoSetting(profile, saveConfig)
+      } else await saveConfig()
       saved = true
     } catch (e) {
       if (live.current) setError(t('Couldn’t save that change: {error}', { error: message(e) }))
@@ -139,12 +143,18 @@ export function SpeechServerSettings({ profile, onChanged }: { profile?: string;
   }
 
   const pickedDrivesTurns = picked && status?.driveTurns !== null && status?.driveTurns !== picked.drivesTurns ? picked.drivesTurns : undefined
+  const pickedOwnModel = picked && (status?.ownModel ?? false) !== picked.ownModel ? picked.ownModel : undefined
+  const pickedProtocol = picked && (status?.protocol ?? '') !== (picked.protocol ?? '') ? (picked.protocol ?? '') : undefined
+  const pickedVideo = picked && (status?.video ?? false) !== picked.video ? picked.video : undefined
   const changes: SpeechServerChange = {}
   if (status && url.trim() !== (status.url ?? '')) changes.url = url.trim()
   if (key.trim()) changes.apiKey = key.trim()
   const named = changedNames(names, status)
   if (Object.keys(named).length) changes.names = named
   if (pickedDrivesTurns !== undefined) changes.driveTurns = pickedDrivesTurns
+  if (pickedOwnModel !== undefined) changes.ownModel = pickedOwnModel
+  if (pickedProtocol !== undefined) changes.protocol = pickedProtocol
+  if (pickedVideo !== undefined) changes.video = pickedVideo
   const hasChanges = Object.keys(changes).length > 0
 
   const saveAll = async () => {

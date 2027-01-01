@@ -99,6 +99,10 @@ describe('the one-time tips (the phone’s TipKit tips)', () => {
     const wanted = new Set<TipId>(['avatarShape', 'botsGestures'])
     expect(shownTip(wanted, new Set())).toBe('botsGestures')
     expect(shownTip(wanted, new Set(['botsGestures']))).toBe('avatarShape')
+    // The Work panel's helper tip goes first, and lets the others by once it's done or its place is gone.
+    const all = new Set<TipId>([...wanted, 'helperModel'])
+    expect(shownTip(all, new Set())).toBe('helperModel')
+    expect(shownTip(all, new Set(['helperModel']))).toBe('botsGestures')
     expect(shownTip(new Set(), new Set())).toBeNull()
     expect(doneTips({ getItem: () => '["nope","avatarShape"]' })).toEqual(new Set(['avatarShape']))
     expect(doneTips({ getItem: () => '{bad' })).toEqual(new Set())

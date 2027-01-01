@@ -32,7 +32,7 @@ export function NeedsYou({ requests, waiting, listAvailable, titleFor, onOpen, o
   const list = useRef<HTMLDivElement>(null)
   useListMotion(list, { enter: true, exit: true })
   return (
-    <main className="needs">
+    <main aria-label={t('Needs you')} className="needs">
       <div className="needs-inner" ref={list}>
         <h1>{t('Needs you')}</h1>
         <p className="needs-sub">{t('Approvals, questions and workstreams waiting on you, in every chat.')}</p>

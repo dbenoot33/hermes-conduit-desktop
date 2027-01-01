@@ -62,6 +62,13 @@ export function useChatList(connected: boolean, host = '') {
   const dashboardList = useRef(true)
 
   const generation = useRef(0)
+  /**
+   * The pages past the first are read on their own ticket: a change's refresh reads the first page over them and
+   * never stops them. It did, and the list stayed at its first page (about 147 of 493 chats on a busy host) until
+   * the next reconnect. `pagesFrom` is the page still to be asked for, null once they're read or on their way.
+   */
+  const pagesTicket = useRef(0)
+  const pagesFrom = useRef<number | null>(1)
   const retry = useRef<ReturnType<typeof setTimeout> | null>(null)
   const failures = useRef(0)
 
@@ -77,15 +84,21 @@ export function useChatList(connected: boolean, host = '') {
 
   /**
    * The first page at once, then (on a full load) the rest page by page
-   * behind it. A refresh reads only the first page, over the rows it has.
+   * behind it. A refresh reads only the first page, over the rows it has,
+   * and the pages a full load hasn't got to: one that comes before a full
+   * load's first page is in answers for it, whole.
    */
-  const load = useCallback(async (full = true) => {
+  const load = useCallback(async (asked = true) => {
     const ticket = ++generation.current
-    let shown = false
+    const full = asked || pagesFrom.current === 1
+    if (full) {
+      pagesTicket.current++
+      pagesFrom.current = 1
+    }
     // This read answers for the one a failed read left waiting.
     dropRetry(retry)
     // A full read opens a connection: it asks the every-profile list first, whatever an earlier one found.
-    if (full) dashboardList.current = true
+    if (asked) dashboardList.current = true
     setUpdating(stale.current && !!rowsRef.current?.length)
     try {
       // Which list this read found the dashboard to have: its own finding until, still the current read, it sets
@@ -108,7 +121,7 @@ export function useChatList(connected: boolean, host = '') {
       dashboardList.current = everyProfile
       const first = rowsFromResponse(body)
       const pageWasFull = everyProfile && responseCount(body) >= CHAT_LIST_PAGE
-      let all = keepSameRows(rowsRef.current, !full && rowsRef.current ? refreshFirstPage(rowsRef.current, first, pageWasFull) : first)
+      const all = keepSameRows(rowsRef.current, !full && rowsRef.current ? refreshFirstPage(rowsRef.current, first, pageWasFull) : first)
       // A refresh that brings nothing new keeps the list as it is, and its saved copy.
       if (all !== rowsRef.current) {
         rowsRef.current = all
@@ -121,9 +134,9 @@ export function useChatList(connected: boolean, host = '') {
       setUnread(current => (sameUnread(current, found) ? current : found))
       stale.current = false
       setUpdating(false)
-      shown = true
       failures.current = 0
       if (!everyProfile) {
+        pagesFrom.current = null
         // The gateway's own profile's chats stand alone: the archived rows read for every profile (voice's) are not
         // theirs to list.
         if (archivedRef.current.length) {
@@ -132,21 +145,11 @@ export function useChatList(connected: boolean, host = '') {
         }
         return
       }
-      void readArchived(ticket, full)
-      if (!full) return
-      for (let page = 1; page < CHAT_LIST_MAX_PAGES && responseCount(body) >= CHAT_LIST_PAGE; page++) {
-        body = await gateway.http('GET', chatListPath(page * CHAT_LIST_PAGE))
-        if (ticket !== generation.current) return
-        const merged = mergeRows(all, rowsFromResponse(body))
-        if (merged.length === all.length) continue
-        all = merged
-        rowsRef.current = all
-        setRows(all)
-        if (page * CHAT_LIST_PAGE < SAVED_ROWS) saveChatList(host, all)
-      }
+      void readArchived(full)
+      if (!pageWasFull) pagesFrom.current = null
+      else void readPages()
     } catch (e) {
-      // A later page that fails leaves the chats already shown; the next refresh tries again.
-      if (ticket !== generation.current || shown) return
+      if (ticket !== generation.current) return
       setUpdating(false)
       setError(e instanceof Error ? e.message : String(e))
       // The list says why it couldn't be read, and reads again in a while: RETRIES times in a row at most, so a
@@ -160,14 +163,41 @@ export function useChatList(connected: boolean, host = '') {
     }
   }, [host])
 
+  /** The pages past the first, from the one still due, each added to what's listed as it lands. */
+  const readPages = async () => {
+    let page = pagesFrom.current
+    if (page === null) return
+    pagesFrom.current = null
+    const ticket = pagesTicket.current
+    try {
+      for (let count = CHAT_LIST_PAGE; page < CHAT_LIST_MAX_PAGES && count >= CHAT_LIST_PAGE; page++) {
+        const body = await gateway.http('GET', chatListPath(page * CHAT_LIST_PAGE))
+        if (ticket !== pagesTicket.current) return
+        count = responseCount(body)
+        const listed = rowsRef.current ?? []
+        const merged = mergeRows(listed, rowsFromResponse(body))
+        if (merged.length === listed.length) continue
+        rowsRef.current = merged
+        setRows(merged)
+        if (page * CHAT_LIST_PAGE < SAVED_ROWS) saveChatList(host, merged)
+      }
+    } catch {
+      // A page that fails leaves the chats already shown; the next refresh reads on from it.
+      if (ticket === pagesTicket.current) pagesFrom.current = page
+    }
+  }
+
   /** The archived pages' auto-archived rows, as deep as the list reads; a refresh reads the first page only. */
   const archivedRef = useRef<ChatRow[]>([])
-  const readArchived = async (ticket: number, full: boolean) => {
+  const readArchived = async (full: boolean) => {
+    // As deep a read as the list's own pages, and like them not stopped by a change's refresh.
+    const mine = full ? pagesTicket : generation
+    const ticket = mine.current
     try {
       let found: ChatRow[] = []
       for (let page = 0; page < (full ? CHAT_LIST_MAX_PAGES : 1); page++) {
         const body = await gateway.http('GET', chatListPath(page * CHAT_LIST_PAGE, 'only'))
-        if (ticket !== generation.current) return
+        if (ticket !== mine.current) return
         found = [...found, ...rowsFromResponse(body).filter(r => r.autoArchived)]
         if (responseCount(body) < CHAT_LIST_PAGE) break
       }
@@ -190,6 +220,7 @@ export function useChatList(connected: boolean, host = '') {
       // What's listed now predates the drop: the read once it's back says Updating….
       if (rowsRef.current) stale.current = true
       generation.current++
+      pagesTicket.current++
       setUpdating(false)
       // Nothing is read while disconnected (the cleanup stilled the read that was out); the read once it's
       // back starts the retries over.
@@ -210,6 +241,7 @@ export function useChatList(connected: boolean, host = '') {
       // nothing and leaves no retry behind, so no later read asks, under this list's host, the dashboard
       // connected since.
       generation.current++
+      pagesTicket.current++
       dropRetry(retry)
     }
   }, [connected, load])

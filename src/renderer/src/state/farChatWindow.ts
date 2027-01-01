@@ -7,12 +7,13 @@ import type { ChatWindowRequest } from '../../../shared/ipc'
  * drops them (desktop#1467 and #1476 reviews). The same shape as DockedChat,
  * spelled out since the node typecheck, which reads the tests, takes no .tsx.
  */
-export function farChatWindow(row: { host: string; id: string; profile?: string; title?: string; lineageRoot?: string }): ChatWindowRequest & { host: string } {
+export function farChatWindow(row: { host: string; id: string; profile?: string; title?: string; lineageRoot?: string; botChat?: boolean }): ChatWindowRequest & { host: string } {
   return {
     id: row.id,
     profile: row.profile,
     title: row.title,
     host: row.host,
+    ...(row.botChat ? { botChat: true } : {}),
     ...(row.lineageRoot && row.lineageRoot !== row.id ? { lineageRoot: row.lineageRoot } : {})
   }
 }

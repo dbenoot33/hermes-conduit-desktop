@@ -24,7 +24,7 @@ export function VoiceCallsSettings() {
   }, [])
   return (
     <div className="voice-mode-settings">
-      {mode !== 'classic' && mode !== 'gpt' ? (
+      {mode !== 'gpt' ? (
         <>
           <label className="toggle" data-setting="voice.talkOver">
             <input
@@ -39,8 +39,14 @@ export function VoiceCallsSettings() {
           </label>
           <p className="meta settings-caption">
             {t(
-              "Experimental. Keeps the microphone open while the call talks on your computer's speakers, with the app's echo cancellation, so you can cut in by speaking. On headphones it's safe to turn on. Turn it off if replies keep cutting themselves off. With it off, the microphone is closed while a reply speaks, and Interrupt on the call stops it. Shared by Gemini Live, Qwen Live, Grok Live and Local Live. Applies to the next conversation."
+              "Experimental. Keeps the microphone open while the call talks on your computer's speakers, with the app's echo cancellation, so you can cut in by speaking. On headphones it's safe to turn on. Turn it off if replies keep cutting themselves off. With it off, the microphone is closed while a reply speaks, and Interrupt on the call stops it. Shared by Gemini Live, Qwen Live, Grok Live, Local Live and Classic. Applies to the next conversation."
             )}
+            {mode === 'classic' ? (
+              <>
+                {' '}
+                {t("Not while Classic speaks with this computer's own voice: the app can't cancel that voice's echo, so the microphone stays closed.")}
+              </>
+            ) : null}
           </p>
         </>
       ) : null}

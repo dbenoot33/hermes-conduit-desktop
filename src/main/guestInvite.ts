@@ -21,6 +21,8 @@ export interface GuestBot {
   name: string
   /** The bot's picture, by offer (stage 3 owners). */
   avatar?: GuestAvatar
+  /** Takes Live calls, on its owner's OpenAI key. */
+  live?: true
 }
 
 export interface GuestInvite {

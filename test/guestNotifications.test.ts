@@ -19,6 +19,14 @@ describe('guest notifications', () => {
     expect(guestNotification(running, finished, owner(), false)).toEqual({ title: 'Furina', body: 'Booked for four at 7.', tag: 'guest:i_eric:c_1' })
   })
 
+  it('names a file by its name, a card and a page by what they are, never by the path or the raw line', () => {
+    const says = (text: string) => guestNotification(running, event(snap({ text, state: { kind: 'done', usage: null } })), owner(), false)?.body
+    expect(says('MEDIA:/root/.hermes/cache/doc_0123456789ab_Menu.pdf')).toBe('📎 Menu.pdf')
+    expect(says('MEDIA:/data/0123456789abcdef')).toBe('📎 0123456789abcdef')
+    expect(says('::preview{file="/root/out/page.html"}')).toBe('📎 page.html')
+    expect(says('::conduit-board{id="cb-0123456789ab"}')).toBe('🗂 Card')
+  })
+
   it('does not notify for the focused guest chat', () => {
     expect(guestNotification(running, finished, owner(), true)).toBeNull()
   })

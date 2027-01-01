@@ -84,7 +84,7 @@ describe("a message's pictures as a mosaic", () => {
     // The last picture goes no further.
     view.key('ArrowRight')
     expect(view.shown()).toBe('screen-03.png')
-    expect(view.host.querySelector<HTMLButtonElement>('.picture-viewer-step.next')!.disabled).toBe(true)
+    expect(view.host.querySelector('.picture-viewer-step.next')!.getAttribute('aria-disabled')).toBe('true')
     act(() => view.host.querySelector<HTMLButtonElement>('.picture-viewer-step.previous')!.click())
     expect(view.shown()).toBe('screen-02.png')
     act(() => view.host.querySelectorAll<HTMLButtonElement>('.picture-thumb')[0]!.click())

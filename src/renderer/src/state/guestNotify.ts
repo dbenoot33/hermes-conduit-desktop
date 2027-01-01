@@ -11,6 +11,7 @@ import { isClosed } from '../../../shared/guestTranscript'
 import type { GuestOwner, GuestTurnEvent, GuestTurnRow } from '../../../shared/guestTypes'
 import { notificationsEnabled, plainLine, showSpec, type NotificationSpec } from './notifications'
 import { guestState } from './guestApp'
+import { replyLine } from './replyLine'
 
 /** Opens the guest app at a chat: `{ owner, bot, chat }` in the event's detail (GuestApp.tsx listens). */
 export const GUEST_OPEN_CHAT_EVENT = 'conduit:guest-open-chat'
@@ -58,7 +59,7 @@ export function guestNotification(prev: GuestTurnRow | undefined, next: GuestTur
     return { title: bot, body: prompt.kind === 'approval' ? t('{bot} needs your approval: {text}', { bot, text: plainLine(prompt.text) }) : plainLine(prompt.text), tag }
   }
   if (!isClosed(next.snapshot.state) || isClosed(prev.snapshot.state)) return null
-  if (next.snapshot.state.kind === 'done') return { title: bot, body: plainLine(next.snapshot.text) || t('{bot} replied.', { bot }), tag }
+  if (next.snapshot.state.kind === 'done') return { title: bot, body: replyLine(next.snapshot.text) || t('{bot} replied.', { bot }), tag }
   return { title: bot, body: t("This reply didn't finish."), tag }
 }
 

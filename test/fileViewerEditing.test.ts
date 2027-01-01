@@ -31,7 +31,8 @@ vi.mock('../src/renderer/src/gateway', () => ({
         state.listings++
         if (state.listFails) throw new Error('Could not list the folder.')
         const profile = url.searchParams.get('profile')
-        return { entries: [{ name: 'notes.txt', path: '/r/notes.txt', mtime: profile === 'two' ? 2 : state.hostMtime }] }
+        const mtime = profile === 'two' ? 2 : state.hostMtime
+        return { entries: ['notes.txt', 'data.csv'].map(name => ({ name, path: `/r/${name}`, mtime })) }
       }
       if (url.pathname === '/api/fs/read-text') {
         const file = url.searchParams.get('path')!
@@ -129,6 +130,86 @@ const mount = async (file: { path: string; profile?: string }) => {
   return { host, root, button, closed, draw: async (profile?: string) => { draw(profile); await settle() } }
 }
 
+describe('a staged table opens from its bytes', () => {
+  it('keeps record identity when sorting and filtering a nullable decimal column', async () => {
+    const path = '../src/renderer/src/components/FileViewer.tsx'
+    const { FileViewer } = (await import(/* @vite-ignore */ path)) as { FileViewer: unknown }
+    const root = createRoot(document.createElement('div'))
+    const text = ['Name,Value', 'blank,', 'keep A,-2', 'keep B,-10', 'keep C,0.2', 'keep D,0.11',
+      ...Array.from({ length: 21 }, (_, i) => 'other,' + (i + 1))].join('\n')
+    const staged = { name: 'amounts.csv', mime: 'text/csv', base64: btoa(text) }
+    act(() => root.render(createElement(FileViewer as never, { file: { staged }, name: staged.name, onClose: vi.fn() } as never)))
+    const numbers = () => [...document.querySelectorAll('tbody th')].map(cell => Number(cell.textContent))
+    const click = (name: string) => act(() => [...document.querySelectorAll('button')].find(b => b.textContent === name)!.click())
+    const sort = () => act(() => document.querySelectorAll<HTMLButtonElement>('thead button')[1].click())
+    try {
+      sort()
+      expect(numbers().slice(0, 4)).toEqual([4, 3, 6, 5])
+      click('Next Page')
+      expect(numbers()).toEqual([2])
+      const input = document.querySelector<HTMLInputElement>('input[type=search]')!
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'keep')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(numbers()).toEqual([4, 3, 6, 5])
+      click('Show Source')
+      expect(document.querySelector('pre')?.textContent).toBe(text)
+      click('Show Formatted')
+      expect(numbers()).toEqual([4, 3, 6, 5])
+      sort()
+      expect(numbers()).toEqual([5, 6, 3, 4])
+      sort()
+      expect(numbers()).toEqual([3, 4, 5, 6])
+      expect(state.saves).toHaveLength(0)
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('pages, filters and shows the original source without sending or saving it', async () => {
+    const path = '../src/renderer/src/components/FileViewer.tsx'
+    const { FileViewer } = (await import(/* @vite-ignore */ path)) as { FileViewer: unknown }
+    const root = createRoot(document.createElement('div'))
+    const text = 'ID,Name\r\n' + Array.from({ length: 26 }, (_, i) => i + ',"Bay, ' + i + '"').join('\r\n')
+    const show = (base64: string) => {
+      const staged = { name: 'bays.CSV', mime: 'text/csv', base64 }
+      act(() => root.render(createElement(FileViewer as never, { file: { staged }, name: staged.name, onClose: vi.fn() } as never)))
+    }
+    show(btoa(text))
+    const numbers = () => [...document.querySelectorAll('tbody th')].map(cell => cell.textContent)
+    const click = (name: string) => act(() => [...document.querySelectorAll('button')].find(b => b.textContent === name)!.click())
+    expect(numbers()).toHaveLength(25)
+    click('Next Page')
+    expect(numbers()).toEqual(['27'])
+    const input = document.querySelector<HTMLInputElement>('input[type=search]')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'BAY, 14')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(numbers()).toEqual(['16'])
+    click('Show Source')
+    expect(document.querySelector('pre')?.textContent).toBe(text)
+    click('Show Formatted')
+    expect(numbers()).toEqual(['16'])
+    show(btoa('one,two,three\nx,y,3\nx,y,2'))
+    act(() => document.querySelectorAll<HTMLButtonElement>('thead button')[2].click())
+    expect(numbers()).toEqual(['3', '2'])
+    show(btoa('one,two\n3,4\n5,6'))
+    expect(numbers()).toEqual(['2', '3'])
+    expect(document.querySelector('th[aria-sort]')).toBeNull()
+    show(btoa('one,two\n3,4'))
+    expect(numbers()).toEqual(['2'])
+    act(() => document.querySelector<HTMLInputElement>('input[type=checkbox]')!.click())
+    expect(numbers()).toEqual(['1', '2'])
+    show('/w==')
+    expect(document.querySelector('table')).toBeNull()
+    expect(document.body.textContent).toContain("This file isn't text")
+    expect(state.saves).toHaveLength(0)
+    act(() => root.unmount())
+  })
+})
+
 describe('a text file the card opens, edited in the viewer (issue 1627)', () => {
   it('offers Edit beside Download, and saves the words through the plugin with the version it listed', async () => {
     const { button } = await mount({ path: '/r/notes.txt' })
@@ -172,6 +253,32 @@ describe('a text file the card opens, edited in the viewer (issue 1627)', () => 
       editor.dispatchEvent(new Event('input', { bubbles: true }))
     })
   }
+
+  it('keeps a table’s filter and sort through an edit', async () => {
+    state.texts.set('/r/data.csv', 'Name,Cost\nA,3\nB,2')
+    const { root, button } = await mount({ path: '/r/data.csv' })
+    const search = () => document.querySelector<HTMLInputElement>('.dt-tools input[type=search]')!
+    const names = () => [...document.querySelectorAll('tbody td:nth-child(2)')].map(cell => cell.textContent)
+    act(() => document.querySelectorAll<HTMLButtonElement>('.dt-scroll thead button')[1].click())
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search(), 'b')
+      search().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => button('Edit')!.click())
+    await settle()
+    expect(document.querySelector('.dt-tools')).toBeNull()
+    act(() => {
+      const field = document.querySelector<HTMLTextAreaElement>('textarea')!
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Name,Cost\nA,3\nB,2\nBee,1')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => button('Save')!.click())
+    await settle()
+    expect(state.saves).toHaveLength(1)
+    expect(search().value).toBe('b')
+    expect(names()).toEqual(['Bee', 'B'])
+    act(() => root.unmount())
+  })
 
   it('opens one edit even when pressed again before the text arrives, and allows a fresh edit after Cancel', async () => {
     const { button } = await mount({ path: '/r/notes.txt' })

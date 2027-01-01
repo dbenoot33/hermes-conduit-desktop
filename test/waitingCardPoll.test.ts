@@ -7,7 +7,7 @@ const http = vi.fn()
 vi.mock('../src/renderer/src/gateway', () => ({ gateway: { http: (...args: unknown[]) => http(...args) } }))
 
 import { WAITING_CHANGED } from '../src/renderer/src/state/lockAnswer'
-import { WAITING_CARD_POLL_MS, WAITING_MISSING_POLL_MS, WAITING_POLL_MS, noteRowSettled, rowCards, waitingFromResponse, waitingPollDelay } from '../src/renderer/src/state/needsYou'
+import { WAITING_CARD_POLL_MS, WAITING_HIDDEN_POLL_MS, WAITING_MISSING_POLL_MS, WAITING_POLL_MS, noteRowSettled, rowCards, waitingFromResponse, waitingPollDelay } from '../src/renderer/src/state/needsYou'
 import { useWaiting } from '../src/renderer/src/state/useNeedsYou'
 
 const decision = { kind: 'clarify', request_id: 'conduit-push-p', question: 'Ship it?', questions: [{ qid: 'q0', question: 'Ship it?', choices: ['Yes', 'No'] }] }
@@ -114,8 +114,8 @@ describe('every trigger shares one paced reader (issue 1011)', () => {
     hook.unmount()
   })
 
-  it('reads once when the window is shown again, and none while it is hidden', async () => {
-    http.mockResolvedValue(without)
+  it('reads once when the window is shown again, and none while it is hidden with nothing waiting', async () => {
+    http.mockResolvedValue({ card_answers: true, waiting: [] })
     const hook = renderHook(() => useWaiting(true, ['furina']), undefined)
     await settle()
     setHidden(true)
@@ -125,6 +125,52 @@ describe('every trigger shares one paced reader (issue 1011)', () => {
     await act(async () => void document.dispatchEvent(new Event('visibilitychange')))
     await settle()
     expect(http).toHaveBeenCalledTimes(2)
+    hook.unmount()
+  })
+
+  it('lets go of a row answered elsewhere while the window is hidden, reading only the profile with rows, once a minute (issue 2568)', async () => {
+    http.mockImplementation(async (_method: string, url: string) => (named(url) === 'furina' ? withCard : { card_answers: true, waiting: [] }))
+    const hook = renderHook(() => useWaiting(true, ['furina', 'quiet']), undefined)
+    await settle()
+    const reads = (name: string) => http.mock.calls.filter(call => named(call[1] as string) === name).length
+    setHidden(true)
+    await advance(WAITING_CARD_POLL_MS)
+    const first = reads('furina')
+    // Turns ending in the background ask for no more than the slow pace.
+    for (let i = 0; i < 5; i++) await act(async () => void window.dispatchEvent(new Event(WAITING_CHANGED)))
+    await advance(WAITING_HIDDEN_POLL_MS * 10)
+    expect(reads('furina')).toBe(first + 10)
+    expect(reads('quiet')).toBe(1)
+    expect(hook.result().rows).toHaveLength(1)
+    // A read that fails says nothing: the row stays.
+    http.mockRejectedValue(new Error('503'))
+    await advance(WAITING_HIDDEN_POLL_MS)
+    expect(hook.result().rows).toHaveLength(1)
+    http.mockResolvedValue({ card_answers: true, waiting: [] })
+    await advance(WAITING_HIDDEN_POLL_MS)
+    expect(hook.result().rows).toEqual([])
+    // Nothing is counted any more, so nothing is read.
+    const calls = http.mock.calls.length
+    await advance(WAITING_HIDDEN_POLL_MS * 10)
+    expect(http).toHaveBeenCalledTimes(calls)
+    hook.unmount()
+  })
+
+  it('sleeps a whole hidden minute with nothing counted, instead of waking every 20 s to read nothing (desktop#2586)', async () => {
+    http.mockResolvedValue({ card_answers: true, waiting: [] })
+    const hook = renderHook(() => useWaiting(true, ['furina']), undefined)
+    await settle()
+    setHidden(true)
+    const spy = vi.spyOn(globalThis, 'setTimeout')
+    try {
+      await advance(WAITING_POLL_MS)
+      const delays = spy.mock.calls.map(call => call[1])
+      expect(delays).toContain(WAITING_HIDDEN_POLL_MS)
+      expect(delays).not.toContain(WAITING_POLL_MS)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(http).toHaveBeenCalledTimes(1)
     hook.unmount()
   })
 
@@ -287,14 +333,12 @@ describe('every trigger shares one paced reader (issue 1011)', () => {
     const hook = renderHook(() => useWaiting(true, ['furina']), undefined)
     await settle()
     setHidden(true)
-    await advance(WAITING_CARD_POLL_MS) // the timer's tick while hidden: no read, and it re-arms
-    setHidden(false) // shown again without a visibilitychange: only the timer can read
-    await advance(3 * WAITING_CARD_POLL_MS)
-    expect(http).toHaveBeenCalledTimes(1)
-    await advance(WAITING_POLL_MS - 3 * WAITING_CARD_POLL_MS - 1)
-    expect(http).toHaveBeenCalledTimes(1)
-    await advance(1)
+    await advance(WAITING_CARD_POLL_MS) // the timer's tick while hidden: one read of the row it counts, re-armed at the slow pace
     expect(http).toHaveBeenCalledTimes(2)
+    await advance(WAITING_HIDDEN_POLL_MS - 1)
+    expect(http).toHaveBeenCalledTimes(2)
+    await advance(1)
+    expect(http).toHaveBeenCalledTimes(3)
     hook.unmount()
   })
 })

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { restChoices, restTitle, actionMessage, backText, doItBots, doItMessage, doItOpensOwnChat, canAct, inProgressText, isInProgress, withTapHere, canBeDone, canPutAwayForGood, clearedTitle, freshAfterRead, heading, markSeenDue, SEEN_RETRY_MS, layout, lookedText, lostAccessLine, parseFeed, tint } from '../src/renderer/src/state/pulse'
+import { restChoices, restTitle, actionMessage, backText, doItBots, doItMessage, doItOpensOwnChat, canDoItInOwnChat, hasChat, learnedDoItTarget, canAct, inProgressText, isInProgress, withTapHere, canBeDone, canPutAwayForGood, clearedTitle, freshAfterRead, heading, markSeenDue, SEEN_RETRY_MS, layout, lookedText, lostAccessLine, parseFeed, tint } from '../src/renderer/src/state/pulse'
 
 describe('Pulse Not now', () => {
   it('keeps existing choices until both capabilities are reported', () => {
@@ -137,6 +137,16 @@ describe('Do it past a poor chat (issue 3827)', () => {
     const [found] = parseFeed({ cards: [{ ...fromNoChat, do_it_elsewhere: 'idle' }] }).cards
     expect(doItMessage(found)).toBe(actionMessage(found))
     expect(parseFeed({ cards: [{ ...fromChat, do_it_elsewhere: '' }] }).cards[0].doItElsewhere).toBeUndefined()
+  })
+
+  it('never opens a scheduled job’s run, which takes no messages (issue 5522)', () => {
+    const [job] = parseFeed({ cards: [{ ...(raw.cards[2] as Record<string, unknown>), do_it_elsewhere: 'cron' }] }).cards
+    expect(hasChat(job)).toBe(true) // the card still links to the run
+    expect(canDoItInOwnChat(job)).toBe(false)
+    expect(doItOpensOwnChat(job)).toBe(false)
+    expect(doItOpensOwnChat(job, { kind: 'own' })).toBe(false)
+    expect(learnedDoItTarget({ ...job, doItLike: { route: 'own', profile: '' } }, [])).toBeUndefined()
+    expect(doItMessage(job)).toMatch(/This came up in my chat “Chat” \(session c1\)/)
   })
 
   it('goes where the card’s menu picks, its own chat included', () => {

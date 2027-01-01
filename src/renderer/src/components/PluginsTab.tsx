@@ -3,7 +3,7 @@ import { keptLarge, largeKeeper } from '../state/keptLarge'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { t } from '@shared/i18n'
 import { gateway, shownHostHttp, shownHostRpc } from '../gateway'
-import { startRestart } from '../state/hostActions'
+import { restartMark } from '../state/hostActions'
 import {
   browseCatalog,
   CATALOG_PAGE,
@@ -36,6 +36,7 @@ import { settingsRow } from '../state/pluginSettings'
 import { PluginActionsRow, PluginSettingsForm } from './PluginSettingsForm'
 import { ask, tell } from '../state/dialogs'
 import { PageLoading } from './PageLoading'
+import { PluginRestart } from './PluginRestart'
 import { DesktopPluginsSection } from './DesktopPluginsSection'
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -69,12 +70,22 @@ function keptList<T>(path: string, parse: (raw: unknown) => T): T | null {
   }
 }
 
-export function PluginsTab({ profile, query, host }: { profile: string; query: string; host?: string }) {
+export function PluginsTab({ profile, query, host, updates = 0, updating = false }: {
+  profile: string
+  query: string
+  host?: string
+  /** Goes up with each plugin Check for Updates updated: the lists are read again. */
+  updates?: number
+  /** Updates from Check for Updates are on their way: a restart would cut them off. */
+  updating?: boolean
+}) {
   const [installed, setInstalled] = useState<InstalledPlugin[] | null>(null)
   const [catalog, setCatalog] = useState<CatalogPlugin[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [catalogFailed, setCatalogFailed] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
+  // Changes on their way, another bot's too: the restart is the whole gateway's and would cut them off.
+  const [running, setRunning] = useState(0)
   /**
    * The confirm dialog this instance has up for a plugin, if any. A dialog has no focus trap, so
    * behind its backdrop Save Settings is still a Tab stop: held from the click, a removal can't be
@@ -84,7 +95,8 @@ export function PluginsTab({ profile, query, host }: { profile: string; query: s
    */
   const [askOn, setAskOn] = useState<{ name: string } | null>(null)
   const [open, setOpen] = useState<string | null>(null)
-  const [restart, setRestart] = useState(false)
+  // When a change that waits for the gateway's restart last landed.
+  const [changed, setChanged] = useState<number | null>(null)
   const [note, setNote] = useState<string | null>(null)
   // Hermes' own plugin list, for each plugin's settings form; none on a Hermes without it.
   const [manage, setManage] = useState<unknown>(null)
@@ -264,6 +276,20 @@ export function PluginsTab({ profile, query, host }: { profile: string; query: s
    */
   const reload = (withHub = true) => latestLoad.current(!catalogShown.current || catalogAnswered.current === 0, withHub)
 
+  /** The dashboard's list once more, when its cache has let go of a change just made. */
+  const settle = () => {
+    if (settleRead.current) clearTimeout(settleRead.current)
+    settleRead.current = setTimeout(() => void reload(), HUB_CACHE_MS)
+  }
+
+  const updatesSeen = useRef(updates)
+  useEffect(() => {
+    if (updatesSeen.current === updates) return
+    updatesSeen.current = updates
+    void reload(false)
+    settle()
+  }, [updates])
+
   /** Whether the bot a change was started on is still the one on screen: its outcome is drawn only there. */
   const stillOn = (asked: string) => shownProfile.current === asked
 
@@ -274,6 +300,7 @@ export function PluginsTab({ profile, query, host }: { profile: string; query: s
   async function act(name: string, run: (shown: () => boolean) => Promise<void>) {
     const asked = profile
     setBusy(name)
+    setRunning(n => n + 1)
     setNote(null)
     let failed = false
     try {
@@ -282,6 +309,7 @@ export function PluginsTab({ profile, query, host }: { profile: string; query: s
       failed = true
       void tell(message(e))
     } finally {
+      setRunning(n => n - 1)
       // After a switch the busy row is the new bot's own (the switch cleared this one's).
       if (stillOn(asked)) setBusy(null)
       // A refused change changed nothing: the dashboard's list is read at once to put back what the
@@ -289,8 +317,7 @@ export function PluginsTab({ profile, query, host }: { profile: string; query: s
       // this change or an earlier one (HUB_CACHE_MS).
       if (mounted.current) {
         void reload(failed)
-        if (settleRead.current) clearTimeout(settleRead.current)
-        settleRead.current = setTimeout(() => void reload(), HUB_CACHE_MS)
+        settle()
       }
     }
   }
@@ -307,7 +334,7 @@ export function PluginsTab({ profile, query, host }: { profile: string; query: s
       const answer = (await managePlugins(rpc, profile, 'toggle', { key: manageKey(plugin), enable: on })) as { restart_required?: unknown } | null
       // Turning one off waits for a restart; on loads it live when the gateway can. The restart
       // banner is the gateway's, so it shows whichever bot is on screen by then.
-      if (!on || answer?.restart_required === true) setRestart(true)
+      if (!on || answer?.restart_required === true) setChanged(restartMark())
     })
 
   const update = (plugin: InstalledPlugin, accept = false) =>
@@ -322,7 +349,7 @@ export function PluginsTab({ profile, query, host }: { profile: string; query: s
       }
       if (outcome.kind === 'upToDate') {
         if (shown()) setNote(t('{name} is up to date.', { name: plugin.name }))
-      } else if (outcome.restart) setRestart(true)
+      } else if (outcome.restart) setChanged(restartMark())
     })
 
   const remove = async (plugin: InstalledPlugin) => {
@@ -345,7 +372,7 @@ export function PluginsTab({ profile, query, host }: { profile: string; query: s
       // Gone from the list at once: the dashboard's own list still holds it for a few seconds. Not
       // from another bot's list drawn since, which may have a plugin of the same name.
       if (shown()) setInstalled(list => list && list.filter(p => p.name !== plugin.name))
-      setRestart(true)
+      setChanged(restartMark())
     })
     setAskOn(current => (current === mine ? null : current))
   }
@@ -355,7 +382,7 @@ export function PluginsTab({ profile, query, host }: { profile: string; query: s
     if (!(await confirm(t('Install {name}?', { name: entry.title }))) || !stillOn(asked)) return
     void act(entry.name, async shown => {
       const outcome = parseInstall(await managePlugins(rpc, profile, 'install', installParams(entry)), entry)
-      if (outcome.restart) setRestart(true)
+      if (outcome.restart) setChanged(restartMark())
       if (!shown()) return
       setNote(
         outcome.missingEnv.length
@@ -389,22 +416,7 @@ export function PluginsTab({ profile, query, host }: { profile: string; query: s
   const drawn = searching || browsing ? list.slice(0, pages * CATALOG_PAGE) : list
   return (
     <>
-      {restart ? (
-        <div className="cap-restart">
-          <span>{t('Restart the gateway to apply plugin changes.')}</span>
-          {host ? (
-            <button
-              className="secondary"
-              onClick={() => {
-                setRestart(false)
-                void startRestart(host, restartRequest)
-              }}
-            >
-              {t('Restart Hermes')}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+      <PluginRestart host={host} changed={changed} held={updating || running > 0} request={restartRequest} />
       {note ? <p className="meta cap-note">{note}</p> : null}
       <section className="pset-section">
         <h2>{t('Plugins')}</h2>

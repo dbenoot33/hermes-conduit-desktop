@@ -138,6 +138,40 @@ describe("a chat file card's inline Play", () => {
     expect(host.querySelector('audio.file-audio')).toBeNull()
   })
 
+  it('keeps the copy its sound plays from while it plays, and lets it go when another file takes its place', async () => {
+    const cancelled: string[] = []
+    ;(window as unknown as { conduit: { cancelViewHostFile: (ticket: string) => void } }).conduit.cancelViewHostFile = ticket =>
+      cancelled.push(ticket)
+    await draw('/tmp/A_antes.m4a')
+
+    await clickPlay()
+
+    expect(host.querySelector('audio.file-audio')).toBeTruthy()
+    // the viewer is still showing the sound, so the copy is still held (desktop#2546)
+    expect(cancelled).toEqual([])
+
+    await draw('/tmp/B_depois.m4a')
+
+    expect(cancelled).toEqual([copies[0]!.ticket])
+    expect(host.querySelector('audio.file-audio')).toBeNull()
+  })
+
+  it('lets go of the copy when the browser cannot play the copied sound', async () => {
+    const cancelled: string[] = []
+    ;(window as unknown as { conduit: { cancelViewHostFile: (ticket: string) => void } }).conduit.cancelViewHostFile = ticket =>
+      cancelled.push(ticket)
+    await draw('/tmp/A_antes.m4a')
+    await clickPlay()
+
+    await act(async () => {
+      host.querySelector('audio.file-audio')!.dispatchEvent(new Event('error'))
+      await Promise.resolve()
+    })
+
+    expect(cancelled).toEqual([copies[0]!.ticket])
+    expect(buttonNamed('Play')).toBeTruthy()
+  })
+
   it('offers no Play for an audio kind the host copy cannot serve', async () => {
     await draw('/tmp/notas.caf')
     expect(host.querySelector('.file-card')).toBeTruthy()

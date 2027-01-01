@@ -75,6 +75,37 @@ describe('update check', () => {
     expect(outcome).toEqual({ kind: 'updated', version: '0.24.0' })
   })
 
+  it('says it is restarting while it waits for a gateway seen on its way up, before the update is done', async () => {
+    const steps: string[] = []
+    let polls = 0
+    let statuses = 0
+    const run = fakeRunner((method, path) => {
+      if (method === 'POST') return { ok: true, name: 'hermes-update', action_id: 'id1' }
+      if (path.startsWith('/api/actions/')) {
+        return ++polls === 1 ? { running: true, lines: ['Installing'] } : { running: false, lines: ['=== hermes-update completed id1 ==='] }
+      }
+      if (path === '/api/status') {
+        // Stopped before the update, seen starting when it is done, then serving as a new process.
+        statuses++
+        if (statuses === 1) return { gateway_running: false }
+        if (statuses <= 3) return { gateway_running: true, gateway_state: 'starting' }
+        return { gateway_running: true, gateway_state: 'running', gateway_pid: 2 }
+      }
+      return { current_version: '0.24.0', update_available: false, behind: 0 }
+    })
+    let restarted = false
+    const outcome = await runUpdate(
+      run,
+      s => steps.push(s.kind === 'updating' ? `updating:${s.step}` : s.kind),
+      'fallback',
+      () => (restarted = true)
+    )
+    expect(restarted).toBe(true)
+    expect(outcome).toEqual({ kind: 'updated', version: '0.24.0' })
+    // The row says it is waiting for the gateway on its way up, not that it is still updating.
+    expect(steps).toEqual(['updating:starting', 'updating:updating', 'updating:updating', 'updating:restarting'])
+  })
+
   it('says how to update an install Hermes cannot update itself', async () => {
     const run = fakeRunner(() => ({ ok: false, message: 'Docker install', update_command: 'docker pull' }))
     expect(await runUpdate(run, () => {}, 'fallback')).toEqual({ kind: 'manual', message: 'Docker install', command: 'docker pull' })
@@ -155,6 +186,66 @@ describe("a finished update's outcome in the store", () => {
     expect(hostActionsNow().update.kind).toBe('checkFailed')
     dismissUpdate('https://b.example')
     expect(hostActionsNow()).toMatchObject({ update: { kind: 'idle' }, version: '0.23.4' })
+  })
+})
+
+describe('an update that restarts the gateway answers a plugin change (hermes-conduit#5518)', () => {
+  const A = 'https://a.example'
+  afterEach(() => vi.useRealTimers())
+
+  /** Runs an update whose gateway's status goes through `seen`, one a read, the last staying; null is no answer. */
+  async function update(seen: (Record<string, unknown> | null)[]) {
+    vi.useFakeTimers()
+    vi.resetModules()
+    const m = await import('../src/renderer/src/state/hostActions')
+    const changed = m.restartMark()
+    let polls = 0
+    const run = m.startUpdate(
+      A,
+      async (method, path) => {
+        if (method === 'POST') return { ok: true, name: 'hermes-update', action_id: 'id1' }
+        if (path === '/api/status') {
+          const status = seen.length > 1 ? seen.shift() : seen[0]
+          if (!status) throw new Error('no answer')
+          return status
+        }
+        if (path.startsWith('/api/actions/')) return ++polls < 3 ? { running: true, lines: [] } : { running: false, exit_code: 0, lines: [] }
+        return { current_version: '1.2.0', update_available: false }
+      },
+      'fallback',
+      () => {},
+      () => A
+    )
+    await vi.advanceTimersByTimeAsync(120_000)
+    await run
+    expect(m.hostActionsNow().update).toEqual({ kind: 'updated', version: '1.2.0' })
+    return m.hostActionsNow().restartedFrom > changed
+  }
+  const up = (pid?: number) => ({ gateway_running: true, gateway_state: 'running', ...(pid ? { gateway_pid: pid } : {}) })
+  const down = { gateway_running: false }
+
+  it('once a new gateway was seen: another process, or one that went down and is back', async () => {
+    expect(await update([up(1), up(1), null, up(2)])).toBe(true)
+    expect(await update([up(), down, up()])).toBe(true)
+    // Still on its way up when the update is done.
+    expect(await update([up(1), up(1), up(1), down, down, down, up(2)])).toBe(true)
+  })
+
+  it('and leaves the reminder when it wasn’t, or never came back', async () => {
+    expect(await update([up(1)])).toBe(false)
+    expect(await update([null])).toBe(false)
+    expect(await update([up(1), down])).toBe(false)
+  })
+
+  it('and doesn’t wait for one that was stopped before the update', async () => {
+    const { RestartEvidence, parseGatewayStatus } = await import('../src/renderer/src/state/hostActions')
+    const evidence = new RestartEvidence(parseGatewayStatus(down))
+    evidence.observe(parseGatewayStatus(down))
+    expect(evidence.comingBack).toBe(false)
+    evidence.observe(parseGatewayStatus({ gateway_running: true, gateway_state: 'starting' }))
+    expect(evidence.comingBack).toBe(true)
+    evidence.observe(parseGatewayStatus(up(2)))
+    expect([evidence.comingBack, evidence.restarted]).toEqual([false, true])
   })
 })
 

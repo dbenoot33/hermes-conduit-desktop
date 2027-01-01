@@ -13,7 +13,9 @@ describe('text size and pane width', () => {
   // the font size (a reader on Reddit, 2026-11-25). Text size follows the Chat text size setting alone.
   it('zooms only by the Chat text size setting', () => {
     const zooms = [...css.matchAll(/(?:^|[;{\s])zoom\s*:\s*([^;}]+)/g)].map(m => m[1].trim())
-    expect(zooms).toEqual(['var(--chat-scale, 1)'])
+    // The transcript's rows, the message box and its queued messages (desktop#2528).
+    expect(zooms.length).toBeGreaterThan(0)
+    expect([...new Set(zooms)]).toEqual(['var(--chat-scale, 1)'])
   })
 
   it('sets no font size from a width', () => {
@@ -35,5 +37,24 @@ describe('text size and pane width', () => {
       if (/font-size\s*:|(?:^|[;{\s])font\s*:/.test(block)) offenders.push(m[0].trim())
     }
     expect(offenders).toEqual([])
+  })
+
+  it('gives the message box less of a short window as its words grow, so the queue and the chat keep their room', () => {
+    const rule = (selector: string) => {
+      const at = css.lastIndexOf(`\n${selector} {`)
+      expect(at, selector).toBeGreaterThan(-1)
+      return css.slice(at, css.indexOf('}', at))
+    }
+    const cap = 'max-height: calc(min(240px, 50vh / var(--chat-scale, 1)) / var(--chat-scale, 1))'
+    expect(rule('.composer textarea')).toContain(cap)
+    expect(rule('.queue-row.editing textarea')).toContain(cap)
+    // Quick Ask's window is as tall as its field needs, so half of it can't be the cap.
+    expect(rule('.quick .composer textarea')).toContain('max-height: 240px')
+  })
+
+  it('takes the setting in every page that draws a chat outside the main one', () => {
+    // A group chat docked from another dashboard kept 100%, sent messages included.
+    for (const page of ['ChatWindow', 'DockedRoom'])
+      expect(readFileSync(join(__dirname, `../src/renderer/src/components/${page}.tsx`), 'utf8'), page).toMatch(/^ {2}useWindowChatScale\(\)$/m)
   })
 })

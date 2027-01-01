@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { t } from '@shared/i18n'
 import { LookFace } from './BotsHome'
 import { lookPicture } from '../state/lookPictures'
@@ -9,7 +9,7 @@ import type { PersonPicture } from '../state/useRoomLooks'
  * Appearance's You, where the rail's brand draws it (Eric, 2026-11-26). Both
  * set the same one, kept on Hermes for all your devices.
  */
-export function YourPicture({ picture, title, caption }: { picture: PersonPicture; title: string; caption: string }) {
+export function YourPicture({ picture, title, scope, caption }: { picture: PersonPicture; title: string; scope?: ReactNode; caption: string }) {
   const [failure, setFailure] = useState<'unusable' | 'notSaved' | null>(null)
   const [making, setMaking] = useState(false)
   const input = useRef<HTMLInputElement>(null)
@@ -41,6 +41,7 @@ export function YourPicture({ picture, title, caption }: { picture: PersonPictur
   return (
     <section className="pset-section">
       <h2>{title}</h2>
+      {scope}
       <div className="you-in-rooms">
         <LookFace look={picture.picture ? { picture: picture.picture } : undefined} name={t('You')} size={52} person />
         <div className="link-row-text">

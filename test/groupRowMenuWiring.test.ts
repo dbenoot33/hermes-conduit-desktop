@@ -22,6 +22,10 @@ describe('the App-side wiring of the group chat row menu (desktop#1171)', () => 
     expect(squash(groups())).toContain("canDisband: methods.has('groups.disband')")
   })
 
+  it('deletes another dashboard’s group chat through that dashboard’s own connection', () => {
+    expect(squash(app())).toContain('await disbandOn(keptGateway(host), room.roomId)')
+  })
+
   it('offers Group Settings only while connected and when the host can edit room context', () => {
     expect(squash(app())).toContain('onRoomSettings: connected && groupRooms.capabilities?.context === true ?')
   })

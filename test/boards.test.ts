@@ -6,8 +6,8 @@ import { addPendingUser, applyEvent, emptyTranscript, fromHistory, missingBoards
 import type { ToolItem, TranscriptItem, TranscriptState } from '../src/renderer/src/state/transcript'
 
 const stats = { type: 'stats', title: 'Today', stats: [{ label: 'Steps', value: '8,412' }] }
-// A design review: the one kind this app still leaves to the board's Markdown (it doesn't declare review-cards).
-const review = { type: 'review', title: 'Route', review: { options: [] } }
+// A kind this app doesn't draw: the board falls back to its Markdown.
+const mystery = { type: 'mystery', title: 'Route' }
 
 describe("history rows that name their tool in tool_name alone (a resume's messages)", () => {
   it('draws a stored conduit_show row as its board, not as a plain step', () => {
@@ -142,7 +142,7 @@ describe('boards', () => {
   })
 
   it('shows the Markdown whole when any card is one it can’t draw', () => {
-    const board = boardFrom('conduit_show', { ok: true, cards: [stats, review], markdown: '## Route\n::conduit-board{id="cb-1"}\n' }, undefined)
+    const board = boardFrom('conduit_show', { ok: true, cards: [stats, mystery], markdown: '## Route\n::conduit-board{id="cb-1"}\n' }, undefined)
     expect(board).toMatchObject({ cards: [], markdown: '## Route' })
   })
 
@@ -327,9 +327,9 @@ describe('a card shown again under a live name (desktop#1405)', () => {
 
   it('never cuts a board shown as its Markdown, and lets it go only when every card in it is stale', () => {
     const md = (key: string, cards: object[]) => shown(key, cards, { markdown: '**Deploy**' })
-    const mixed = withCurrentLiveCards([md('t1', [review, status('Building')]), shown('t2', [status('Done')])])
+    const mixed = withCurrentLiveCards([md('t1', [mystery, status('Building')]), shown('t2', [status('Done')])])
     expect(mixed[0]!.board).toMatchObject({ cards: [], markdown: '**Deploy**' })
-    const whole = withCurrentLiveCards([md('t1', [{ ...review, live: 'deploy' }]), shown('t2', [status('Done')])])
+    const whole = withCurrentLiveCards([md('t1', [{ ...mystery, live: 'deploy' }]), shown('t2', [status('Done')])])
     expect(whole[0]!.board).toMatchObject({ cards: [], markdown: undefined, next: [] })
   })
 

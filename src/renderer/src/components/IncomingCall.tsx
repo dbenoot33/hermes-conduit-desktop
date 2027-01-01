@@ -14,7 +14,7 @@ import { BotAvatar } from './BotsHome'
 import type { Bot } from '../state/bots'
 
 /** Two soft beeps every three seconds, until stopped. */
-function startTone(): () => void {
+export function startTone(): () => void {
   let context: AudioContext | null = null
   try {
     context = new AudioContext()
@@ -55,7 +55,7 @@ export const ringHeading = (ring: Ring) => (ring.name ? t('{name} wants to talk'
  * shown when the ring starts behind another app, or once the window is left while it rings, and taken down
  * when the ring settles. The main process makes it (a page's own notification carries no buttons).
  */
-function useCallNotice(ring: Ring, chat: string, act: { answer: () => void; decline: () => void }) {
+export function useCallNotice(ring: { id: string; heading: string; about: string }, chat: string, act: { answer: () => void; decline: () => void }) {
   const acts = useRef(act)
   acts.current = act
   const words = useRef({ chat })
@@ -70,9 +70,9 @@ function useCallNotice(ring: Ring, chat: string, act: { answer: () => void; decl
       shownWith.current = words.current.chat
       window.conduit.callNotice.show({
         id: ring.id,
-        title: ringHeading(ring),
+        title: ring.heading,
         chat: words.current.chat,
-        reason: ring.body || ring.reason,
+        reason: ring.about,
         answer: t('Answer'),
         decline: t('Decline')
       })
@@ -124,7 +124,7 @@ export function IncomingCall({
 }) {
   const decline = useRef(onDecline)
   decline.current = onDecline
-  useCallNotice(ring, chat, { answer: onAnswer, decline: () => onDecline(false) })
+  useCallNotice({ id: ring.id, heading: ringHeading(ring), about: ring.body || ring.reason }, chat, { answer: onAnswer, decline: () => onDecline(false) })
 
   useEffect(() => {
     const stop = startTone()

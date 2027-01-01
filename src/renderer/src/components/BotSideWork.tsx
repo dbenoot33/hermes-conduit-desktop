@@ -41,7 +41,8 @@ export function BotSideWork({
   openIds,
   onOpen,
   onAll,
-  motionKey
+  motionKey,
+  open
 }: {
   side: SideWork
   /** All of the bot's, which a row's name has to be told from. */
@@ -55,6 +56,8 @@ export function BotSideWork({
   onAll: () => void
   /** Its place in the Bots list, where no bot's row holds it. */
   motionKey?: string
+  /** The bot whose chat is on screen: where the Workstreams guide shows its work. */
+  open?: boolean
 }) {
   const box = useRef<HTMLDivElement>(null)
   useListMotion(box, { enter: true, exit: true })
@@ -66,6 +69,7 @@ export function BotSideWork({
       ref={box}
       className={`bot-side-kids${face ? ' with-face' : ''}${empty ? ' between-jobs' : ''}`}
       data-motion-key={motionKey}
+      data-open-bot-work={open ? '' : undefined}
       role={empty ? undefined : 'group'}
       aria-label={empty ? undefined : t('{bot}’s work', { bot: botName })}
     >

@@ -57,6 +57,8 @@ interface Props {
   onClose: () => void
   /** Read the roster again after a save. */
   onSaved: () => void
+  /** Opened to pick the bot's coordination helper (the work panel's tip): its model list is open in Work. */
+  opensHelper?: boolean
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
@@ -105,7 +107,7 @@ function CapabilitySection({
  * the name, description and personality, the model, and the skills, tools
  * and MCP servers the bot may use. Save writes only what changed.
  */
-export function BotEditor({ bot, among = [], host: hostProp, onClose, onSaved }: Props) {
+export function BotEditor({ bot, among = [], host: hostProp, onClose, onSaved, opensHelper }: Props) {
   const [draft, setDraft] = useState<Draft>(() => draftFor(bot))
   const [details, setDetails] = useState<BotDetails | null>(null)
   // Shown from the last answer on this dashboard while Hermes answers again, and changed only once it has (Screens that open on their last answer).
@@ -348,7 +350,7 @@ export function BotEditor({ bot, among = [], host: hostProp, onClose, onSaved }:
   const color = keptColor(draft.color)
 
   return (
-    <main className="settings bot-editor">
+    <main aria-label={t('Edit Agent')} className="settings bot-editor">
       <div className="pset">
         <div className="pulse-head">
           <button className="staged-remove" aria-label={t('Back')} title={t('Back')} onClick={onClose}>
@@ -588,7 +590,7 @@ export function BotEditor({ bot, among = [], host: hostProp, onClose, onSaved }:
           </section>
         ) : null}
         <BotDefaultFolder bot={bot.name} botName={draft.title.trim() || bot.title} host={pageHost} />
-        <BotWorkSettings bot={bot.name} botName={draft.title.trim() || bot.title} providers={providers} host={pageHost} />
+        <BotWorkSettings bot={bot.name} botName={draft.title.trim() || bot.title} providers={providers} host={pageHost} opensHelper={opensHelper} />
         <BotEvents bot={bot.name} botName={draft.title.trim() || bot.title} host={pageHost} />
         <BotHolds bot={bot.name} botName={draft.title.trim() || bot.title} host={pageHost} />
         <BotPluginRow bot={bot.name} botName={draft.title.trim() || bot.title} host={pageHost} />

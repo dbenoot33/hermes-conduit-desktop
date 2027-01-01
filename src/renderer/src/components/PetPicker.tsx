@@ -35,6 +35,7 @@ import { PetSprite } from './PetSprite'
 import { PetHatch } from './PetHatch'
 import { $petsRoam, letPetsRoam } from '../state/petRoam'
 import { $petReplies, letPetsSayReplies } from '../state/petReplies'
+import { ScopeNote } from './SettingsScope'
 
 /**
  * A bot's pet, picked from Hermes' petdex gallery: the bot's own, kept in its
@@ -414,6 +415,7 @@ export function PetsSetting({ bot, host }: { bot: { name: string; title: string 
         </label>
       ) : null}
       <p className="pet-for">{t("{bot}’s pet", { bot: title })}</p>
+      <ScopeNote setting="appearance.pets" name={title} />
       <PetPicker profile={profile} botTitle={title} host={host} />
     </section>
   )

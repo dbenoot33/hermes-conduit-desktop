@@ -74,9 +74,8 @@ export function indexedLargeStore(name = 'conduit-kept-answers'): LargeStore {
   }
 }
 
-/** What Hermes answered on `path` last time on this dashboard, or undefined. */
-export async function keptLarge(path: string): Promise<unknown> {
-  const host = keptAnswersHost()
+/** What Hermes answered on `path` last time on this dashboard (or on `host`, another combined one), or undefined. */
+export async function keptLarge(path: string, host = keptAnswersHost()): Promise<unknown> {
   if (!host) return undefined
   try {
     return await largeStore().get(keyOf(host, path))
@@ -87,12 +86,13 @@ export async function keptLarge(path: string): Promise<unknown> {
 
 /**
  * Keeps what a read on `path` answered, for the dashboard open when the read
- * started: an answer that lands after a switch is kept for none.
+ * started: an answer that lands after a switch is kept for none. With `host`
+ * the read went to that dashboard by name, whichever one is open.
  */
-export function largeKeeper(path: string): (value: unknown) => void {
-  const asked = keptAnswersHost()
+export function largeKeeper(path: string, host?: string): (value: unknown) => void {
+  const asked = host || keptAnswersHost()
   return value => {
-    if (!asked || asked !== keptAnswersHost()) return
+    if (!asked || (!host && asked !== keptAnswersHost())) return
     const clean = withoutCredentials(value)
     let size = 0
     try {

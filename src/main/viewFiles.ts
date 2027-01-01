@@ -5,9 +5,9 @@
  * folder and served from the file scheme, which answers byte ranges so a
  * player can seek. A video or a sound plays as it arrives instead, where
  * Hermes answers ranges: the scheme asks the host for each stretch the
- * player wants, and nothing is copied down (Eric 2026-12-16). The six copies used last are kept and the rest removed; the
- * folder is emptied as Conduit starts and as it quits. A page opened in the
- * browser is copied there too. The rules are in
+ * player wants, and nothing is copied down (Eric 2026-12-16). The six copies used last are kept and the rest removed,
+ * but for a copy a viewer still shows, which stays until that viewer closes (desktop#2546); the folder is emptied as
+ * Conduit starts and as it quits. A page opened in the browser is copied there too. The rules are in
  * src/shared/viewFileRules.ts.
  */
 import { app, protocol, shell } from 'electron'
@@ -170,35 +170,52 @@ async function streamSize(download: Download, cancel?: AbortSignal): Promise<num
   }
 }
 
-/** Copies `path` down for the viewer and gives its address; null when the viewer doesn't show this kind of file from a copy. */
-export async function viewHostFile(path: string, download: Download, dataUrl: DataUrl, cancel?: AbortSignal): Promise<string | null> {
+/** Copies `path` down for the viewer and gives its address; null when the viewer doesn't show this kind of file from a copy. `ticket`: the viewer showing it, which keeps the copy until it says it is done (desktop#2546). */
+export async function viewHostFile(path: string, download: Download, dataUrl: DataUrl, cancel?: AbortSignal, ticket?: string): Promise<string | null> {
   const type = viewedType(path)
   if (!type) return null
   const id = randomUUID()
-  // a video or a sound plays as it arrives, never copied down whole first
-  const size = streamsType(type) ? await streamSize(download, cancel) : null
-  if (size !== null) return keepView(id, { file: '', type, stream: { size, fetch: download } }, path)
-  await mkdir(folder(), { recursive: true })
-  const file = join(folder(), id)
-  await copyDown(file, download, dataUrl, cancel)
-  return keepView(id, { file, type }, path)
+  if (ticket) making.add(ticket)
+  try {
+    // a video or a sound plays as it arrives, never copied down whole first
+    const size = streamsType(type) ? await streamSize(download, cancel) : null
+    if (size !== null) return keepView(id, { file: '', type, stream: { size, fetch: download } }, path, ticket)
+    await mkdir(folder(), { recursive: true })
+    const file = join(folder(), id)
+    await copyDown(file, download, dataUrl, cancel)
+    return keepView(id, { file, type }, path, ticket)
+  } finally {
+    if (ticket) {
+      making.delete(ticket)
+      letGo.delete(ticket)
+    }
+  }
 }
 
 /**
  * Writes a file staged in the composer (its bytes, base64) for the viewer and
  * gives its address, so it's checked before it's sent as a sent file is
  * (desktop#611); null when the viewer doesn't show it from a copy. The copy
- * is one of the six kept, as a file card's.
+ * is one of the six kept, as a file card's. `ticket`: the viewer showing it
+ * keeps it until it says it is done (desktop#2546).
  */
-export async function viewStagedFile(name: string, mime: string, base64: string): Promise<string | null> {
+export async function viewStagedFile(name: string, mime: string, base64: string, ticket?: string): Promise<string | null> {
   const viewed = stagedViewName(name, mime)
   const type = viewed ? viewedType(viewed) : null
   if (!viewed || !type) return null
-  await mkdir(folder(), { recursive: true })
-  const id = randomUUID()
-  const file = join(folder(), id)
-  await writeFile(file, Buffer.from(base64, 'base64'))
-  return keepView(id, { file, type }, viewed)
+  if (ticket) making.add(ticket)
+  try {
+    await mkdir(folder(), { recursive: true })
+    const id = randomUUID()
+    const file = join(folder(), id)
+    await writeFile(file, Buffer.from(base64, 'base64'))
+    return keepView(id, { file, type }, viewed, ticket)
+  } finally {
+    if (ticket) {
+      making.delete(ticket)
+      letGo.delete(ticket)
+    }
+  }
 }
 
 /**
@@ -211,18 +228,46 @@ export function viewGuestFile(file: string, name: string): string {
   return viewedFileUrl(id, name)
 }
 
+/** The views a viewer is still showing, by the ticket each viewer gave its copy (desktop#2546). */
+const shownIn = new Map<string, string>()
+/** Tickets whose copy is still being made, and those a viewer let go of before it arrived (desktop#2546). */
+const making = new Set<string>()
+const letGo = new Set<string>()
+
 /**
- * Serves a copy (or a stream) under `id`, removing the copies asked for longest ago past the six kept. A stream has
- * nothing on disk to remove, so it stays: a video left paused plays on, however many files open meanwhile (desktop#2532).
+ * The viewer that gave `ticket` is done with its copy: it can be removed again when too many are kept. A copy a
+ * viewer closed on goes back to the six, the one asked for longest ago first. A viewer that closes while its copy
+ * is still being made is remembered, so the copy is not pinned when it arrives: no one would ever let it go again.
  */
-function keepView(id: string, view: View, path: string): string {
+export function releaseView(ticket: string): void {
+  if (!shownIn.delete(ticket)) {
+    if (making.has(ticket)) letGo.add(ticket)
+    return
+  }
+  trimViews()
+}
+
+/**
+ * Serves a copy (or a stream) under `id`, removing the copies asked for longest ago past the six kept, never one a
+ * viewer still shows (desktop#2546). A stream has nothing on disk to remove, so it stays: a video left paused plays
+ * on, however many files open meanwhile (desktop#2532). `ticket`: the viewer showing this copy, until `releaseView`.
+ */
+function keepView(id: string, view: View, path: string, ticket?: string): string {
   views.set(id, view)
+  if (ticket && !letGo.has(ticket)) shownIn.set(ticket, id)
+  trimViews()
+  return viewedFileUrl(id, path)
+}
+
+/** Removes the copies no viewer shows, the ones asked for longest ago first, down to the six kept. */
+function trimViews(): void {
+  const shown = new Set(shownIn.values())
   const copies = [...views].filter(([, kept]) => kept.file)
-  for (const [oldest, gone] of copies.slice(0, Math.max(0, copies.length - KEPT_VIEWS))) {
+  const spare = copies.filter(([id]) => !shown.has(id))
+  for (const [oldest, gone] of spare.slice(0, Math.max(0, copies.length - KEPT_VIEWS))) {
     views.delete(oldest)
     void rm(gone.file, { force: true }).catch(() => undefined)
   }
-  return viewedFileUrl(id, path)
 }
 
 /** The view a player asks for, now the last used, so opening others doesn't remove the one still playing (desktop#2532). */

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { gateway } from '../gateway'
+import { chatsOpened } from './chatOpens'
 import { everyWhileVisible } from './visibility'
 import { afterRead, chatTasksPath, isOpenTask, parseChatTasks, type ChatTask } from './chatTasks'
 
@@ -24,6 +25,8 @@ export function useChatTasks(sessionId: string | null, profile: string | undefin
     const asked = scopeRef.current
     if (!sid) return
     try {
+      await chatsOpened()
+      if (scopeRef.current !== asked) return
       const answer = parseChatTasks(await gateway.http('GET', chatTasksPath(sid, profile)))
       if (scopeRef.current !== asked) return
       const listed = answer.supported ? answer.tasks : []

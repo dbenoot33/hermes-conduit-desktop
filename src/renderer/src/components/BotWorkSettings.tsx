@@ -1,16 +1,19 @@
-import { useContext, useEffect, useMemo, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { t } from '@shared/i18n'
 import { gateway, shownHostHttp } from '../gateway'
 import { SummaryHost } from '../state/useStepSummaries'
 import { REASONING_LEVELS, type ModelProviderRow } from '../state/models'
 import { ModelChooser } from './ModelChooser'
 import { DecisionModelSettings } from './DecisionModelSettings'
-import { WORK, workPath } from '../state/work'
+import { retireTip } from '../state/tips'
+import { WORK, noteWorkLimits, workPath } from '../state/work'
+import { dashboardHost } from '../state/dashboardProfile'
 import {
   WATCH_BUDGET_LIMITS,
   WATCH_BUDGET_PRESETS,
   approvalsCaption,
   coordinationCaption,
+  helperUse,
   modelBody,
   workModelValue,
   withWorkModel,
@@ -37,6 +40,8 @@ interface Props {
   providers: ModelProviderRow[] | null
   /** The shown dashboard's address: pins work-settings reads and writes across a switch (issue 1312). */
   host?: string
+  /** The work panel's tip led here: Coordination is in view with its model list open. */
+  opensHelper?: boolean
 }
 
 /**
@@ -50,7 +55,9 @@ export function BotWorkSettings(props: Props) {
   return <WorkSettingsForm key={JSON.stringify([host, props.bot])} {...props} host={host} />
 }
 
-function WorkSettingsForm({ bot, botName, providers, host: pageHost }: Props) {
+function WorkSettingsForm({ bot, botName, providers, host: pageHost, opensHelper }: Props) {
+  const [helperFirst, setHelperFirst] = useState(!!opensHelper)
+  const coordinationRef = useRef<HTMLElement>(null)
   const http = useMemo(() => (pageHost ? shownHostHttp(pageHost) : gateway.http), [pageHost])
   const [settings, setSettings] = useState<WorkSettings | null>(null)
   const [missing, setMissing] = useState(false)
@@ -80,6 +87,13 @@ function WorkSettingsForm({ bot, botName, providers, host: pageHost }: Props) {
   useEffect(() => {
     void load()
   }, [bot])
+
+  // Its list is open: the tip is done, and Coordination turned off and on again later doesn't open it again.
+  const helperOpened = () => {
+    coordinationRef.current?.scrollIntoView({ block: 'start' })
+    setHelperFirst(false)
+    retireTip('helperModel')
+  }
 
   // A draft follows the host's pair again when that pair changes (a preset saved). Another bot or host is
   // another form, by its key.
@@ -121,6 +135,8 @@ function WorkSettingsForm({ bot, botName, providers, host: pageHost }: Props) {
       return false
     } finally {
       setSaving(false)
+      // Whatever came of it: one with no answer may have been saved.
+      if ('max_running' in change || 'policy' in change) noteWorkLimits(pageHost ?? dashboardHost(), bot)
     }
   }
 
@@ -145,6 +161,7 @@ function WorkSettingsForm({ bot, botName, providers, host: pageHost }: Props) {
     )
 
   const on = settings.policy !== 'off'
+  const use = helperUse(settings)
   const steps = quickStepsChoices(settings)
   const modelValue = workModelValue(settings.model)
   const watchBudget = settings.watchBudget
@@ -209,6 +226,7 @@ function WorkSettingsForm({ bot, botName, providers, host: pageHost }: Props) {
             <div className="pset-row">
               <span>{t('What It Does Itself')}</span>
               <Select
+                aria-label={t('What It Does Itself')}
                 className="language-select"
                 value={settings.policy}
                 disabled={saving}
@@ -227,6 +245,7 @@ function WorkSettingsForm({ bot, botName, providers, host: pageHost }: Props) {
                 <div className="pset-row">
                   <span>{t('Steps in One Turn')}</span>
                   <Select
+                    aria-label={t('Steps in One Turn')}
                     className="language-select"
                     value={settings.quickSteps}
                     disabled={saving}
@@ -250,6 +269,7 @@ function WorkSettingsForm({ bot, botName, providers, host: pageHost }: Props) {
             <div className="pset-row">
               <span>{t('Running at Once')}</span>
               <Select
+                aria-label={t('Running at Once')}
                 className="language-select"
                 value={settings.maxRunning}
                 disabled={saving}
@@ -263,7 +283,8 @@ function WorkSettingsForm({ bot, botName, providers, host: pageHost }: Props) {
               </Select>
             </div>
             <p className="meta">
-              {t('When this many are running, {agent} waits for one to finish or sends new work to one that’s already on it.', { agent: botName })}
+              {t('When this many are running, {agent} waits for one to finish or sends new work to one that’s already on it.', { agent: botName })}{' '}
+              {t('One waiting on its own background job counts too, since it carries on by itself.')}
             </p>
           </>
         ) : null}
@@ -283,7 +304,7 @@ function WorkSettingsForm({ bot, botName, providers, host: pageHost }: Props) {
           </label>
           <p className="meta">
             {t(
-              'You talk to each workstream directly, and workstreams tell each other what matters, so {bot} has less to pass on. TestFlight builds of CollaborativeIA on iPhone turn this on. Work that’s already running carries on either way.',
+              'You talk to each workstream directly, and workstreams tell each other what matters, so {bot} has less to pass on. CollaborativeIA turns this on unless you turn it off here. Work that’s already running carries on either way.',
               { bot: botName }
             )}
           </p>
@@ -291,11 +312,12 @@ function WorkSettingsForm({ bot, botName, providers, host: pageHost }: Props) {
       ) : null}
 
       {on && settings.coordination ? (
-        <section className="pset-section">
+        <section ref={coordinationRef} className="pset-section">
           <h2>{t('Coordination')}</h2>
           <div className="pset-row">
             <span>{t('Between Workstreams')}</span>
             <Select segments
+              aria-label={t('Between Workstreams')}
               value={settings.coordination}
               disabled={saving}
               onChange={picked => void save({ coordination: picked }, { coordination: picked as WorkSettings['coordination'] })}
@@ -306,9 +328,15 @@ function WorkSettingsForm({ bot, botName, providers, host: pageHost }: Props) {
             </Select>
           </div>
           <p className="meta">{coordinationCaption(settings.coordination, botName)}</p>
-          {settings.coordination === 'auto' && settings.decision ? (
+          {settings.decision && (settings.coordination === 'auto' || use === 'reads') ? (
             <DecisionModelSettings
+              key={settings.coordination}
               bot={bot}
+              botName={botName}
+              use={use ?? (settings.managedWork === false ? 'reads' : 'decides')}
+              modelOnly={settings.coordination !== 'auto'}
+              onOpened={helperFirst ? helperOpened : undefined}
+              onSaved={load}
               decision={settings.decision}
               providers={providers}
               http={http}
@@ -435,6 +463,7 @@ function WorkSettingsForm({ bot, botName, providers, host: pageHost }: Props) {
           <div className="pset-row">
             <span>{t('After a Restart')}</span>
             <Select segments
+              aria-label={t('After a Restart')}
               value={settings.afterRestart}
               disabled={saving}
               onChange={picked => void save({ after_restart: picked }, { afterRestart: picked as WorkSettings['afterRestart'] })}
@@ -447,6 +476,7 @@ function WorkSettingsForm({ bot, botName, providers, host: pageHost }: Props) {
           <div className="pset-row">
             <span>{t('Approvals in Workstreams')}</span>
             <Select segments
+              aria-label={t('Approvals in Workstreams')}
               value={settings.approvals}
               disabled={saving}
               onChange={picked => void save({ workstream_approvals: picked }, { approvals: picked as WorkSettings['approvals'] })}

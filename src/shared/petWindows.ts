@@ -91,10 +91,10 @@ export function anchoredBounds(was: Rect, size: { width: number; height: number 
   return keptOn({ x: Math.round(middle - width / 2), y: Math.round(bottom - height), width, height }, area)
 }
 
-/** Bounds moved wholly onto a work area (a pet dragged past a screen's edge, or saved on a display since unplugged). */
+/** Bounds moved wholly onto a work area (a pet dragged past a screen's edge, or saved on a display since unplugged). One taller than it keeps its foot on it, where the pet stands. */
 export function keptOn(bounds: Rect, area: Rect): Rect {
   const x = Math.min(Math.max(bounds.x, area.x), area.x + Math.max(0, area.width - bounds.width))
-  const y = Math.min(Math.max(bounds.y, area.y), area.y + Math.max(0, area.height - bounds.height))
+  const y = Math.min(Math.max(bounds.y, area.y), area.y + area.height - bounds.height)
   return { ...bounds, x: Math.round(x), y: Math.round(y) }
 }
 

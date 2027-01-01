@@ -14,6 +14,7 @@ declare global {
     wakeHost: {
       modelUrl(): Promise<string>
       onPhrases(listener: (phrases: string[]) => void): () => void
+      onFinish(listener: () => void): void
       report(report: Report): void
     }
   }
@@ -21,6 +22,8 @@ declare global {
 
 /** After a phrase is heard, the same words aren't heard again for a moment. */
 const QUIET_MS = 3000
+/** One audio buffer (4096 samples) at 44.1 kHz, and a little. */
+const TAIL_MS = 120
 
 let phrases: string[] = []
 window.wakeHost.onPhrases(next => {
@@ -31,6 +34,7 @@ async function start() {
   // One address per download (issue 1462): the engine unpacks the model into a folder named after it, once, and
   // reads every folder it finds into memory, so any other folder goes first.
   const classic = location.hash === '#classic'
+  const command = location.hash === '#command'
   const url = await window.wakeHost.modelUrl()
   await pruneWakeModelCopies(wakeModelFolder(url)).catch(() => undefined)
   const model = await createModel(url, -1)
@@ -46,7 +50,32 @@ async function start() {
     recognizer.retrieveFinalResult()
     window.wakeHost.report({ kind: 'heard', index })
   }
-  if (classic) {
+  let finish: (() => void) | null = null
+  if (command) {
+    // Voice Control: everything said until it's told to finish, pauses included. The microphone closes first, then the
+    // engine's last words come as one more result, empty when there were none.
+    const heard: string[] = []
+    let ending = false
+    let finished = false
+    recognizer.on('result', message => {
+      const text = (message as { result: { text: string } }).result.text.trim()
+      if (text) heard.push(text)
+      if (!ending || finished) return
+      finished = true
+      window.wakeHost.report({ kind: 'words', text: heard.join(' ') })
+    })
+    const track = stream.getAudioTracks()[0]
+    track?.addEventListener('ended', () => !ending && window.wakeHost.report({ kind: 'failed', error: '' }))
+    finish = () => {
+      if (ending) return
+      // The buffer being filled holds the end of the last word.
+      setTimeout(() => {
+        ending = true
+        stream.getTracks().forEach(t => t.stop())
+        recognizer.retrieveFinalResult()
+      }, TAIL_MS)
+    }
+  } else if (classic) {
     // One endpointed utterance only. Never match wake phrases or send partial words.
     let finished = false
     recognizer.on('result', message => {
@@ -76,6 +105,7 @@ async function start() {
   source.connect(processor)
   processor.connect(silent)
   silent.connect(context.destination)
+  if (finish) window.wakeHost.onFinish(finish)
   window.wakeHost.report({ kind: 'listening' })
 }
 

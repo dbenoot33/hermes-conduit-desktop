@@ -17,6 +17,7 @@ import {
   type SetupResult
 } from '../state/roomSetup'
 import { usePageDialogs } from '../state/dialogs'
+import { ScopeLabel } from './SettingsScope'
 
 interface Outcome {
   text: string
@@ -303,6 +304,7 @@ export function RoomSetupSection({ host, profile, profileName, conduitProfile, s
   return (
     <section className="pset-section">
       <h2>{setup ? profileName : t('This Hermes')}</h2>
+      {setup ? null : <ScopeLabel scope="profile" name={profileName} />}
       {shown ? content(shown) : loadError ? null : <p className="meta">{t('Loading…')}</p>}
       {loadError ? (
         <>

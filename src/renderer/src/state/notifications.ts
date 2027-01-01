@@ -6,13 +6,16 @@
 import type { OpenChatRequest, PendingRequest } from '../../../shared/ipc'
 import { inputPromptView } from './inputPrompts'
 import { approvalView, clarifyQuestions } from './needsYou'
+import { replyLine } from './replyLine'
 import { silenceShown } from './silence'
 import { cleanTitle, plainLine } from './text'
 import { t } from '../../../shared/i18n'
 import { loadNotificationSound, playNotificationSound, withNotificationSound } from './notificationSound'
 import { SystemNotification } from './systemNotification'
+import { BOT_CHAT_TITLE } from './botChatTitle'
 
 export { plainLine }
+export { BOT_CHAT_TITLE }
 
 export interface ChatRef {
   storedId: string | null
@@ -111,17 +114,18 @@ export function setNotificationsEnabled(on: boolean): void {
   }
 }
 
-/** Hermes' title for every bot's Bot Chat, in every language. */
-export const BOT_CHAT_TITLE = 'Agent Chat'
+/** Hermes' name for a workstream's chat ends in a code that keeps two of one name apart ("Login bug · 6e69f0b9322f"). */
+export const CHAT_CODE = / · [0-9a-f]{12}$/
 
 /**
- * A chat's title for its notifications: the list's "Untitled chat" label, a
+ * A chat's title for its notifications, without a workstream's code: the list's "Untitled chat" label, a
  * window's "Chat" and Hermes' "Bot Chat" (the same for every bot) are no title,
  * so the bot's name stands in. Only notifications read it this way; reopening a
  * chat keeps the label it had.
  */
 export function untitledAsNone(title: string | undefined): string | undefined {
-  return title && title !== t('Untitled chat') && title !== t('Chat') && title.trim() !== BOT_CHAT_TITLE ? title : undefined
+  const named = title?.replace(CHAT_CODE, '')
+  return named && named !== t('Untitled chat') && named !== t('Chat') && named.trim() !== BOT_CHAT_TITLE ? named : undefined
 }
 
 /** The most of a title kept before the bot's name, so the name isn't what the system cuts. */
@@ -138,29 +142,44 @@ export function namedByBot(title: string, bot: string | undefined): string {
   return `${title.length > MAX_BEFORE_BOT ? `${title.slice(0, MAX_BEFORE_BOT - 1).trimEnd()}…` : title} · ${name}`
 }
 
+const payloadOf = (payload: unknown) => (payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {})
+
+/** The reply a turn ended with, or the one it streamed last (`streamed`, from TurnReplies) when its end carries none. */
+function replyOf(p: Record<string, unknown>, streamed: string): string {
+  const final = typeof p.text === 'string' ? p.text : typeof p.rendered === 'string' ? p.rendered : ''
+  return silenceShown(final.trim() ? final : streamed).trim()
+}
+
 /**
- * A finished turn's notification, or none: a stop needs no telling, and nor
- * does a reply that is only one of Hermes' silence markers ([SILENT],
- * NO_REPLY, ...), as the plugin's push sends none (events.is_silent_response).
- * A Bot Chat's turn ends with no text when Hermes streamed its reply, so the
- * reply streamed last (`streamed`, from TurnReplies) stands in. It's titled by
- * the chat and the bot that answered, or by the bot alone in its Bot Chat and an untitled
- * chat, as the phone's reply push is, never a line that says only that a reply came.
+ * Whether a finished turn has anything to tell: a failure, or a reply. A stop needs no telling, nor does a reply that is
+ * only one of Hermes' silence markers ([SILENT], NO_REPLY, ...), as the plugin's push sends none
+ * (events.is_silent_response). And a turn that ended with no words, none streamed either, replied nothing: a hidden or
+ * muted one, or one whose end only settles a bubble (tui_gateway/owner_forward.py). It said "Hermes: Replied."
+ */
+export function turnTells(payload: unknown, streamed = ''): boolean {
+  const p = payloadOf(payload)
+  return p.status !== 'interrupted' && (p.status === 'error' || !!replyOf(p, streamed))
+}
+
+/** Why a turn failed: Hermes' reason, or the account of it the session authority writes as the turn's text. */
+function failureOf(p: Record<string, unknown>): string {
+  const said = [p.error, p.partial === true ? '' : p.text].map(text => (typeof text === 'string' ? plainLine(text) : ''))
+  return said.find(Boolean) ?? t('The turn failed.')
+}
+
+/**
+ * A finished turn's notification, or none when it has nothing to tell (turnTells). It's titled by the chat and the bot
+ * that answered, or by the bot alone in its Bot Chat and an untitled chat, as the phone's reply push is. A reply with
+ * no words to show (a rule, an empty picture) says only that one came, and only for a chat it can name.
  */
 export function turnNotification(sessionId: string, payload: unknown, chat: ChatRef | undefined, streamed = ''): NotificationSpec | null {
-  const p = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
-  if (p.status === 'interrupted') return null
+  if (!turnTells(payload, streamed)) return null
+  const p = payloadOf(payload)
   const title = namedByBot(untitledAsNone(chat?.title) || chat?.bot || 'Hermes', chat?.bot)
   const tag = `turn-${sessionId}`
-  if (p.status === 'error') {
-    const reason = typeof p.error === 'string' ? p.error : t('The turn failed.')
-    return { title, body: plainLine(reason), tag }
-  }
-  const final = typeof p.text === 'string' ? p.text : typeof p.rendered === 'string' ? p.rendered : ''
-  const reply = final.trim() ? final : streamed
-  const shown = silenceShown(reply)
-  if (reply.trim() && !shown.trim()) return null
-  return { title, body: plainLine(shown) || t('Replied.'), tag }
+  if (p.status === 'error') return { title, body: failureOf(p), tag }
+  const body = replyLine(replyOf(p, streamed)) || (chat ? t('Replied.') : '')
+  return body ? { title, body, tag } : null
 }
 
 /**
@@ -187,6 +206,14 @@ export interface TurnEnd {
   startedAt: number | null
 }
 
+interface StreamedReply {
+  text: string
+  open: boolean
+  startedAt: number | null
+  /** Events were lost inside this reply: what's left of it is no reply to show, and the next one is whole again. */
+  broken?: boolean
+}
+
 /**
  * The reply each chat's turn streamed last, for a turn that ends with no text
  * of its own, and when the turn started. A tool, reasoning, a reply sent whole
@@ -194,32 +221,40 @@ export interface TurnEnd {
  * new one, as the chat shows it.
  */
 export class TurnReplies {
-  private replies = new Map<string, { text: string; open: boolean; startedAt: number | null }>()
+  private replies = new Map<string, StreamedReply>()
+
+  private cut = (reply: StreamedReply): StreamedReply => ({ text: '', open: true, startedAt: reply.startedAt, broken: true })
+
+  /** The connection dropped: what its chats say until it's back is never heard. */
+  disconnected(): void {
+    for (const [sid, reply] of this.replies) this.replies.set(sid, this.cut(reply))
+  }
 
   /** Takes one gateway event; on `message.complete` it hands back that turn's end and forgets it, else null. */
   note(event: { type: string; session_id?: string; payload?: unknown }, now = Date.now()): TurnEnd | null {
     const sid = event.session_id
     if (!sid) return null
-    const p = event.payload && typeof event.payload === 'object' ? (event.payload as Record<string, unknown>) : {}
+    const p = payloadOf(event.payload)
+    const reply = this.replies.get(sid)
     if (event.type === 'message.complete') {
-      const reply = this.replies.get(sid)
       this.replies.delete(sid)
       return { streamed: reply?.text ?? '', startedAt: reply?.startedAt ?? null }
     }
-    const reply = this.replies.get(sid)
+    const current = reply ?? { text: '', open: false, startedAt: null }
+    const closed = { text: current.text, open: false, startedAt: current.startedAt }
     if (event.type === 'message.start') {
       this.replies.set(sid, { text: '', open: false, startedAt: now })
+    } else if (event.type === 'session.replay_gap') {
+      this.replies.set(sid, this.cut(current))
     } else if (event.type === 'message.delta') {
-      const current = reply ?? { text: '', open: false, startedAt: null }
-      if (typeof p.text === 'string' && p.text) this.replies.set(sid, { ...current, text: current.open ? current.text + p.text : p.text, open: true })
-      else if (p.text === null) this.replies.set(sid, { ...current, open: false })
+      if (typeof p.text === 'string' && p.text && !current.broken) this.replies.set(sid, { ...closed, text: current.open ? current.text + p.text : p.text, open: true })
+      else if (p.text === null) this.replies.set(sid, closed)
     } else if (event.type === 'message.interim') {
       // A reply sent whole between tools: the chat draws it unless its deltas came already.
-      const current = reply ?? { text: '', open: false, startedAt: null }
       const whole = typeof p.text === 'string' && p.text.trim() && p.already_streamed !== true
-      this.replies.set(sid, { ...current, text: whole ? (p.text as string) : current.text, open: false })
+      this.replies.set(sid, whole ? { ...closed, text: p.text as string } : closed)
     } else if ((event.type.startsWith('tool.') || event.type === 'reasoning.delta') && reply) {
-      this.replies.set(sid, { ...reply, open: false })
+      this.replies.set(sid, closed)
     }
     return null
   }

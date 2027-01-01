@@ -13,7 +13,8 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { availableParallelism } from 'node:os'
-import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { Writable } from 'node:stream'
 import { STRIP_H, STRIP_W, type EncoderPreference, type Param, type VideoEncoder, type VideoEncoding } from '../../shared/studio'
@@ -234,6 +235,17 @@ export async function probeRate(tools: Tools, file: string): Promise<number | nu
   return r > 0 && r < 1000 ? Math.round(r * 1e6) / 1e6 : null
 }
 
+/** How many frames a second a video really holds, on average (a variable-rate one's too), or null when FFprobe can't tell. */
+async function averageRate(tools: Tools, file: string): Promise<number | null> {
+  try {
+    const out = String(await capture(tools.ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=avg_frame_rate', '-of', 'csv=p=0', file])).trim()
+    const [n, d] = out.split('/').map(Number)
+    return n > 0 && d > 0 ? n / d : null
+  } catch {
+    return null
+  }
+}
+
 /** The version line of a tool, or null when it doesn't run. */
 export async function toolVersion(cmd: string): Promise<string | null> {
   try {
@@ -298,26 +310,64 @@ const fit = (w: number, h: number) => `scale=${w}:${h}:force_original_aspect_rat
  * long in a 30 fps Cut), so a second on the Stage is a second on the Cut; at
  * the clip's own rate every frame is kept as it is.
  */
-export async function conform(tools: Tools, src: string, out: string, size: { w: number; h: number }, fps: number, full = false, enc?: VideoEncoder): Promise<number> {
-  return (await conformVideo(tools, src, out, size, fps, full, enc)).frames
+export async function conform(tools: Tools, src: string, out: string, size: { w: number; h: number }, fps: number, full = false, enc?: VideoEncoder, until?: number): Promise<number> {
+  return (await conformVideo(tools, src, out, size, fps, full, enc, until)).frames
+}
+
+/**
+ * The filters a clip is conformed with. The rate filter picks frames by their time and never touches a picture, so
+ * either order gives the same frames: it goes wherever fewer frames are left to scale. A 100 fps clip in a 30 fps Cut
+ * drops its extra frames first (half the work, #2680); a slower clip is scaled before its frames are repeated.
+ */
+export function conformFilter(w: number, h: number, fps: number, sourceRate: number | null): string {
+  const rate = `fps=${rateArg(fps)}`
+  return sourceRate !== null && sourceRate > fps ? `${rate},${fit(w, h)}` : `${fit(w, h)},${rate}`
 }
 
 /**
  * Like conform, and says which encoder made the file: `enc` pinned at the start of the run, or x264 when the hardware
- * run fell back to CPU.
+ * run fell back to CPU. `until` stops after that many of its frames, for an export that uses no more of the clip.
  */
-export async function conformVideo(tools: Tools, src: string, out: string, size: { w: number; h: number }, fps: number, full = false, enc = videoEncoder(tools)): Promise<{ frames: number; encoder: VideoEncoder }> {
+export async function conformVideo(tools: Tools, src: string, out: string, size: { w: number; h: number }, fps: number, full = false, enc = videoEncoder(tools), until?: number): Promise<{ frames: number; encoder: VideoEncoder }> {
   const p = previewSize(size, full)
   const tmp = out + '.part.mp4'
+  const vf = conformFilter(p.w, p.h, fps, await averageRate(tools, src))
   let used: VideoEncoder
   try {
-    used = await ffVideo(tools, e => ['-i', src, '-map', '0:v:0', '-vf', `${fit(p.w, p.h)},fps=${rateArg(fps)}`, ...encodeArgs(fps, e), '-an', '-movflags', '+faststart', tmp], enc)
+    const args = (e: VideoEncoder) => ['-i', src, '-map', '0:v:0', '-vf', vf, ...encodeArgs(fps, e), ...(until ? ['-frames:v', String(until)] : []), '-an', '-movflags', '+faststart', tmp]
+    // A card that encodes also decodes: the same pictures for about a tenth of the CPU's work (#2680, measured on
+    // NVENC). They are scaled here all the same, since the card scales to other pixels. FFmpeg itself decodes on the
+    // CPU what the card can't; a run that fails for any other reason goes again without the card's decoder, so the
+    // encoder is only blamed for what it did.
+    const onCard = enc === HARDWARE_ENCODER && (await ff(tools, ['-hwaccel', 'cuda', ...args(enc)]).then(() => true, () => false))
+    used = onCard ? enc : await ffVideo(tools, args, enc)
     renameSync(tmp, out)
   } catch (e) {
     rmSync(tmp, { force: true })
     throw e
   }
   return { frames: await probeFrames(tools, out), encoder: used }
+}
+
+/**
+ * The file `from` under a second name: a hard link, which takes no time or room, or a copy where the disk has none.
+ * Studio never writes into a finished render, it replaces it, so removing or remaking either name leaves the other.
+ */
+export async function sameFile(from: string, to: string): Promise<void> {
+  try {
+    linkSync(from, to)
+    return
+  } catch {
+    /* another disk, or one without hard links (exFAT) */
+  }
+  const tmp = to + '.part.mp4'
+  try {
+    await copyFile(from, tmp)
+    renameSync(tmp, to)
+  } catch (e) {
+    rmSync(tmp, { force: true })
+    throw e
+  }
 }
 
 /** Pictures of a clip at exact times (seconds), at the production's frame size, a region outlined in red. */

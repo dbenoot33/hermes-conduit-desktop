@@ -6,6 +6,8 @@
  */
 import { useSyncExternalStore } from 'react'
 import type { GuestOwner, GuestTurnEvent, GuestTurnRow } from '../../../shared/guestTypes'
+import { GUEST_CHAT_REFRESH_EVENT } from '../../../shared/guestReminders'
+import { keepWordsOnlyFor } from './guestUnsent'
 
 /** Settings > Multiplayer > Shared with you: the guest app over the full app (App.tsx listens). */
 export const OPEN_GUEST_APP_EVENT = 'conduit:open-guest-app'
@@ -40,6 +42,11 @@ class GuestState {
     this.started = true
     window.conduit.guest.onTurn((event) => this.take(event))
     window.conduit.guest.onOwners(() => void this.refresh())
+    // A reminder written into a chat that is open: refresh that chat's page (GuestChat listens).
+    window.conduit.guest.onReminder?.((event) => {
+      const chat = event?.reminder?.chat
+      if (chat) window.dispatchEvent?.(new CustomEvent(GUEST_CHAT_REFRESH_EVENT, { detail: { owner: event.owner, chat } }))
+    })
     void this.refresh()
   }
 
@@ -55,6 +62,7 @@ class GuestState {
       this.hydrated.delete(owner)
       this.gone.delete(owner)
     }
+    keepWordsOnlyFor(this.owners)
     this.notify()
   }
 
@@ -110,5 +118,5 @@ export function useGuestOwners(): GuestOwner[] | null {
 
 /** The turns this computer is placing for one owner, by turn id. */
 export function useGuestTurns(owner: string): Map<string, GuestTurnEntry> {
-  return useSyncExternalStore(guestState.subscribe, () => guestState.turnsOf(owner))
+  return useSyncExternalStore(guestState.subscribe, () => guestState.turnsOf(owner), () => EMPTY)
 }

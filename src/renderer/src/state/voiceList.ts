@@ -11,6 +11,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { gateway } from '../gateway'
+import { chatsOpened } from './chatOpens'
 import { t } from '../../../shared/i18n'
 import type { ChatRow } from './chats'
 /** The plugin's voice tags (voiceCalls.ts reads its chat_calls too); kept here so voiceJobs.ts can tag without importing the live calls. */
@@ -174,6 +175,8 @@ export function useVoiceList(connected: boolean, profiles: string[], revision: s
     if (!connected || !key) return
     let live = true
     const read = async () => {
+      await chatsOpened()
+      if (!live) return
       last.current = Date.now()
       const tags = new Map<string, Map<string, VoiceTag>>()
       const callChats = new Map<string, Set<string>>()

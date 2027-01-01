@@ -1,8 +1,8 @@
 /**
  * Conduit's keyboard shortcuts, after the phone's catalog: ⌘N New Chat, ⌘F
  * Search, ⌘⇧N New Window, ⌘. Stop, ⌘, Settings, ⌘1 to ⌘7 the sections, ⌘+ ⌘− ⌘0 (and Ctrl with the scroll wheel) the chat's
- * text size, ⌘\ the chat list, ⌘B the workbench, ⌘⇧B the side panel, ⌘⇧R Record (⌘↩ while recording sends the voice message)
- * and ⌘/ or ⌘K this list. The Mac's menu bar holds them there; Windows
+ * text size, ⌘\ the chat list, ⌘B the workbench, ⌘⇧B the side panel, ⌘⇧R Record (⌘↩ while recording sends the voice message),
+ * ⌘K the command palette and ⌘/ this list. The Mac's menu bar holds them there; Windows
  * has no menu bar, so the window reads Ctrl and the same key.
  */
 import { readEnterSends, sendKeyGlyphs } from './returnKey'
@@ -24,8 +24,8 @@ const KEYS: Partial<Record<MenuAction, string[]>> = {
   'text-bigger': ['+', '='],
   'text-smaller': ['-', '_'],
   'text-normal': ['0'],
-  // ⌘K too, the key many apps open their commands with (issue 1173); ⌘/ is the one shown.
-  shortcuts: ['/', '?', 'k'],
+  shortcuts: ['/', '?'],
+  palette: ['k'],
   'toggle-sidebar': ['\\'],
   'toggle-workbench': ['b'],
   'go-1': ['1'],
@@ -159,7 +159,8 @@ export function shortcutGroups(
   sections: readonly GoTo[] = GO_TO,
   quickAsk?: string | null,
   liveCall?: string | null,
-  liveCallHere?: string | null
+  liveCallHere?: string | null,
+  voiceControl?: string | null
 ): { title: string; rows: ShortcutRow[] }[] {
   const row = (title: string, action: MenuAction): ShortcutRow => ({ title, keys: [glyphs(action, mac)] })
   return [
@@ -187,7 +188,8 @@ export function shortcutGroups(
         // From anywhere, with the keys Settings holds; each left out while it's off or another app has its keys.
         ...(quickAsk ? [{ title: t('Quick Ask'), keys: [quickAsk] }] : []),
         ...(liveCall ? [{ title: t('Start Live Call'), keys: [liveCall] }] : []),
-        ...(liveCallHere ? [{ title: t('Call in This Chat'), keys: [liveCallHere] }] : [])
+        ...(liveCallHere ? [{ title: t('Call in This Chat'), keys: [liveCallHere] }] : []),
+        ...(voiceControl ? [{ title: t('Voice Control'), keys: [voiceControl] }] : [])
       ]
     },
     {
@@ -205,7 +207,7 @@ export function shortcutGroups(
         { title: t('Zoom the chat text with the wheel'), keys: ['Ctrl+Scroll'] }
       ]
     },
-    { title: '', rows: [{ title: t('Keyboard Shortcuts'), keys: [glyphs('shortcuts', mac), keyGlyph(KEYS.shortcuts!.at(-1)!, mac)] }] }
+    { title: '', rows: [row(t('Command Palette'), 'palette'), row(t('Keyboard Shortcuts'), 'shortcuts')] }
   ]
 }
 

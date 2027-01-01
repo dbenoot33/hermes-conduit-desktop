@@ -11,7 +11,10 @@ import { pictureHost, refused } from '../state/gatewayPictures'
 import { notePage, pageCacheKey, prunePages, rememberedPage, type PageCache } from '../state/pagePreviewCache'
 import { usePageTheme } from '../state/pageTheme'
 import { themedPageUrl } from '@shared/pageTheme'
-import type { PageStorage } from '../state/livePages'
+import type { OpenRefusal, PageStorage } from '../state/livePages'
+
+/** Opens a file for a Live Page that asked; null once it's open, else why not. */
+export type OpenPageFile = (path: unknown) => Promise<OpenRefusal | null>
 
 const PLACEHOLDER = 280
 const MIN_HEIGHT = 60
@@ -100,29 +103,36 @@ async function readPage(path: string, profile?: string): Promise<{ url: string |
  * draws it again, except when presenting (which would lose the current slide): that frame keeps
  * the look it opened with, for as long as it's mounted. It's read as given at the mount, so a view that starts
  * presenting mounts a frame of its own (a new key) rather than turning it on. `storage`: a Live Page's own data (LivePages), asked for by the `window.hermes.storage` its
- * address was given; each call is answered to this frame alone.
+ * address was given; each call is answered to this frame alone. `onOpenFile`: its `window.hermes.openFile`, asked
+ * only while the browser says the user has just clicked or pressed a key in this frame. `light`: the look the
+ * caller shows it in (a review option preview picked light or dark), or the app's own when left out.
  */
 export function PageFrame({
   url,
   title,
   height,
   inline = false,
+  light,
   onHeight,
   onEscape,
   storage,
+  onOpenFile,
   presenting = false
 }: {
   url: string
   title: string
   height?: number
   inline?: boolean
+  light?: boolean
   onHeight?: (height: number) => void
   onEscape?: () => void
   storage?: PageStorage
+  onOpenFile?: OpenPageFile
   presenting?: boolean
 }) {
   const frame = useRef<HTMLIFrameElement>(null)
-  const theme = usePageTheme()
+  const appTheme = usePageTheme()
+  const theme = light === undefined || !appTheme ? appTheme : { ...appTheme, light }
   // Updating the framed address reloads its script; an active deck must keep its slide.
   const [initialTheme] = useState(theme)
   // Only an explicit Present slides hands the keyboard to the sandbox. A later load or
@@ -142,9 +152,15 @@ export function PageFrame({
       const call = data?.conduitPageStorage as { id?: unknown } | null | undefined
       if (storage && call && typeof call === 'object' && typeof call.id === 'number') {
         const id = call.id
+        const { op, value } = call as { op?: unknown; value?: unknown }
+        // The browser's own word on the frame that sent it: the page can't set it, nor borrow a click elsewhere in Conduit.
+        const clicked = (event as MessageEvent & { userActivation?: { isActive: boolean } | null }).userActivation?.isActive === true
+        const answered =
+          op !== 'openFile'
+            ? storage.answer(call)
+            : (onOpenFile && clicked ? onOpenFile(value) : Promise.resolve(onOpenFile ? 'not_allowed' : 'unavailable')).then(error => (error ? { ok: false, error } : { ok: true, value: null }))
         // The page's origin is opaque (a sandboxed frame), so the answer is addressed to its window, not an origin.
-        void storage
-          .answer(call)
+        void answered
           .then(answer => from.postMessage({ conduitPageStorageReply: { id, ...answer } }, '*'))
           // The frame went while its call was answered: nobody is left to tell.
           .catch(() => undefined)
@@ -152,7 +168,7 @@ export function PageFrame({
     }
     window.addEventListener('message', listen)
     return () => window.removeEventListener('message', listen)
-  }, [onHeight, onEscape, storage])
+  }, [onHeight, onEscape, storage, onOpenFile])
   return (
     <iframe
       ref={frame}
@@ -224,9 +240,13 @@ export function ReplyPage({ html, ready }: { html: string; ready: boolean }) {
   return <PageCard url={url} name={t('Page')} title={t('Page')} />
 }
 
-/** A page over the whole window, with its name, the buttons its caller gives it and Done; Escape closes it. */
-export function PageFull({ live, url, name, onClose, children, storage, note, presenting }: { live?: boolean; url: string | undefined; name: string; onClose: () => void; children?: ReactNode; storage?: PageStorage; note?: ReactNode; presenting?: boolean }) {
+/**
+ * A page over the whole window, with its name, the buttons its caller gives it and Done; Escape closes it, unless
+ * it's `covered` by something of its own, which takes the key.
+ */
+export function PageFull({ live, url, name, onClose, children, storage, onOpenFile, covered = false, note, presenting, light }: { live?: boolean; url: string | undefined; name: string; onClose: () => void; children?: ReactNode; storage?: PageStorage; onOpenFile?: OpenPageFile; covered?: boolean; note?: ReactNode; presenting?: boolean; light?: boolean }) {
   useEffect(() => {
+    if (covered) return
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !inSelectMenu(event)) {
         event.preventDefault()
@@ -236,10 +256,10 @@ export function PageFull({ live, url, name, onClose, children, storage, note, pr
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [onClose])
+  }, [onClose, covered])
   return (
     <OverWindow>
-      <div className="page-full" data-live={live || undefined} role="dialog" aria-label={name}>
+      <div className="page-full" data-live={live || undefined} role="dialog" aria-modal="true" aria-label={name} tabIndex={-1}>
         <div className="page-full-head">
           <span className="page-preview-name">{name}</span>
           {children}
@@ -248,7 +268,7 @@ export function PageFull({ live, url, name, onClose, children, storage, note, pr
           </button>
         </div>
         {note}
-        {url ? <PageFrame url={url} title={name} onEscape={onClose} storage={storage} presenting={presenting} /> : note ? null : <div className="page-frame page-frame-loading" />}
+        {url ? <PageFrame url={url} title={name} onEscape={covered ? undefined : onClose} storage={storage} onOpenFile={onOpenFile} presenting={presenting} light={light} /> : note ? null : <div className="page-frame page-frame-loading" />}
       </div>
     </OverWindow>
   )
@@ -265,6 +285,7 @@ export function PageCard({
   title,
   browser,
   storage,
+  onOpenFile,
   full: fullView
 }: {
   url: string | undefined
@@ -272,6 +293,7 @@ export function PageCard({
   title: string
   browser?: () => void
   storage?: PageStorage
+  onOpenFile?: OpenPageFile
   full?: (close: () => void) => ReactNode
 }) {
   const [height, setHeight] = useState(PLACEHOLDER)
@@ -294,6 +316,7 @@ export function PageCard({
           height={height}
           inline
           storage={storage}
+          onOpenFile={onOpenFile}
           onHeight={reported => {
             setCut(reported > MAX_HEIGHT)
             setHeight(Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, Math.ceil(reported))))

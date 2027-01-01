@@ -8,6 +8,8 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { gateway } from '../gateway'
+import { chatsOpened } from './chatOpens'
+import { dashboardHost } from './dashboardProfile'
 
 export type LiveState = 'working' | 'waiting'
 
@@ -36,6 +38,29 @@ export const nextStep = (step: number, busy: boolean) => (busy ? 0 : Math.min(st
 
 const sameStates = (a: Map<string, LiveState>, b: Map<string, LiveState>) => a.size === b.size && [...a].every(([id, state]) => b.get(id) === state)
 
+/** How long after it's asked a registry read still answers another that comes: past it, a turn may have ended since. */
+const SAME_READ_MS = 100
+const asking = new Map<string, { at: number; answer: Promise<unknown> }>()
+
+/**
+ * One profile's registry (`session.active_list`), null when it can't be read. The chat list and the bots' own
+ * marks both poll it, on the same pace and the same nudges: asked together, one read answers both.
+ */
+function activeList(name: string): Promise<unknown> {
+  const profile = name && name !== 'default' ? name : ''
+  const key = `${dashboardHost()}\n${profile}`
+  const now = performance.now()
+  const asked = asking.get(key)
+  if (asked && now - asked.at < SAME_READ_MS) return asked.answer
+  const answer = gateway.rpc('session.active_list', profile ? { profile } : {}).then(
+    r => r,
+    () => null
+  )
+  asking.set(key, { at: now, answer })
+  void answer.then(() => asking.get(key)?.answer === answer && asking.delete(key))
+  return answer
+}
+
 /**
  * The registry for `profiles` (the profile shown, or every profile the list
  * holds), one read each, while `active`. `nudge` changing (a turn ended,
@@ -59,14 +84,9 @@ export function useLiveStatus(active: boolean, profiles: readonly string[], nudg
       if (!document.hidden) {
         const next = new Map<string, LiveState>()
         const names = profileKey ? profileKey.split('\n') : ['']
-        const answers = await Promise.all(
-          names.map(name =>
-            gateway.rpc('session.active_list', name && name !== 'default' ? { profile: name } : {}).then(
-              r => r,
-              () => null
-            )
-          )
-        )
+        await chatsOpened()
+        if (!live) return
+        const answers = await Promise.all(names.map(activeList))
         if (!live) return
         for (const answer of answers) liveStates(answer, next)
         setStates(current => (sameStates(current, next) ? current : next))
@@ -200,10 +220,10 @@ export function useAnsweringBots(
     let last: ReadonlyMap<string, string | null> = shown.current
     const read = async () => {
       if (!document.hidden || hiddenToo) {
+        await chatsOpened()
+        if (!live) return
         const all = registriesToRead(profileKey.split('\n'), legacy)
-        const answers = await Promise.all(
-          all.map(name => gateway.rpc('session.active_list', name !== 'default' ? { profile: name } : {}).then(r => r, () => null))
-        )
+        const answers = await Promise.all(all.map(activeList))
         if (!live) return
         legacy = stillLegacy(legacy, answers)
         const busy = all.flatMap((name, i) => {

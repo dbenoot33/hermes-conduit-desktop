@@ -5,8 +5,9 @@
  * so its menu says Stop. Each reading keeps a trace of how it went
  * (Settings > Last Read Aloud), without the reply's words.
  */
-import { useSyncExternalStore } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { startReadingTrace, type CallTrace } from './callTrace'
+import { withoutDrawnCards } from './media'
 import { speak, spokenText } from './voice'
 import { speechOutput } from './speechOutput'
 import { speakHere } from './speechServerSpeech'
@@ -23,7 +24,8 @@ function subscribe(listener: () => void) {
 
 /** The message being read or fetched, by its key. */
 export function useReadingKey(): string | null {
-  return useSyncExternalStore(subscribe, () => playing?.key ?? null)
+  const now = () => playing?.key ?? null
+  return useSyncExternalStore(subscribe, now, now)
 }
 
 export function stopReading() {
@@ -34,6 +36,11 @@ export function stopReading() {
   playing?.stop?.()
   playing = null
   tell()
+}
+
+/** Stops the reading of `key` if it's the one playing, for a page that takes its Stop away with it. */
+export function stopReadingOf(key: string) {
+  if (playing?.key === key) stopReading()
 }
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`
@@ -118,6 +125,30 @@ export async function readAloud(key: string, text: string, profile?: string): Pr
       tell()
     }
     throw e
+  }
+}
+
+/**
+ * What Read Aloud says of a report (an Inbox feed's, a scheduled job's card): its title, then its text, without the
+ * files it delivered. A feed report's links are for clicking, so they aren't part of it.
+ */
+export function reportSpoken(title: string, body: string): string {
+  return [title.trim(), withoutDrawnCards(body).trim()].filter(Boolean).join('\n\n')
+}
+
+/** A Read Aloud button's state for one text: whether it's being read, the click that starts or stops it, and why the last try failed. */
+export function useReadAloud(key: string, text: () => string, profile?: string): { reading: boolean; onToggle: () => void; problem: string | null } {
+  const reading = useReadingKey() === key
+  // Kept with the text it was about, so another one shown in its place doesn't say it.
+  const [problem, setProblem] = useState<{ key: string; message: string } | null>(null)
+  return {
+    reading,
+    onToggle: () => {
+      setProblem(null)
+      if (reading) return stopReading()
+      readAloud(key, text(), profile).catch(e => setProblem({ key, message: e instanceof Error ? e.message : String(e) }))
+    },
+    problem: problem && problem.key === key ? problem.message : null
   }
 }
 

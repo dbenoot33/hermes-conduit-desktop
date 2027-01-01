@@ -4,7 +4,7 @@ import { browserKey, type BrowserAwayTask } from '../src/shared/sharedBrowser'
 
 // Desktop issue 2007: a bot in the middle of a browser task goes on in its own tab when the user opens another chat.
 
-const fake = vi.hoisted(() => ({ browser: null as null | Record<string, ReturnType<typeof vi.fn>>, windows: new Map<number, unknown>() }))
+const fake = vi.hoisted(() => ({ deps: null as null | { onState(state: unknown): void }, browser: null as null | Record<string, ReturnType<typeof vi.fn>>, windows: new Map<number, unknown>() }))
 const handlers = new Map<string, (...args: never[]) => unknown>()
 const sent: { to: number; channel: string; payload: unknown }[] = []
 
@@ -50,7 +50,8 @@ vi.mock('../src/main/sharedBrowser', () => ({
     setAsking = vi.fn()
     closeAll = vi.fn()
     focusRequests: unknown
-    constructor() {
+    constructor(deps: { onState(state: unknown): void }) {
+      fake.deps = deps
       fake.browser = this as unknown as Record<string, ReturnType<typeof vi.fn>>
     }
   }
@@ -69,6 +70,7 @@ const MAIN = 1
 const CHAT_WINDOW = 2
 const pausedKeys = new Set<string>()
 const idleKeys = new Set<string>()
+const deadPages = new Set<number>()
 
 const pages = new Map<number, { id: number; once: ReturnType<typeof vi.fn> }>()
 const pageOf = (id: number) => {
@@ -96,11 +98,20 @@ beforeEach(() => {
   pages.clear()
   pausedKeys.clear()
   idleKeys.clear()
+  deadPages.clear()
   sent.length = 0
   vi.mocked(actOnPage).mockClear()
   for (const dep of Object.values(deps)) dep.mockReset()
   fake.windows.clear()
-  for (const id of [MAIN, CHAT_WINDOW]) fake.windows.set(id, { isDestroyed: () => false, on: vi.fn(), once: vi.fn(), webContents: { id, isDestroyed: () => false, send: (channel: string, payload: unknown) => sent.push({ to: id, channel, payload }) } })
+  for (const id of [MAIN, CHAT_WINDOW]) fake.windows.set(id, { isDestroyed: () => false, on: vi.fn(), once: vi.fn(), webContents: {
+    id,
+    isDestroyed: () => deadPages.has(id),
+    // As Electron's does once the page has gone.
+    send: (channel: string, payload: unknown) => {
+      if (deadPages.has(id)) throw new TypeError('Object has been destroyed')
+      sent.push({ to: id, channel, payload })
+    }
+  } })
   app = installSharedBrowser({ ...deps, runsShell: window => window.webContents.id === MAIN })
 })
 afterEach(() => vi.useRealTimers())
@@ -347,5 +358,36 @@ describe('its dashboard’s connection (desktop issue 2007)', () => {
     expect(actOnPage).toHaveBeenCalledTimes(1)
     await press('s-a', 'another')
     expect(actOnPage).toHaveBeenCalledTimes(2)
+  })
+})
+
+// A closing window's page goes first: `destroyed` is heard while the window is still listed and says it isn't destroyed.
+describe('a window closing in the middle of a browser task (desktop issue 2545)', () => {
+  const pageGoes = (id: number) => {
+    deadPages.add(id)
+    for (const [event, gone] of pages.get(id)!.once.mock.calls) if (event === 'destroyed') gone()
+  }
+  /** The browser tells every window what it's doing, as SharedBrowser's onState does. */
+  const tellsAll = () => fake.browser!.setWorking.mockImplementation((key: string) => fake.deps!.onState({ key }))
+
+  it('ends the task with nothing asked of the page that went, and no task left to go on', async () => {
+    tellsAll()
+    show(A)
+    await press('s-a')
+    fake.browser!.setAway.mockClear()
+    expect(() => pageGoes(MAIN)).not.toThrow()
+    expect(fake.browser!.setAway).not.toHaveBeenCalled()
+    expect(fake.browser!.release).toHaveBeenCalledWith(A.key)
+    expect(await press('s-a')).toBeNull()
+  })
+
+  it('does the same for a chat in a window of its own, and still tells the windows that stay', async () => {
+    tellsAll()
+    show(B)
+    show(A, CHAT_WINDOW)
+    await press('s-a')
+    sent.length = 0
+    expect(() => pageGoes(CHAT_WINDOW)).not.toThrow()
+    expect(sent.filter(s => s.channel === IPC.browserStateChanged).map(s => s.to)).toEqual([MAIN])
   })
 })

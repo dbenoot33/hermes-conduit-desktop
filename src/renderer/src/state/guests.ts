@@ -7,7 +7,7 @@
  * one-time secret, so it's never logged.
  */
 import { useEffect, useState } from 'react'
-import { t } from '../../../shared/i18n'
+import { locale, t } from '../../../shared/i18n'
 import { GUEST_INVITE_PREFIX, GUEST_WEB_INVITE_PREFIX } from '../../../shared/guestTypes'
 import { familyTrustNote, joinSentences } from './guestCopy'
 
@@ -40,15 +40,30 @@ export interface OwnerGuest {
   devices: OwnerGuestDevice[]
   turnsToday: number
   turnsThisMonth: number
+  /** Live calls this month: seconds, and the most OpenAI bills for them in US dollars. */
+  callSecondsThisMonth?: number
+  callCostThisMonth?: number
   allowed: OwnerGuestAllowed[]
   revoked: boolean
 }
 export interface GuestsList {
   guests: OwnerGuest[]
   privateSessions: Set<string>
+  /** Who started each Shared chat a guest did, by chat id; empty from a plugin that doesn't say. */
+  starters: GuestStarters
   /** False when a guest row could not be decoded; owner management rejects it instead of treating the row as absent. */
   complete: boolean
 }
+/**
+ * The guest who started a Shared chat, from the plugin's record of it (`shared_sessions`). `bot` is whose chat it is, so
+ * an id two bots share labels only the right one; `name` is null once the guest was removed.
+ */
+export interface GuestStarter { bot: string; name: string | null }
+export type GuestStarters = ReadonlyMap<string, GuestStarter>
+/** What a dashboard's plugin says of guests' chats: the Private ones its lists leave out, and who started the Shared ones. */
+export interface GuestChats { hidden: ReadonlySet<string>; starters: GuestStarters }
+/** Whether a bot takes guests' Live calls, and what keeps one from starting (`no_key`, `other_service`, `no_calls`). */
+export interface GuestLiveSetting { enabled: boolean; available: boolean; reason: string | null }
 export interface GuestInviteMade { url: string; id: string; name: string; expiresAt: number }
 
 /** A refusal from the guests routes, by its code. */
@@ -107,6 +122,7 @@ export function parseGuest(value: unknown): OwnerGuest | null {
     }),
     turnsToday: num(obj(usage.today).turns) ?? 0,
     turnsThisMonth: num(obj(usage.month).turns) ?? 0,
+    ...(num(obj(usage.month).call_seconds) ? { callSecondsThisMonth: num(obj(usage.month).call_seconds)!, callCostThisMonth: num(obj(usage.month).call_cost_usd) ?? undefined } : {}),
     allowed: (Array.isArray(row.allowed) ? row.allowed : []).flatMap((a) => {
       const entry = obj(a)
       return typeof entry.bot === 'string' && typeof entry.pattern === 'string' ? [{ bot: entry.bot, pattern: entry.pattern }] : []
@@ -129,14 +145,39 @@ export function guestBotStatus(guest: Pick<OwnerGuest, 'bots' | 'staleBots'>, id
 export const isGuestPrivate = (ids: readonly (string | null | undefined)[], hidden: ReadonlySet<string>) =>
   hidden.size > 0 && ids.some((id) => !!id && hidden.has(id))
 
+function parseStarters(value: unknown): GuestStarters {
+  const starters = new Map<string, GuestStarter>()
+  for (const item of Array.isArray(value) ? value : []) {
+    const row = obj(item)
+    if (typeof row.id !== 'string' || !row.id || typeof row.bot !== 'string') continue
+    starters.set(row.id, { bot: row.bot, name: typeof row.name === 'string' && row.name ? row.name : null })
+  }
+  return starters
+}
+
+/** `row` with the guest who started it, from the plugin's record alone. A Private chat, one the owner started and one the plugin doesn't know stay as they are. */
+export function withGuestStarter<T extends { id: string; lineageRoot?: string; profile?: string }>(row: T, chats: GuestChats): T & { guestStarter?: string | null } {
+  const ids = [row.id, row.lineageRoot]
+  const starter = ids.map(id => id && chats.starters.get(id)).find(found => !!found)
+  if (!starter || isGuestPrivate(ids, chats.hidden) || starter.bot.toLowerCase() !== (row.profile || 'default').toLowerCase()) return row
+  return { ...row, guestStarter: starter.name }
+}
+
+/** "Mei started this", "A guest started this" once that guest was removed, or null for every other chat. */
+export const guestStarterLine = (row: { guestStarter?: string | null }): string | null =>
+  row.guestStarter === undefined ? null : row.guestStarter === null ? t('A guest started this') : t('{name} started this', { name: row.guestStarter })
+
 /** Check after reading rows, on the dashboard they came from. A missing route is a
  * pre-guests host; an incomplete response or a failed read cannot clear exclusions. */
-export async function privateChatIds(read: (path: string) => Promise<unknown>): Promise<ReadonlySet<string> | null> {
+export async function readGuestChats(read: (path: string) => Promise<unknown>): Promise<GuestChats | null> {
   try {
-    const ids = obj(await read(GUESTS_PATH)).private_sessions
-    return Array.isArray(ids) && ids.every(id => typeof id === 'string' && id.length > 0 && id === id.trim()) ? new Set(ids) : null
+    const answer = obj(await read(GUESTS_PATH))
+    const ids = answer.private_sessions
+    return Array.isArray(ids) && ids.every(id => typeof id === 'string' && id.length > 0 && id === id.trim())
+      ? { hidden: new Set(ids), starters: parseStarters(answer.shared_sessions) }
+      : null
   } catch (error) {
-    return (error as { code?: number } | null)?.code === 404 ? NONE : null
+    return (error as { code?: number } | null)?.code === 404 ? NO_GUEST_CHATS : null
   }
 }
 
@@ -162,6 +203,7 @@ export function guestsClient(http: GuestsHttp) {
       return {
         guests: rows.filter((guest): guest is OwnerGuest => guest !== null),
         privateSessions: new Set(Array.isArray(response.private_sessions) ? response.private_sessions.filter((s): s is string => typeof s === 'string') : []),
+        starters: parseStarters(response.shared_sessions),
         complete: rows.every((guest) => guest !== null),
       }
     },
@@ -203,6 +245,16 @@ export function guestsClient(http: GuestsHttp) {
       if (change.commands !== undefined) body.commands = change.commands
       return guestOf(await call('PATCH', `${GUESTS_PATH}/${segment(id)}`, body))
     },
+    /** Each bot's Live calls setting; null on a plugin without them. */
+    async live(bots: readonly string[]): Promise<Map<string, GuestLiveSetting> | null> {
+      if (!bots.length) return new Map()
+      const response = await call('GET', `${GUESTS_PATH}/live?bots=${encodeURIComponent([...new Set(bots)].join(','))}`).catch(() => null)
+      if (!response || !response.bots) return null
+      return new Map(Object.entries(obj(response.bots)).map(([bot, value]) => [bot, liveSetting(value)]))
+    },
+    async setLive(bot: string, enabled: boolean): Promise<GuestLiveSetting> {
+      return liveSetting(await call('POST', `${GUESTS_PATH}/live`, { bot, enabled }))
+    },
     async clearAllowed(id: string, allowed: OwnerGuestAllowed): Promise<OwnerGuest> {
       return guestOf(await call('DELETE', `${GUESTS_PATH}/${segment(id)}/allowed?bot=${encodeURIComponent(allowed.bot)}&pattern=${encodeURIComponent(allowed.pattern)}`))
     },
@@ -215,6 +267,11 @@ export function guestsClient(http: GuestsHttp) {
       if (response.ok !== true) throw new GuestsError('invalid_response')
     },
   }
+}
+
+function liveSetting(value: unknown): GuestLiveSetting {
+  const row = obj(value)
+  return { enabled: row.enabled === true, available: row.available === true, reason: typeof row.reason === 'string' ? row.reason : null }
 }
 
 export type GuestsClient = ReturnType<typeof guestsClient>
@@ -245,7 +302,27 @@ export const commandsCaption = (name: string) =>
   t("Lets {name}'s turns use the terminal, run code, schedule jobs and control the desktop, and reach the Hermes folder. Off keeps those out; the agent tells {name} why.", { name })
 export const modeName = (mode: GuestMode) => (mode === 'shared' ? t('Shared') : t('Private'))
 export const dailyLimitName = (limit: number | null) => (limit === null ? t('Off') : t('{count} turns', { count: limit }))
-export const usageLine = (guest: OwnerGuest) => t('{count} turns this month', { count: guest.turnsThisMonth })
+/** Live calls and the most OpenAI bills for their voice; the bot's own work on them is in its turns. */
+export const callUsageLine = (guest: OwnerGuest) => {
+  if (!guest.callSecondsThisMonth) return null
+  const count = Math.max(1, Math.round(guest.callSecondsThisMonth / 60))
+  return guest.callCostThisMonth === undefined ? t('{count} min on Live calls this month', { count })
+    : t('{count} min on Live calls this month, at most {cost}', { count,
+      cost: guest.callCostThisMonth.toLocaleString(locale(), { style: 'currency', currency: 'USD' }) })
+}
+export const usageLine = (guest: OwnerGuest) =>
+  [t('{count} turns this month', { count: guest.turnsThisMonth }), callUsageLine(guest)].filter(Boolean).join(' · ')
+
+/** Why a bot can't take guests' Live calls now, in the owner's words. */
+export function liveProblem(setting: GuestLiveSetting): string | null {
+  switch (setting.reason) {
+    case null: return null
+    case 'no_key': return t('Live calls need an OpenAI API key on this Hermes. A ChatGPT plan is for its owner only.')
+    case 'other_service': return t("Live calls for guests need OpenAI's own API. This agent's voice uses another service.")
+    case 'no_calls': return t("This agent's settings allow 0 API calls a day.")
+    default: return t("Live calls aren't available for this agent.")
+  }
+}
 
 export function modeText(mode: GuestMode, guest: string, bot: string, multiple = false): string {
   return mode === 'shared'
@@ -264,32 +341,53 @@ export const permissionsNote = (guest: string, bot: string, multiple = false) =>
 export const shareRiskNote = (guest: string) =>
   joinSentences(familyTrustNote(), t('You can still read messages and files your Hermes processes, even in Private chats. If your Hermes uses a hosted AI model, its provider may also process what {guest} sends.', { guest: guest || t('your guest') }))
 
-const NONE: ReadonlySet<string> = new Set()
+export const NO_GUEST_CHATS: GuestChats = { hidden: new Set(), starters: new Map() }
 
 /**
  * The chats this Hermes keeps for Private guests, read when the dashboard opens and when the window comes
- * back to the front, so the owner's chat list leaves them out. Empty on a plugin without guests.
+ * back to the front, so the owner's chat list leaves them out, and who started the Shared chats guests did. Empty on a plugin without guests.
  */
 export const GUEST_PRIVATE_REFRESH_MS = 30_000
 
-export function useGuestPrivateSessions(connected: boolean, host: string, http: GuestsHttp): ReadonlySet<string> {
-  const [hidden, setHidden] = useState<{ host: string; ids: ReadonlySet<string> }>({ host, ids: NONE })
+const asking = new Set<() => void>()
+/** Reads them again now: a guest was renamed or removed, or a list that shows them opens. */
+export const refreshGuestChats = () => asking.forEach(ask => ask())
+
+export function useGuestChats(connected: boolean, host: string, http: GuestsHttp): GuestChats {
+  const [read, setRead] = useState<{ host: string; chats: GuestChats }>({ host, chats: NO_GUEST_CHATS })
   useEffect(() => {
     if (!connected) return
     let live = true
-    const read = () => void guestsClient(http).list().then(
-      (list) => live && setHidden({ host, ids: list.privateSessions }),
-      () => undefined
-    )
-    read()
-    window.addEventListener('focus', read)
+    let asked = 0
+    let answered = 0
+    const ask = () => {
+      const mine = ++asked
+      void guestsClient(http).list().then(
+        (list) => {
+          // A read that began before one already shown can't bring its names back.
+          if (!live || mine < answered) return
+          answered = mine
+          setRead({ host, chats: { hidden: list.privateSessions, starters: list.starters } })
+        },
+        (error: { code?: number } | null) => {
+          // A plugin without guests now: nothing it said before still holds. Any other failure keeps the last answer.
+          if (!live || mine < answered || error?.code !== 404) return
+          answered = mine
+          setRead({ host, chats: NO_GUEST_CHATS })
+        }
+      )
+    }
+    ask()
+    asking.add(ask)
+    window.addEventListener('focus', ask)
     // Again every 30 s, so a Private guest's new chat leaves the list while the window stays open.
-    const timer = setInterval(read, GUEST_PRIVATE_REFRESH_MS)
+    const timer = setInterval(ask, GUEST_PRIVATE_REFRESH_MS)
     return () => {
       live = false
-      window.removeEventListener('focus', read)
+      asking.delete(ask)
+      window.removeEventListener('focus', ask)
       clearInterval(timer)
     }
   }, [connected, host]) // eslint-disable-line react-hooks/exhaustive-deps
-  return hidden.host === host ? hidden.ids : NONE
+  return read.host === host ? read.chats : NO_GUEST_CHATS
 }

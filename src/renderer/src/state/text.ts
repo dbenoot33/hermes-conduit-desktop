@@ -9,12 +9,46 @@ import { t } from '../../../shared/i18n'
 import { withPagesSaid, withoutTags } from './htmlInReplies'
 import { withPulseAddedSaid, withoutPulseAddedLines } from './pulseAdded'
 
-/** The brief a Conduit voice conversation puts before a background job's instructions. */
+/** The brief a Conduit voice conversation puts before a background job's instructions, and before a Watch call's later requests (the plugin's WATCH_JOB_NEXT_PROMPT). */
 // A list preview can end inside it, before its closing bracket.
-const VOICE_JOB_PREFIX = /^\s*\[Background job started from a Conduit voice conversation\.(?:[^\]]*\]\s*|[^\]]*$)/
+const VOICE_JOB_PREFIX = /^\s*\[(?:Background job started from a|The next request from the same) Conduit voice conversation\.(?:[^\]]*\]\s*|[^\]]*$)/
 
-/** Where a voice conversation's delegation appends the recent conversation, for context (GPTLive's `delegationContextMarker`). */
-const VOICE_CONTEXT = /\s*\[Recent voice conversation, for context only\b[\s\S]*$/
+/** The same before a message Hermes joined to another in one row. */
+const VOICE_JOINED_BRIEF = /\n\n\[(?:Background job started from a|The next request from the same) Conduit voice conversation\.[^\]]*\]\s*/g
+/** And folded onto a list line, where a cut can leave it open. */
+const VOICE_JOINED_BRIEF_IN_LINE = / \[(?:Background job started from a|The next request from the same) Conduit voice conversation\.[^\]]*(?:\]|$)/g
+
+/**
+ * The line each block a call adds for Hermes opens with, after a blank one, as the phone's VoicePromptText reads it.
+ * Group 1 is the user's words beside a request the voice model wrote (`REQUEST_WORDS_MARKER`), a line for each thing they
+ * said; the others hold speakers' lines: the call's recent ones (GPTLive's `delegationContextMarker`), or, in group 2, the
+ * latest turns of the chat a side chat's call started in (`sideChatContextBlock`).
+ */
+const VOICE_BLOCK =
+  /\n\n\[(?:(The user's own words on the call since their last request, as transcribed\.[^\]\n]*)|Recent voice conversation, for context only\.[^\]\n]*|(This call (?:started in|was placed by) [^\n]*, for context only:))\](?:\n|$)/
+const VOICE_SPEAKER = /^(?:User|User \(handled separately\)|Assistant): /
+const VOICE_SPEAKER_LINE = new RegExp(VOICE_SPEAKER.source, 'm')
+
+/** The user's answer to "send this?" beside the request (`ASKED_ANSWER_LEAD`), up to the quote that ends the text or a paragraph. */
+const VOICE_ASKED_LEAD = 'When asked whether to send this, the user said: "'
+/** The least of it, plain words, that a cut line's end must hold. */
+const VOICE_ASKED_OPENING = 'When asked whether'
+const VOICE_ASKED = new RegExp(`\\n\\n${VOICE_ASKED_LEAD}[\\s\\S]*?"(?=\\n\\n|$)`, 'g')
+
+/** The first words of each of those, for a line that can be cut anywhere. */
+const VOICE_BLOCK_OPENINGS = [
+  '[Recent voice conversation, for context only.',
+  "[The user's own words on the call since their last request, as transcribed.",
+  '[This call started in the chat',
+  '[This call was placed by '
+]
+const VOICE_OPENINGS = [
+  '[Background job started from a Conduit voice conversation.',
+  '[The next request from the same Conduit voice conversation.',
+  ...VOICE_BLOCK_OPENINGS
+]
+/** Fewer letters than this of an opening at a cut line's end are left: they could be anything the user wrote. */
+const VOICE_OPENING_MINIMUM = 7
 
 /** An `@kind:value` context reference, as Hermes expands them. */
 const CONTEXT_REFERENCE = /(?<![\w/])@(?:diff\b|staged\b|[A-Za-z][A-Za-z0-9_-]*:\S)/
@@ -37,8 +71,64 @@ export interface Attachment {
 /** Whether a sent file's reference is a path on the host to read it from, not a bare name (one whose send never reached Hermes). */
 export const namesHostFile = (value: string) => /[\\/]/.test(value)
 
-export function removeVoiceJobPrefix(text: string): string {
-  return text.replace(VOICE_JOB_PREFIX, '').replace(VOICE_CONTEXT, '')
+/** Where the speakers' lines `rest` opens with end: at the first blank line no speaker's line follows (their words can hold
+ *  blank lines too), and always before another block or another of the call's messages. A chat's latest turns run to one of
+ *  those: nothing of the call's is said after them, and a written reply's paragraphs would read as the user's. */
+function voiceContextEnd(rest: string, chatTurns: boolean): number {
+  const stops = [rest.indexOf('\n\n(voice) '), rest.search(VOICE_BLOCK)].filter(at => at >= 0)
+  const lines = rest.slice(0, Math.min(rest.length, ...stops))
+  if (chatTurns) return lines.length
+  for (let blank = lines.indexOf('\n\n'); blank >= 0; blank = lines.indexOf('\n\n', blank + 2)) {
+    if (!VOICE_SPEAKER_LINE.test(lines.slice(blank + 2))) return blank
+  }
+  return lines.length
+}
+
+/** A sent message without what a live call added to it for Hermes. Words after a block (a follow-up said while the request
+ *  waited, another message Hermes joined to it) stay, and text without any of it comes back as it is. */
+export function removeVoiceText(text: string): string {
+  if (!text.includes('Conduit voice conversation.') && !text.includes('\n\n[') && !text.includes(VOICE_ASKED_LEAD)) return text
+  let visible = text.replace(VOICE_JOB_PREFIX, '').replace(VOICE_JOINED_BRIEF, '\n\n').replace(VOICE_ASKED, '')
+  let from = 0
+  for (let match = VOICE_BLOCK.exec(visible); match; match = VOICE_BLOCK.exec(visible.slice(from))) {
+    const start = from + match.index
+    const after = start + match[0].length
+    const rest = visible.slice(after)
+    let length: number
+    if (match[1] !== undefined && rest) {
+      const blank = rest.indexOf('\n\n')
+      length = blank < 0 ? rest.length : blank
+    } else if (VOICE_SPEAKER.test(rest)) length = voiceContextEnd(rest, match[2] !== undefined)
+    else {
+      // Not a block Conduit wrote: somebody quoting its first line.
+      from = after
+      continue
+    }
+    visible = visible.slice(0, start) + rest.slice(length)
+    from = start
+  }
+  return visible === text ? text : visible.trim() || text
+}
+
+/** A chat list's line or a chat's title, which Hermes folds onto one line and cuts anywhere, without the same text. Empty
+ *  when all of it was a job's brief. */
+export function removeVoiceTextInLine(line: string): string {
+  if (!line.includes('[') && !line.includes(VOICE_ASKED_OPENING)) return line
+  let visible = line.replace(VOICE_JOB_PREFIX, '').replace(VOICE_JOINED_BRIEF_IN_LINE, '')
+  for (const opening of [...VOICE_BLOCK_OPENINGS, VOICE_ASKED_LEAD]) {
+    for (const space of [' ', '\n']) {
+      const at = visible.indexOf(space + opening)
+      if (at >= 0) visible = visible.slice(0, at)
+    }
+  }
+  const last = visible.lastIndexOf('[')
+  if (last === 0 || (last > 0 && /\s/.test(visible[last - 1]!))) {
+    const tail = visible.slice(last).replace(/[….\s]+$/, '')
+    if (tail.length >= VOICE_OPENING_MINIMUM && VOICE_OPENINGS.some(opening => opening.startsWith(tail))) visible = visible.slice(0, last)
+  }
+  const asked = visible.lastIndexOf(` ${VOICE_ASKED_OPENING}`)
+  if (asked >= 0 && VOICE_ASKED_LEAD.startsWith(visible.slice(asked + 1).replace(/[….\s]+$/, ''))) visible = visible.slice(0, asked)
+  return visible === line ? line : visible.trim()
 }
 
 /** A reference inside the words: the quoted value, or one cut off at the end of a preview. */
@@ -225,9 +315,20 @@ export function splitImageReferences(text: string): { images: Attachment[]; text
 
 /** A person's message as the transcript shows it: their words, with its attachments apart. */
 export function cleanUserText(raw: string, stored = false): { text: string; attachments: Attachment[] } {
-  const { attachments, text } = stripStored(raw, stored)
+  const { text, attachments } = splitStored(raw, stored)
+  return { text: removeVoiceText(text), attachments }
+}
+
+/** The same with what a live call added for Hermes still in the words: a message sent again carries it. */
+export function sentUserText(raw: string, stored = false): { text: string; attachments: Attachment[] } {
+  const { brief, text, attachments } = splitStored(raw, stored)
+  return { text: text && brief + text, attachments }
+}
+
+function splitStored(raw: string, stored: boolean): { brief: string; text: string; attachments: Attachment[] } {
+  const { attachments, brief, text } = stripStored(raw, stored)
   const pictures = splitImageReferences(text)
-  return { text: plainReferences(pictures.text).trim(), attachments: [...attachments, ...pictures.images, ...footerPictures(raw)] }
+  return { brief, text: plainReferences(pictures.text).trim(), attachments: [...attachments, ...pictures.images, ...footerPictures(raw)] }
 }
 
 /**
@@ -237,11 +338,10 @@ export function cleanUserText(raw: string, stored = false): { text: string; atta
  * `@image:` inside an attached file's text.
  */
 function footerPictures(raw: string): Attachment[] {
-  const text = removeVoiceJobPrefix(raw)
-  if (!CONTEXT_REFERENCE.test(text)) return []
-  const match = CONTEXT_FOOTER.exec(text)
+  if (!CONTEXT_REFERENCE.test(raw)) return []
+  const match = CONTEXT_FOOTER.exec(raw)
   if (!match) return []
-  const footer = text.slice(match.index)
+  const footer = raw.slice(match.index)
   const images: Attachment[] = []
   for (const pattern of IMAGE_REFERENCES.slice(1)) {
     for (const found of footer.matchAll(pattern)) {
@@ -324,12 +424,14 @@ export function liftClipHints(text: string): { attachments: Attachment[]; text: 
   return { attachments, text: attachments.length && rest === CLIP_CAPTION ? '' : rest }
 }
 
-/** What Hermes stored around the words, taken off; references inside the words are left as written. */
-function stripStored(raw: string, stored: boolean): { text: string; attachments: Attachment[] } {
-  const clips = liftClipHints(removeTurnContext(removeVoiceJobPrefix(raw), stored))
+/** What Hermes stored around the words, taken off; references inside the words are left as written. A job's brief is apart,
+ *  as the files it was sent with can stand below it. */
+function stripStored(raw: string, stored: boolean): { brief: string; text: string; attachments: Attachment[] } {
+  const brief = VOICE_JOB_PREFIX.exec(raw)?.[0] ?? ''
+  const clips = liftClipHints(removeTurnContext(raw.slice(brief.length), stored))
   const withoutFooter = removeContextFooter(clips.text)
   const { attachments, text } = splitLeadingReferences(withoutFooter.trim())
-  return { text: text.trim(), attachments: [...attachments, ...clips.attachments] }
+  return { brief, text: text.trim(), attachments: [...attachments, ...clips.attachments] }
 }
 
 /** The last path component, for a chip or card. */
@@ -382,6 +484,7 @@ export function previewText(raw: string): string {
   }
   // The list's preview is a stored row, so Hermes' `[image]` stand-ins count as pictures.
   const cleaned = stripStored(own, true)
+  cleaned.text = removeVoiceTextInLine(removeVoiceText(cleaned.text))
   // A picture sent with no words has only its stand-in: the list shows the chat's name instead.
   if (cleaned.text.split('\n').every(line => !line.trim() || STORED_PICTURE_LINE.test(line.trim())))
     cleaned.text = ''
@@ -423,11 +526,7 @@ export function previewText(raw: string): string {
 
 /** A title Hermes made from a voice delegation's first message, without the conversation it carried (cut off anywhere). */
 export function cleanTitle(title: string): string {
-  const stripped = title
-    .replace(/\s*\[Recent voice\b[^\]]*$/i, '')
-    .replace(VOICE_CONTEXT, '')
-    .replace(VOICE_JOB_PREFIX, '')
-  return plainReferences(stripped, true).trim()
+  return plainReferences(removeVoiceTextInLine(title), true).trim()
 }
 
 /** A card a reply writes, as a line of the chat list or a notification names it. */

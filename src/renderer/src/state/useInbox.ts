@@ -9,6 +9,7 @@ import {
   beginOptimisticInboxRead,
   confirmOptimisticInboxRead,
   decodeInboxList,
+  forgetInboxItem,
   enterInboxScope,
   inboxRpcProfile,
   settleInboxLists,
@@ -37,6 +38,8 @@ export interface InboxHandle {
   refreshing: boolean
   refresh: () => Promise<void>
   markRead: (sessionId: string, read?: boolean) => Promise<void>
+  /** Takes a run Hermes deleted off the list: call it as the delete starts, and its answer once Hermes has deleted it. */
+  forgetting: (sessionId: string) => () => void
   isRunningSession: (sessionId: string | null | undefined) => boolean
 }
 
@@ -184,6 +187,15 @@ export function useInbox(connected: boolean, host: string | null | undefined, pr
     }
   }, [updateState])
 
+  const forgetting = useCallback(
+    (sessionId: string) => {
+      // The list it was deleted from: another dashboard's or profile's, shown since, keeps its own rows.
+      const targetScope = scopeRef.current
+      return () => void updateState(prev => forgetInboxItem(prev, sessionId, targetScope))
+    },
+    [updateState]
+  )
+
   const isRunningSession = useCallback((sessionId: string | null | undefined) => isRunningInboxSession(state, sessionId), [state])
 
   return {
@@ -196,6 +208,7 @@ export function useInbox(connected: boolean, host: string | null | undefined, pr
     refreshing,
     refresh,
     markRead,
+    forgetting,
     isRunningSession
   }
 }

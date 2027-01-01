@@ -269,6 +269,38 @@ describe('guest chat media', () => {
     }
   })
 
+  it('a newer voice send replaces an older refused recording', async () => {
+    const restore = withMicrophone(true)
+    sends.length = 0
+    unstages.length = 0
+    const uploads = ['20261219-' + 'e'.repeat(32), '20261219-' + 'f'.repeat(32)]
+    let n = 0
+    stageAnswer = async (name) => ({ ok: true, value: { upload: uploads[n++], name, size: 4, mime: 'audio/webm', kind: 'audio' } })
+    sendAnswer = async () => ({ ok: false, code: 'busy' })
+    try {
+      const { host, unmount } = await mount(['files'])
+      const record = async () => {
+        await act(async () => (label(host, 'Record a voice message') as HTMLButtonElement).click())
+        await settle()
+        await act(async () => (label(host, 'Send voice message') as HTMLButtonElement).click())
+        await settle()
+      }
+      await record()
+      expect(host.querySelectorAll('.guest-staged-file')).toHaveLength(1)
+      sendAnswer = async () => ({ ok: true, value: { turn: 't1', chat: 'c_1' } })
+      await record()
+      expect(sends).toHaveLength(2)
+      expect(sends[1]?.[6]).toEqual({ upload: uploads[1] })
+      // The refused one is let go instead of riding on the next message.
+      expect(unstages).toEqual([['i_eric', uploads[0]]])
+      expect(host.querySelectorAll('.guest-staged-file')).toHaveLength(0)
+      unmount()
+    } finally {
+      restore()
+      sendAnswer = async () => ({ ok: true, value: { turn: 't1', chat: 'c_1' } })
+    }
+  })
+
   it('shows a file send’s progress with Cancel, which cancels it', async () => {
     cancels.length = 0
     sends.length = 0

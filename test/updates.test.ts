@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mayCheck, mayDownload, nextUpdateState, releaseUrl, replacesWaiting, updatesOff, type UpdateEvent, type UpdateState } from '../src/shared/updates'
+import { macImageUrl, mayCheck, mayDownload, nextUpdateState, releaseUrl, replacesWaiting, updatesByHand, updatesOff, updateWaits, type UpdateEvent, type UpdateState } from '../src/shared/updates'
 
 describe('updates', () => {
   const copy = { packaged: true, platform: 'darwin', windowsStore: false, appImage: false }
@@ -14,6 +14,18 @@ describe('updates', () => {
     expect(updatesOff({ ...copy, platform: 'win32', windowsStore: true })).toBe('store')
     expect(updatesOff({ ...copy, platform: 'linux' })).toBe('linux-package')
     expect(updatesOff({ ...copy, platform: 'linux', appImage: true })).toBeNull()
+  })
+
+  it('leaves a Mac copy on another drive to be updated by hand', () => {
+    expect(updatesByHand('darwin', 2, 1)).toBe(true)
+    expect(updatesByHand('darwin', 1, 1)).toBe(false)
+    expect(updatesByHand('win32', 2, 1)).toBe(false)
+    expect(updatesByHand('darwin', null, 1)).toBe(false)
+    const found = run({ ...start, byHand: true }, { kind: 'checking' }, { kind: 'found', version: '1.0.1' })
+    expect(found).toMatchObject({ phase: 'available', version: '1.0.1' })
+    expect(mayDownload(found)).toBe(false)
+    expect([updateWaits(found), updateWaits({ ...found, byHand: false }), updateWaits({ ...start, phase: 'ready' }), updateWaits(null)]).toEqual([true, false, true, false])
+    expect(macImageUrl('1.0.1')).toBe('https://github.com/kaishi00/hermes-conduit-desktop/releases/download/v1.0.1/Conduit-mac.dmg')
   })
 
   it('links the release by its tag', () => {

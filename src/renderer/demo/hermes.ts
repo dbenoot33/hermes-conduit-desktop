@@ -60,6 +60,9 @@ export class DemoHermes {
   private jobs = structuredClone(JOBS).map(j => ({ ...j, next_run_at: new Date(now() + 3 * 3_600_000).toISOString() }))
   private pulse: Record<string, unknown>[] = PULSE_CARDS.map((c, i) => ({ ...c, id: i + 1, created_at: secs(now()) - (i + 1) * 1800 }))
 
+  /** What's ticked on each chat's checklists, by its key. */
+  private ticks: Record<string, Record<string, string[]>> = { 'demo-meals': { 'shopping list': ['Chickpeas (2 cans)', 'Halloumi'] } }
+
   private callLine = 0
   private listenedAt = 0
 
@@ -128,7 +131,7 @@ export class DemoHermes {
       return { transcript: CALL_LINES[this.callLine++] ?? '' }
     }
     // The task board (Hermes' Kanban plugin).
-    if (route === '/api/plugins/kanban/boards') return { boards: [{ slug: 'default', name: 'Tasks', total: this.tasks.length, is_current: true }], current: 'default' }
+    if (route === '/api/plugins/kanban/boards') return { boards: [{ slug: 'default', name: 'Tasks', total: this.tasks.length, counts: { blocked: this.tasks.filter(task => task.status === 'blocked').length }, is_current: true }], current: 'default' }
     if (route === '/api/plugins/kanban/board') return this.board()
     if (route === '/api/plugins/kanban/orchestration') return { default_assignee: 'default' }
     if (route === '/api/plugins/kanban/tasks' && method === 'POST') {
@@ -196,6 +199,16 @@ export class DemoHermes {
       if (card && m[1] === 'rate') Object.assign(card, { rating: str(given.rating) ?? '', reason: str(given.reason) ?? '', rated_at: secs(now()) })
       if (m[1] === 'feed/seen') for (const c of this.pulse) c.seen_at ??= secs(now())
       return { ok: true }
+    }
+    // The plugin, for what it keeps here: a chat's checklist ticks, by its key (the demo's chats go by one id).
+    if (route === '/api/plugins/conduit_push/capabilities') return { managed_by: 'demo', capabilities: ['board-checklists'] }
+    if (route === '/api/plugins/conduit_push/boards/checklists') {
+      const change = given.change as { item: string; ticked: boolean } | undefined
+      const chat = (Array.isArray(given.sessions) ? given.sessions.map(String) : q.getAll('session')).find(id => this.chats.has(id)) ?? ''
+      const ticks = (this.ticks[chat] ??= {})
+      const key = str(given.key)
+      if (change && key) ticks[key] = [...(ticks[key] ?? []).filter(item => item !== change.item), ...(change.ticked ? [change.item] : [])]
+      return { ticks }
     }
     // Artifacts: the links the bots shared.
     if (route === '/api/plugins/conduit_push/artifacts') {
@@ -316,8 +329,14 @@ export class DemoHermes {
       if (stopped()) break
       if (step.kind === 'tool') {
         const toolId = `call-${++this.rowId}`
-        emit('tool.start', { tool_id: toolId, name: step.name, context: step.context })
-        await wait(step.ms ?? 900)
+        emit('tool.start', { tool_id: toolId, name: step.name, context: step.context, args: step.args })
+        const reports = step.progress ?? []
+        for (const [i, message] of reports.entries()) {
+          await wait((step.ms ?? 900) / reports.length)
+          if (stopped()) break
+          emit('tool.progress', { tool_id: toolId, name: step.name, progress: i + 1, total: reports.length, percent: ((i + 1) / reports.length) * 100, message })
+        }
+        if (!reports.length) await wait(step.ms ?? 900)
         if (stopped()) break
         emit('tool.complete', { tool_id: toolId, name: step.name, args: step.args, result: step.result, summary: step.summary, duration_s: (step.ms ?? 900) / 1000 })
         chat.rows.push({

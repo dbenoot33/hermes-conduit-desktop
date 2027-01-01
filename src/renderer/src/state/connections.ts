@@ -11,6 +11,7 @@
  * key typed for an MCP server lives in the card's view state and goes once
  * onto the socket.
  */
+import { t } from '../../../shared/i18n'
 
 export interface ConnectionField {
   name: string
@@ -193,5 +194,16 @@ export function rowAnswer(name: string, approve: boolean, env: Record<string, st
 
 /** Every required key has a value. */
 export const hasRequiredValues = (fields: ConnectionField[], env: Record<string, string>) => fields.every(f => !f.required || !!(env[f.name] ?? '').trim())
+
+/** Plugins and skills are installed, not connected. */
+export const installs = (target: ConnectionTarget) => target.kind === 'plugin' || target.kind === 'skill'
+
+/** What a card is headed, and what a screen reader hears as it comes in. */
+export const connectionTitle = (card: ConnectionCard) =>
+  card.suggested !== undefined
+    ? t('Apps Hermes can use for you')
+    : card.targets.length && card.targets.every(installs)
+      ? t('Install for Hermes')
+      : t('Connect for Hermes')
 
 export const connectionOwner = (sessionId: string) => ({ type: 'session', session_id: sessionId })

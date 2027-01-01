@@ -24,11 +24,15 @@ class Page extends EventEmitter {
     super()
   }
   ipc = new EventEmitter()
-  isDestroyed = () => false
+  dead = false
+  isDestroyed = () => this.dead
   isFocused = () => false
   focus = vi.fn()
   setZoomFactor = vi.fn()
-  getZoomFactor = () => 1
+  getZoomFactor = () => {
+    if (this.dead) throw new TypeError('Object has been destroyed')
+    return 1
+  }
   getURL = () => 'https://a.example/'
   setWindowOpenHandler = vi.fn()
   setBackgroundThrottling = vi.fn()
@@ -85,6 +89,11 @@ describe('the page of a browser task whose chat is off screen', () => {
     it2.browser.present(it2.app as never, key, null)
     expect(it2.children).toEqual([])
     expect(it2.contents.beginFrameSubscription).not.toHaveBeenCalled()
+  })
+
+  it('asks nothing of a window whose own page has gone while its panel is still noted (desktop issue 2545)', () => {
+    it2.app.dead = true
+    expect(() => it2.browser.setAway(key, it2.window as never)).not.toThrow()
   })
 
   it('is asked for its frames again on every page it goes to, and no more once the task is over', () => {

@@ -34,6 +34,7 @@ import { Icon } from './icons'
 import { useMouseBack } from '../state/mouseBack'
 import { Select } from './Select'
 import { SettingsBack } from './SettingsBack'
+import { PageScope, ScopeNote } from './SettingsScope'
 
 const NOTE_LIMIT = 1500
 
@@ -132,10 +133,13 @@ export function PulseSettings({
   if (showMemory) return <PulseMemory onBack={() => setShowMemory(false)} onChanged={() => void load()} />
 
   const head = (
-    <div className="pulse-head">
-      <SettingsBack onBack={onBack} />
-      <h1>{t('Pulse settings')}</h1>
-    </div>
+    <>
+      <div className="pulse-head">
+        <SettingsBack onBack={onBack} />
+        <h1>{t('Pulse settings')}</h1>
+      </div>
+      <PageScope page="pulse" />
+    </>
   )
 
   if (!state) {
@@ -340,6 +344,7 @@ export function PulseSettings({
 
           <section className="pset-section">
             <h2>{t('Do it')}</h2>
+            <ScopeNote setting="pulse.doIt" />
             <div className="pset-row" data-setting="pulse.doIt">
               <span>{t('Where "Do it" opens')}</span>
               <Select

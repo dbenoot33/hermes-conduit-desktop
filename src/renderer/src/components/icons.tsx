@@ -126,6 +126,13 @@ const paths = {
       <circle cx="15.5" cy="9.5" r="1.5" />
     </>
   ),
+  /** The composer's Screenshot (desktop#2635): the corners of a box marked on the screen. */
+  screenshot: (
+    <>
+      <path d="M4 8.5V6a2 2 0 012-2h2.5M15.5 4H18a2 2 0 012 2v2.5M20 15.5V18a2 2 0 01-2 2h-2.5M8.5 20H6a2 2 0 01-2-2v-2.5" />
+      <circle cx="12" cy="12" r="3" />
+    </>
+  ),
   video: <path d="M4 7h11v10H4zM15 10.5l5-3v9l-5-3" />,
   link: <path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1" />,
   server: <path d="M4 5h16v6H4zM4 13h16v6H4zM8 8h.01M8 16h.01" />,
@@ -201,6 +208,15 @@ const paths = {
       <path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.4 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.4-3.5-8.5s1-5.9 3.5-8.5z" />
     </>
   ),
+  /** A callout's tones: a tip, a note, a warning. */
+  lightbulb: <path d="M9 18h6M10 21h4M9 15.5c0-1.6-3-3-3-6.5a6 6 0 0112 0c0 3.5-3 4.9-3 6.5z" />,
+  info: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 11v5M12 8h.01" />
+    </>
+  ),
+  warning: <path d="M12 4.5L3.5 19h17zM12 10v4.5M12 16.8h.01" />,
   mic: (
     <>
       <rect x="9" y="3" width="6" height="11" rx="3" />

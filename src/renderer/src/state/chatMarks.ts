@@ -336,7 +336,7 @@ export function filterRows(
  */
 export type ChatFilterKey = Exclude<ChatFilter, 'all'> | `source:${string}` | `host:${string}`
 
-const STATUS_KEYS: readonly ChatFilterKey[] = ['unread', 'running', 'waiting']
+export const STATUS_KEYS: readonly ChatFilterKey[] = ['unread', 'running', 'waiting']
 const PROGRESS_KEYS: readonly ChatFilterKey[] = ['inprogress', 'done']
 export const isSourceKey = (key: ChatFilterKey): key is `source:${string}` => key.startsWith('source:')
 /** Filter › Dashboards (issue 3899): a combined dashboard's chats, by its host. ChatList narrows by them, not `selectRows`. */

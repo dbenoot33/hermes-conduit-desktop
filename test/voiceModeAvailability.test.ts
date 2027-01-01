@@ -4,8 +4,17 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import './hookHarness'
 import { noteDashboardProfiles, setDashboardProfilesHost } from '../src/renderer/src/state/dashboardProfile'
-import { gptLiveVoice, voiceMode, VOICE_MODE_STORAGE_KEY, type Billing } from '../src/renderer/src/state/gptLive'
+import { API_VOICES, gptLiveBilling, gptLiveVoice, setGptLiveVoice, voiceMode, voiceName, VOICE_MODE_STORAGE_KEY, type Billing } from '../src/renderer/src/state/gptLive'
 import { modesWithCurrent, useVoiceModeChoices, type VoiceModeChoices } from '../src/renderer/src/state/voiceModeAvailability'
+
+const asked = vi.hoisted(() => ({ questions: [] as string[], answer: false }))
+vi.mock('../src/renderer/src/state/dialogs', async original => ({
+  ...(await original<typeof import('../src/renderer/src/state/dialogs')>()),
+  ask: async (question: string) => {
+    asked.questions.push(question)
+    return asked.answer
+  }
+}))
 
 let ChatHeader: ComponentType<Record<string, unknown>>
 let VoiceModeCapsule: ComponentType<Record<string, unknown>>
@@ -116,6 +125,30 @@ describe('voice mode pickers', () => {
     type(' voice_6b28b29734788191a58d43cbf8348781 ')
     expect(gptLiveVoice('subscription')).toBe('voice_6b28b29734788191a58d43cbf8348781')
     expect(gptLiveVoice('api')).toBe('')
+  })
+
+  it('bills Nous credits only after a yes, with their own voice and no custom ones', async () => {
+    localStorage.setItem(VOICE_MODE_STORAGE_KEY, 'gpt')
+    setGptLiveVoice('subscription', 'ember')
+    vi.stubGlobal('conduit', { httpOutcome: vi.fn(async () => ({ ok: true, result: { ok: true, available: true, auth: 'subscription' } })) })
+    const settings = render(VoiceModeSettings, { host: 'https://nous.example', speaksWith: '', onOpen: () => undefined })
+    await act(async () => undefined)
+    const pick = () =>
+      act(async () => [...settings.querySelectorAll<HTMLButtonElement>('[data-setting="voice.gptBilling"] button')].find(b => b.textContent?.includes('Nous credits'))!.click())
+
+    asked.answer = false
+    await pick()
+    expect(asked.questions.at(-1)).toContain('billed per second of call time')
+    expect(gptLiveBilling()).toBe('subscription')
+
+    asked.answer = true
+    await pick()
+    expect(gptLiveBilling()).toBe('nous')
+    act(() => settings.querySelector<HTMLButtonElement>('[data-setting="voice.liveVoice"] button')!.click())
+    const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+    expect(options.map(row => row.textContent?.trim())).toEqual(['Server default', ...API_VOICES.map(voiceName)])
+    act(() => options[1]!.click())
+    expect([gptLiveVoice('nous'), gptLiveVoice('api'), gptLiveVoice('subscription')]).toEqual([API_VOICES[0], '', 'ember'])
   })
 
   it('keeps a saved mode the host hid in VOICE_MODES order and hides Set up while the first check runs', async () => {

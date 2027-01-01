@@ -123,6 +123,22 @@ export interface WorkSettings {
   unavailable: string
 }
 
+/**
+ * What the bot's helper model does now, or null where it does nothing or the host doesn't say. `decides`: it only picks
+ * who hears about a finding (the new way of working, on Automatic). `reads`: it reads what workstreams report and writes
+ * a note, which a model that only decides can't. The phone's BotWorkSettings.helperUse.
+ */
+export function helperUse(settings: WorkSettings): 'decides' | 'reads' | null {
+  const { coordination, decision, managedWork } = settings
+  if (settings.policy === 'off' || settings.unavailable || !decision || managedWork === undefined) return null
+  if (coordination === 'auto') return !decision.on ? null : managedWork ? 'decides' : 'reads'
+  return coordination === 'ask' && !managedWork ? 'reads' : null
+}
+
+/** Whether a bot with this many open workstreams could do with the tip on its helper model: one is in use and none was picked. */
+export const wantsHelperTip = (settings: WorkSettings | null, openWork: number): boolean =>
+  !!settings && openWork >= 2 && settings.decision?.automatic === true && helperUse(settings) !== null
+
 type Row = Record<string, unknown>
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 const int = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) ? v : undefined)

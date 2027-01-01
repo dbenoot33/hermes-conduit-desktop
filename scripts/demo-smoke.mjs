@@ -12,15 +12,12 @@
  * the page at another time (an ISO date, such as 2026-12-10T00:00:05Z: the
  * demo's counts change just after midnight UTC, which once broke main).
  */
-import { createServer } from 'node:http'
-import { readFile } from 'node:fs/promises'
-import { extname, join, resolve, sep } from 'node:path'
+import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
+import { serveDemo } from './demo-server.mjs'
 
-const root = resolve(import.meta.dirname, '../out/demo')
 const shotsAt = process.argv.indexOf('--shots')
 const shots = shotsAt > 0 ? resolve(process.argv[shotsAt + 1]) : null
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.json': 'application/json', '.wasm': 'application/wasm' }
 
 // DEMO_AT is read before anything starts, so a bad one leaves no browser or server behind.
 const at = process.env.DEMO_AT ? new Date(process.env.DEMO_AT) : null
@@ -29,22 +26,7 @@ if (at && (!/^\d{4}-\d{2}-\d{2}T/.test(process.env.DEMO_AT) || Number.isNaN(at.g
   process.exit(2)
 }
 
-const server = createServer(async (req, res) => {
-  try {
-    // A malformed escape (/%zz) throws here, and answers 404 like any other bad path.
-    const path = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^([/\\])+/, '')
-    const file = resolve(root, path || 'index.html')
-    if (!file.startsWith(root + sep)) throw new Error('outside the build')
-    const body = await readFile(file)
-    res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' })
-    res.end(body)
-  } catch {
-    res.writeHead(404)
-    res.end()
-  }
-})
-await new Promise(done => server.listen(0, '127.0.0.1', done))
-const url = `http://127.0.0.1:${server.address().port}/`
+const { url, close } = await serveDemo()
 
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {})
 const page = await browser.newPage({ viewport: { width: 1280, height: 820 } })
@@ -136,6 +118,42 @@ await check('a typed message streams its reply and card', async () => {
   await page.keyboard.press('Enter')
   await see('Saturday by the coast', 15000)
   await see('Want me to put it in your calendar', 15000)
+})
+await check('selecting text in a reply offers quick reply: Enter accumulates and Cmd/Ctrl+Enter sends right away', async () => {
+  // Wait for the previous turn's streamed reply to finish so auto-scroll doesn't move the selection.
+  await page.locator('button[aria-label="Send"]').waitFor({ timeout: 15000 })
+  const para = page.locator('.assistant p', { hasText: 'Saturday looks perfect' }).first()
+  await para.waitFor()
+  // Double-click selects a word and shows the floating pill.
+  const box = await para.boundingBox()
+  if (!box) throw new Error('reply paragraph has no bounding box')
+  await page.mouse.dblclick(box.x + 24, box.y + 10)
+  const pill = page.locator('.selection-reply-pill')
+  await pill.waitFor()
+  if (shots) await page.screenshot({ path: join(shots, 'selection-quick-reply-pill.png') })
+  // Clicking Reply opens the inline quick-reply popover right at the selection.
+  await pill.getByRole('button', { name: 'Reply to selection' }).click()
+  const popover = page.locator('.selection-reply-popover')
+  await popover.waitFor()
+  await page.keyboard.type('Tell me more about this')
+  if (shots) await page.screenshot({ path: join(shots, 'selection-quick-reply-popover.png') })
+  // Enter accumulates the quote + comment to the composer.
+  await page.keyboard.press('Enter')
+  await popover.waitFor({ state: 'detached' })
+  await page.locator('.quote-chip').first().waitFor()
+  if (shots) await page.screenshot({ path: join(shots, 'selection-quick-reply-accumulated.png') })
+  // Triple-click selects the whole paragraph, opens Reply, and Ctrl+Enter sends right away.
+  const box2 = await para.boundingBox()
+  if (!box2) throw new Error('reply paragraph has no bounding box after quote chip')
+  await page.mouse.click(box2.x + 80, box2.y + 10, { clickCount: 3 })
+  await pill.waitFor()
+  await pill.getByRole('button', { name: 'Reply to selection' }).click()
+  await popover.waitFor()
+  await page.keyboard.type('Yes, add it to my calendar!')
+  await page.keyboard.press('Control+Enter')
+  await popover.waitFor({ state: 'detached' })
+  await page.locator('.quoted-part').first().waitFor({ timeout: 8000 })
+  if (shots) await page.screenshot({ path: join(shots, 'selection-quick-reply-sent.png') })
 })
 await check('the chat list opens a chat with its card', async () => {
   await rail('Chats')
@@ -364,7 +382,7 @@ await check("a pane whose plugin is turned off closes, and stays closed when the
 })
 
 await browser.close()
-server.close()
+close()
 if (problems.length) {
   console.error(`\nThe demo has ${problems.length} problem(s):\n${problems.map(p => `- ${p}`).join('\n')}`)
   process.exit(1)

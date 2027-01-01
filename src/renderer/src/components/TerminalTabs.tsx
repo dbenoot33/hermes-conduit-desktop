@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { horizontalListSortingStrategy } from '@dnd-kit/sortable'
 import type { Terminal } from '@xterm/xterm'
 import { t } from '@shared/i18n'
@@ -26,6 +26,7 @@ type Props = {
   pick: (id: string) => void
   order: (ids: string[]) => void
   rename: (row: TerminalRow, title: string) => Promise<boolean>
+  local: (id: string, action: 'hide' | 'close') => void
   close: (row: TerminalRow) => void
   start: (axis?: Axis) => void
   detach: () => void
@@ -34,7 +35,7 @@ type Props = {
 }
 
 export function TerminalTabs({ rows, active, panes, zoomed, font, busy, available, drawer, clients,
-  connected, pick, order, rename, close, start, detach, zoom, resize }: Props) {
+  connected, pick, order, rename, local, close, start, detach, zoom, resize }: Props) {
   const away = useContext(PaneAway)
   type Panel = 'rename' | 'search' | 'close'
   const [pending, setPending] = useState<{ id: string; kind: Panel; token?: number } | null>(null)
@@ -68,10 +69,19 @@ export function TerminalTabs({ rows, active, panes, zoomed, font, busy, availabl
     setCopied(false)
   }
   function end() { dismiss(); focus() }
+  // Chromium ignores focus while the destination xterm is still hidden.
+  // Consume only this activation on the next commit. Arrow keys stay on the strip.
+  const focusAfterPick = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    const id = focusAfterPick.current
+    focusAfterPick.current = null
+    if (id === active && !away) clients.get(id)?.focus()
+  })
   function select(id: string) {
     dismiss()
+    focusAfterPick.current = id === active ? null : id
     pick(id)
-    clients.get(id)?.focus()
+    if (id === active) focus()
   }
   function step(items: string[], by: number) {
     select(items[(items.indexOf(active) + by + items.length) % items.length]!)
@@ -88,9 +98,7 @@ export function TerminalTabs({ rows, active, panes, zoomed, font, busy, availabl
   function requestClose(row: TerminalRow) {
     if (busy) return
     dismiss()
-    pick(row.id)
-    if (row.exited) close(row)
-    else setPanel('close', row.id)
+    local(row.id, 'close')
   }
   function showMenu(id: string, x: number, y: number) {
     dismiss()
@@ -144,6 +152,7 @@ export function TerminalTabs({ rows, active, panes, zoomed, font, busy, availabl
       event.preventDefault()
     }
     const keys = (event: KeyboardEvent) => {
+      if (event.target instanceof Element && event.target.closest('.session-list')) return
       if (event.isComposing || event.defaultPrevented) return
       const key = event.key.toLowerCase()
       const modKey = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && event.shiftKey && !event.metaKey
@@ -153,7 +162,7 @@ export function TerminalTabs({ rows, active, panes, zoomed, font, busy, availabl
       else if (modKey && key === 'd' && !(mac && event.altKey)) {
         if (available && !busy && !event.repeat && panes.length < 4) start((mac ? event.shiftKey : event.altKey) ? 'below' : 'right')
       } else if (!modKey || event.altKey) return
-      else if (key === 't') { if (available && !busy && !event.repeat) start() }
+      else if (key === 't' && !(mac && event.shiftKey)) { if (available && !busy && !event.repeat) start() }
       else if (key === 'i') edit(current)
       else if (key === 'f') search()
       else if (key === 'enter' && event.shiftKey && split) zoom()
@@ -278,6 +287,8 @@ export function TerminalTabs({ rows, active, panes, zoomed, font, busy, availabl
       {item(t('Copy'), copy, !clients.get(active)?.hasSelection())}
       <TerminalZoomControls font={font} onChange={resize} />
       <hr />
+      {item(t('Hide terminal'), () => local(current.id, 'hide'), busy)}
+      {item(t('End terminal'), () => setPanel('close', current.id), busy)}
       {item(t('Close Tab'), () => requestClose(current), busy)}
     </div>}
     {panel === 'search' && <TerminalSearchForm terminal={clients.get(active)} query={query} onQueryChange={setQuery} onClose={end} />}

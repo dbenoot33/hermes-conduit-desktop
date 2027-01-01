@@ -88,6 +88,8 @@ export type CloudResult =
   | { ok: false; error: string; signedIn: boolean }
 
 export interface SignInRequest {
+  /** The form's interactive attempt, so leaving it can't cancel a later sign-in. Never saved. */
+  attemptId?: string
   url: string
   method: SignInMethod
   /** With `oidc`: the Hermes Cloud agent at `url`, signed in through the Hermes Cloud sign-in instead of its own page. */
@@ -308,15 +310,49 @@ export type LinksOpenIn = 'computer' | 'conduit'
 export type AppIconChoice = 'dark' | 'light' | 'mark'
 
 /** A global shortcut picked in Settings: Quick Ask's, or the one that starts a Live call. */
-export type HotkeyName = 'quickAsk' | 'liveCall' | 'liveCallHere'
+export type HotkeyName = 'quickAsk' | 'liveCall' | 'liveCallHere' | 'voiceControl'
+
+/** A question handed to Quick Ask to send: the words, and the bot and project it goes to. */
+export interface QuickAskWords {
+  text: string
+  profile?: string
+  folder?: string
+}
+
+/** What Voice Control's window needs held for it: its height (0 hides it), Escape while it's busy, and a yes key while it asks. */
+export interface VoiceControlNeeds {
+  height: number
+  busy: boolean
+  asking: boolean
+}
+
+/** Voice Control's own small window (main/voiceControl.ts); every other page gets no answer. */
+export interface VoiceControlApi {
+  /** The page listens now: a press that opened its window is handed over. */
+  ready(): void
+  needs(needs: VoiceControlNeeds): Promise<{ yes: string | null; escape: boolean }>
+  /** One scroll of the window in front. Anything but a scroll is refused. */
+  scroll(text: string): Promise<{ ok: boolean; message: string }>
+  stopScroll(): void
+  /** Quick Ask opens without taking the keyboard, and sends it. */
+  send(words: QuickAskWords): Promise<boolean>
+  onPress(listener: (now: { calling: boolean; reader: boolean }) => void): () => void
+  onCancel(listener: () => void): () => void
+  onYes(listener: () => void): () => void
+}
 
 export interface HotkeyState {
   accelerator: string | null
   registered: boolean
 }
 
+/** What the composer's Screenshot came to: a PNG data URL, called off, or a screen that can't be captured (no permission). */
+export type ScreenshotPick = { kind: 'taken'; url: string } | { kind: 'cancelled' } | { kind: 'failed' }
+
 export interface ConduitApi {
   platform: Platform
+  /** True when Electron's native OS screen/window picker (`useSystemPicker`) is available (macOS 15+). */
+  hasScreenPicker?: boolean
   /** The OS's own version ("27.0.0" on macOS 27): its window buttons' size follows it. */
   systemVersion?: string
   /** What the user picked in Settings, and the language that gives. */
@@ -375,14 +411,21 @@ export interface ConduitApi {
   graphics(): Promise<GraphicsState>
   setGraphics(on: boolean): Promise<GraphicsState>
   restartApp(): void
+  /** Settings › Appearance › Interface size (desktop issue 2664): one of INTERFACE_SIZES, for every window; null where there's no window to size (the website's demo). */
+  interfaceSize(): Promise<number | null>
+  setInterfaceSize(size: number): Promise<number | null>
+  /** The size picked in another window's Settings. */
+  onInterfaceSize(listener: (size: number) => void): () => void
   /** Asks for Touch ID or Windows Hello and, once given, opens the saved hosts. */
   unlock(): Promise<boolean>
   /** Crash and freeze reports kept on this computer, and those Conduit still asks about. */
   /** The wake phrase: its offline model and the listener (hidden window, on this computer only). */
   wake: {
-    guestListen(id: string, action: 'listen' | 'mute' | 'end'): void
+    /** `command`: listens past pauses until `finish`, which answers with everything heard (Voice Control). */
+    guestListen(id: string, action: 'listen' | 'command' | 'finish' | 'mute' | 'end'): void
     onGuestHeard(listener: (event: { id: string; text?: string; ready?: boolean }) => void): () => void
-    models(): Promise<WakeModelsState>
+    /** `installedOnly`: what's on this computer, without reading Vosk's list. */
+    models(installedOnly?: boolean): Promise<WakeModelsState>
     /** WakeModelsState's `copy`, without reading Vosk's list: asked when Conduit opens, to delete the copies an earlier version left. */
     modelCopy(): Promise<string | null>
     download(lang: string, callId?: string): Promise<'installed' | 'failed' | 'busy'>
@@ -517,14 +560,18 @@ export interface ConduitApi {
    * for cancelViewHostFile.
    */
   viewHostFile(path: string, profile?: string, ticket?: string): Promise<{ url: string } | { error: string }>
-  /** Stops a viewer's copy still downloading, by its ticket: the viewer closed or moved to another file. */
+  /**
+   * Stops a viewer's copy still downloading, by its ticket: the viewer closed or moved to another file. The copy it
+   * was showing goes back to the six kept (desktop#2546).
+   */
   cancelViewHostFile(ticket: string): void
   /**
    * Writes a picture, sound, video or PDF staged in the composer (its bytes,
    * base64) for the viewer its chip opens, and gives the copy's address on
-   * the file scheme, or what went wrong (desktop#611).
+   * the file scheme, or what went wrong (desktop#611). `ticket` names the copy
+   * for cancelViewHostFile, as viewHostFile's does.
    */
-  viewStagedFile(name: string, mime: string, base64: string): Promise<{ url: string } | { error: string }>
+  viewStagedFile(name: string, mime: string, base64: string, ticket?: string): Promise<{ url: string } | { error: string }>
   /**
    * Opens a page (.html, .htm, .xhtml) on the Hermes host in a browser: null,
    * or what went wrong (desktop#554). With no `where` the person picks from a
@@ -543,6 +590,10 @@ export interface ConduitApi {
   copyImage(bytes: ArrayBuffer): Promise<boolean>
   /** A card's page as a PNG at twice its size, drawn whole at `width` CSS pixels; null when it couldn't be. */
   cardPicture(html: string, width: number): Promise<Uint8Array | null>
+  prepareSlidePdf(source: import('./slidePdf').SlidePdfSource): Promise<import('./slidePdf').SlidePdfPrepared>
+  previewSlidePdf(id: string, index: number): Promise<string | null>
+  saveSlidePdf(id: string): Promise<import('./slidePdf').SlidePdfSaved>
+  cancelSlidePdf(id: string): Promise<void>
   /**
    * Saves a Kanban task's attachment where the person picks, streamed from
    * the board's /attachments/{id}. 'saved', 'cancelled', or what went wrong.
@@ -556,7 +607,7 @@ export interface ConduitApi {
   saveChatExport(id: string, profile: string | undefined, title: string): Promise<string>
   /** `movedFrom`: the saved host that signed in again in its place, its address on the other scheme before (shared/hostAddress.ts). */
   signIn(request: SignInRequest): Promise<{ ok: true; movedFrom?: string } | { ok: false; error: string }>
-  cancelSignIn(): Promise<void>
+  cancelSignIn(attemptId: string, waitingOnly: boolean): Promise<void>
   /** Hermes Cloud: whether this computer is signed in to it, and the agents it reaches (none read when `read` is false). */
   cloudStatus(read?: boolean): Promise<CloudResult>
   /** Signs in to Hermes Cloud in the browser, then lists its agents. */
@@ -632,6 +683,8 @@ export interface ConduitApi {
   pageServed(url: string): Promise<boolean>
   /** The screen Conduit's window is on, as a PNG data URL, with the window out of the way; null when it can't be captured (no permission). */
   screenshot(): Promise<string | null>
+  /** The composer's Screenshot: Conduit's window steps aside while the user takes part of the screen or a window. */
+  pickScreenshot(): Promise<ScreenshotPick>
   liveOpenMinted(path: string): Promise<{ ok: true; id: string; model: string | null; voice: string | null; tokenPlan?: boolean } | { ok: false; error: string; code?: number }>
   liveSend(id: string, data: string | Uint8Array): void
   /** A bot's screen stream (`/api/display/ws`) on this sign-in, admitted by its `display.observe` ticket; its frames come binary on `onLive`. */
@@ -661,6 +714,8 @@ export interface ConduitApi {
   toMainWindow?(action: 'new-window' | 'settings'): void
   /** A call runs in this page (its own chat's or a docked chat's), so the Live Call shortcuts come here. */
   setCalling?(calling: boolean): void
+  /** A guest call in this page has the microphone (true) or ended. Its own report: the Live Call shortcuts don't go to it. */
+  setGuestCalling?(calling: boolean): void
   /** What the dashboard windows add to the app badge the main window draws (their own Hermes' waits). */
   onWindowsBadge?(listener: (count: number) => void): () => void
   /**
@@ -678,9 +733,10 @@ export interface ConduitApi {
   /**
    * A docked page tells the main window's pane, straight through its frame: 'moved' when its chat opened in
    * a window of its own, 'closed' when its room copy was deleted (either closes the pane), 'ask' for whether
-   * Chats is on screen, 'calling' and 'call-ended' as a call starts and ends in its chat, 'gone' when Hermes says its chat isn't there.
+   * Chats is on screen, 'calling' and 'call-ended' as a call starts and ends in its chat, 'gone' when Hermes says its chat isn't there,
+   * 'palette' when Ctrl+K is pressed in it.
    */
-  dockedToPane(message: 'moved' | 'closed' | 'ask' | 'calling' | 'call-ended' | 'gone'): void
+  dockedToPane(message: 'moved' | 'closed' | 'ask' | 'calling' | 'call-ended' | 'gone' | 'palette'): void
   /** The main window asks a docked chat to start a call (answering a ring on its dashboard), with the ring's opening. */
   onDockedCallStart?(listener: (call: DockedCallStart) => void): () => void
   /** Whether this chat window is kept on top of every other window (issue 608); null outside a chat window. */
@@ -721,6 +777,9 @@ export interface ConduitApi {
   onQuickAskShown(listener: () => void): () => void
   /** The popped-out pet's bot Quick Ask was opened to ask, taken once (pets stage 2); null when it wasn't. */
   quickAskAim?(): Promise<string | null>
+  /** A question Voice Control handed over to send, taken once. */
+  quickAskWords?(): Promise<QuickAskWords | null>
+  voiceControl?: VoiceControlApi
   /** The main window's page: which bots' pets are popped out, and what each bot is doing (shared/petWindows.ts). */
   setPetsOut?(pets: PetOut[]): void
   /** The main window's page hears what was done with a popped-out pet. */
@@ -837,6 +896,8 @@ export type MenuAction =
   | 'text-smaller'
   | 'text-normal'
   | 'shortcuts'
+  /** ⌘K: the command palette (the shortcut sheet stays on ⌘/). */
+  | 'palette'
   /** ⌘⇧R: a recording in the composer on screen, or the running one ended as Dictate (issue 1173). */
   | 'record'
   | 'toggle-sidebar'
@@ -963,6 +1024,7 @@ export const IPC = {
   openDashboardWindow: 'conduit:open-dashboard-window',
   toMainWindow: 'conduit:to-main-window',
   pageCalling: 'conduit:page-calling',
+  guestCalling: 'conduit:guest-calling',
   windowsBadge: 'conduit:windows-badge',
   closeChatWindows: 'conduit:close-chat-windows',
   chatWindows: 'conduit:chat-windows',
@@ -1018,6 +1080,15 @@ export const IPC = {
   quickAskShown: 'conduit:quick-ask-shown',
   quickAskExpanded: 'conduit:quick-ask-expanded',
   quickAskAim: 'conduit:quick-ask-aim',
+  quickAskWords: 'conduit:quick-ask-words',
+  voiceControlReady: 'conduit:voice-control-ready',
+  voiceControlNeeds: 'conduit:voice-control-needs',
+  voiceControlScroll: 'conduit:voice-control-scroll',
+  voiceControlStopScroll: 'conduit:voice-control-stop-scroll',
+  voiceControlSend: 'conduit:voice-control-send',
+  voiceControlPress: 'conduit:voice-control-press',
+  voiceControlCancel: 'conduit:voice-control-cancel',
+  voiceControlYes: 'conduit:voice-control-yes',
   petsOut: 'conduit:pets-out',
   petAction: 'conduit:pet-action',
   petWindowState: 'conduit:pet-window-state',
@@ -1054,6 +1125,11 @@ export const IPC = {
   guestTurns: 'conduit:guest-turns',
   guestClassicGrant: 'conduit:guest-classic-grant',
   guestClassicSend: 'conduit:guest-classic-send',
+  guestLiveStart: 'conduit:guest-live-start',
+  guestLiveOn: 'conduit:guest-live-on',
+  guestLiveEnd: 'conduit:guest-live-end',
+  guestLiveSend: 'conduit:guest-live-send',
+  guestLiveOver: 'conduit:guest-live-over',
   guestListen: 'conduit:guest-listen',
   guestHeard: 'conduit:guest-heard',
   guestBots: 'conduit:guest-bots',
@@ -1074,10 +1150,19 @@ export const IPC = {
   guestInvite: 'conduit:guest-invite',
   guestStage: 'conduit:guest-stage',
   guestUnstage: 'conduit:guest-unstage',
+  guestStaged: 'conduit:guest-staged',
+  guestMoveStaged: 'conduit:guest-move-staged',
+  guestStagedChanged: 'conduit:guest-staged-changed',
   guestFile: 'conduit:guest-file',
   guestAvatar: 'conduit:guest-avatar',
   guestSaveFile: 'conduit:guest-save-file',
   guestSetNotify: 'conduit:guest-set-notify',
+  guestReminders: 'conduit:guest-reminders',
+  guestDismissReminder: 'conduit:guest-dismiss-reminder',
+  guestReminder: 'conduit:guest-reminder',
+  guestRing: 'conduit:guest-ring',
+  guestRingOver: 'conduit:guest-ring-over',
+  guestCallOn: 'conduit:guest-call-on',
   pairStart: 'conduit:pair-start',
   pairConfirm: 'conduit:pair-confirm',
   pairCancel: 'conduit:pair-cancel',
@@ -1113,6 +1198,10 @@ export const IPC = {
   saveBytes: 'conduit:save-bytes',
   copyImage: 'conduit:copy-image',
   cardPicture: 'conduit:card-picture',
+  prepareSlidePdf: 'conduit:prepare-slide-pdf',
+  previewSlidePdf: 'conduit:preview-slide-pdf',
+  saveSlidePdf: 'conduit:save-slide-pdf',
+  cancelSlidePdf: 'conduit:cancel-slide-pdf',
   saveKanbanAttachment: 'conduit:save-kanban-attachment',
   saveChatExport: 'conduit:save-chat-export',
   keptRpc: 'conduit:kept-rpc',
@@ -1159,6 +1248,9 @@ export const IPC = {
   graphics: 'conduit:graphics',
   setGraphics: 'conduit:set-graphics',
   restartApp: 'conduit:restart-app',
+  interfaceSize: 'conduit:interface-size',
+  setInterfaceSize: 'conduit:set-interface-size',
+  interfaceSizeChanged: 'conduit:interface-size-changed',
   unlock: 'conduit:unlock',
   wakeModels: 'conduit:wake-models',
   wakeDownload: 'conduit:wake-download',
@@ -1173,6 +1265,7 @@ export const IPC = {
   wakeModelUrl: 'conduit:wake-model-url',
   wakePhrases: 'conduit:wake-phrases',
   wakeReport: 'conduit:wake-report',
+  wakeFinish: 'conduit:wake-finish',
   deviceReports: 'conduit:device-reports',
   sendDeviceReports: 'conduit:send-device-reports',
   declineDeviceReports: 'conduit:decline-device-reports',
@@ -1210,6 +1303,7 @@ export const IPC = {
   hostPageKey: 'conduit:host-page-key',
   pageServed: 'conduit:page-served',
   screenshot: 'conduit:screenshot',
+  pickScreenshot: 'conduit:pickScreenshot',
   liveSend: 'conduit:live-send',
   screenOpen: 'conduit:screen-open',
   liveClose: 'conduit:live-close',
@@ -1220,7 +1314,7 @@ export const IPC = {
 export type LiveSocketEvent =
   | { id: string; type: 'open' }
   | { id: string; type: 'message'; data: string }
-  /** A binary socket's frame (a bot's screen stream). */
+  /** A binary socket's frame (a bot's screen stream, Hermes' speech). */
   | { id: string; type: 'binary'; data: Uint8Array }
   | { id: string; type: 'close'; code: number; reason: string }
   | { id: string; type: 'error'; message: string }
@@ -1228,13 +1322,18 @@ export type LiveSocketEvent =
 /** Hermes' live speech to text, which every dictation streams to while it records (liveDictation.ts). */
 export const TRANSCRIBE_SOCKET_PATH = '/api/audio/transcribe-stream'
 
+/** Hermes' streamed speech, text in and PCM out, which speaks a Classic call's reply as it's written (hermesSpeechStream.ts). */
+export const SPEAK_STREAM_SOCKET_PATH = '/api/audio/speak-stream'
+
 /** The token routes whose minted socket the main process opens (Gemini Live's). */
 export const LIVE_TOKEN_PATHS = ['/api/plugins/conduit_push/gemini-live/token', '/api/plugins/conduit_push/qwen-live/token']
 
 /** Alibaba Cloud's realtime hosts, the only ones a Qwen Live credential is sent to (the phone's QwenLiveSocket.request). */
 const QWEN_HOSTS = ['.cn-beijing.maas.aliyuncs.com', '.ap-southeast-1.maas.aliyuncs.com']
-/** The Bailian (百炼) Token Plan's realtime host: the only one its plan key (`sk-sp-…`) is sent to. */
+/** The Bailian (百炼) Token Plan's realtime host: the only one its plan key is sent to. */
 export const QWEN_TOKEN_PLAN_HOST = 'token-plan.cn-beijing.maas.aliyuncs.com'
+/** How a plan key starts: a personal plan's, and a team's (hermes-conduit issue 5664). */
+const QWEN_PLAN_KEYS = ['sk-sp-', 'sk-spd-']
 
 export type MintedSocket =
   | { ok: true; url: string; headers?: Record<string, string>; model: string | null; voice: string | null; tokenPlan?: boolean }
@@ -1245,7 +1344,7 @@ export type MintedSocket =
  * `websocket_url` (wss only) with the single-use token as `access_token`;
  * Qwen's on Alibaba Cloud's realtime path, with the temporary key (`st-…`)
  * in the upgrade's Authorization header. On the Bailian Token Plan's host,
- * when the plan mints no temporary key, the plan key (`sk-sp-…`) itself, for
+ * when the plan mints no temporary key, the plan key itself (`sk-sp-…`, a team's `sk-spd-…`), for
  * that host alone (Eric's ruling, 2026-12-16).
  */
 export function mintedSocket(response: unknown): MintedSocket {
@@ -1263,7 +1362,7 @@ export function mintedSocket(response: unknown): MintedSocket {
   if (r.provider === 'qwen') {
     const host = url.hostname.toLowerCase()
     const tokenPlan = host === QWEN_TOKEN_PLAN_HOST
-    const credential = token.startsWith('st-') || (tokenPlan && token.startsWith('sk-sp-'))
+    const credential = token.startsWith('st-') || (tokenPlan && QWEN_PLAN_KEYS.some(prefix => token.startsWith(prefix)))
     if (!credential || !QWEN_HOSTS.some(suffix => host.endsWith(suffix)) || url.pathname !== '/api-ws/v1/realtime')
       return { ok: false, error: 'Invalid Qwen Live credential.' }
     return { ok: true, url: url.toString(), headers: { Authorization: `Bearer ${token}` }, model: text(r.model), voice: text(r.voice), tokenPlan }

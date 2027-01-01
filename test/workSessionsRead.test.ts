@@ -77,6 +77,114 @@ describe("the bots' workstreams read", () => {
     }
   })
 
+  it('keeps reading a bot whose workstreams only wait: they carry on with no event', async () => {
+    vi.useFakeTimers()
+    ;(window as unknown as { conduit: unknown }).conduit = { onEvent: () => () => undefined }
+    const capacity = { limit: 12, held: 2, free: 10, waiting: 2, unclear: 0 }
+    http.mockImplementation(async (_method, path: string) => (path.includes('atlas') ? { counts: { working: 2, at_work: 0 }, capacity, work: [] } : { counts: { working: 0, at_work: 0 }, work: [] }))
+    const { useWorkSessions, DOING_POLL_MS } = await import('../src/renderer/src/state/useWork')
+    let seen: ReturnType<typeof useWorkSessions> = { sessions: new Set(), byBot: new Map() }
+    function Probe() {
+      seen = useWorkSessions(['atlas', 'beacon'], true)
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    try {
+      await act(async () => root.render(createElement(Probe)))
+      await act(flush)
+      expect([seen.byBot.get('atlas')?.working, seen.byBot.get('atlas')?.waiting]).toEqual([0, 2])
+      http.mockClear()
+      await act(async () => { await vi.advanceTimersByTimeAsync(DOING_POLL_MS) })
+      expect(http.mock.calls.map(call => String(call[1]).includes('atlas'))).toEqual([true])
+      // One failed read keeps the wait and forgets how many are free, until it answers again.
+      expect(seen.byBot.get('atlas')?.capacity?.free).toBe(10)
+      http.mockRejectedValueOnce(new Error('HTTP 502'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(DOING_POLL_MS) })
+      expect([seen.byBot.get('atlas')?.waiting, seen.byBot.get('atlas')?.capacity]).toEqual([2, null])
+      await act(async () => { await vi.advanceTimersByTimeAsync(DOING_POLL_MS) })
+      expect(seen.byBot.get('atlas')?.capacity?.free).toBe(10)
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  const probe = async <R,>(use: () => R) => {
+    let seen: R
+    function Probe() {
+      seen = use()
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    await act(async () => root.render(createElement(Probe)))
+    await act(flush)
+    return { seen: () => seen, end: () => act(() => root.unmount()) }
+  }
+  /** A bot with nothing going at a limit of 12, and what the host answers once it's lowered to 2. */
+  const idle = (limit: number) => ({ policy: 'lookups', counts: { working: 0, at_work: 0 }, capacity: { limit, held: 0, free: limit, waiting: 0, unclear: 0 }, work: [] })
+
+  it('asks again when a limit is saved: a bot with nothing going is on no timer', async () => {
+    vi.useFakeTimers()
+    ;(window as unknown as { conduit: unknown }).conduit = { onEvent: () => () => undefined }
+    let limit = 12
+    http.mockImplementation(async () => idle(limit))
+    const { useWorkSessions, DOING_POLL_MS } = await import('../src/renderer/src/state/useWork')
+    const { noteWorkLimits } = await import('../src/renderer/src/state/work')
+    const hook = await probe(() => useWorkSessions(['atlas', 'beacon'], true))
+    const free = () => ['atlas', 'beacon'].map(bot => hook.seen().byBot.get(bot)?.capacity?.free)
+    try {
+      expect(free()).toEqual([12, 12])
+      // One read is on its way as the limit is saved: what it saw is from before.
+      const held: Array<(answer: unknown) => void> = []
+      http.mockImplementation(() => new Promise(resolve => held.push(resolve)))
+      act(() => noteWorkLimits('', 'atlas'))
+      expect(free()).toEqual([undefined, 12])
+      act(() => noteWorkLimits('', 'atlas'))
+      limit = 2
+      http.mockImplementation(async () => idle(limit))
+      await act(async () => {
+        held.splice(0).forEach(resolve => resolve(idle(12)))
+        await flush()
+      })
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      expect(free()).toEqual([2, 2])
+      // Another dashboard's bot of the same name says nothing about this one, and no timer was started.
+      http.mockClear()
+      act(() => noteWorkLimits('https://far.example', 'atlas'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(DOING_POLL_MS * 3) })
+      expect(http).not.toHaveBeenCalled()
+      expect(free()).toEqual([2, 2])
+    } finally {
+      hook.end()
+    }
+  })
+
+  it('forgets the open bot’s number at once, and a read asked before the change never brings it back', async () => {
+    ;(window as unknown as { conduit: unknown }).conduit = { onEvent: () => () => undefined }
+    http.mockImplementation(async () => idle(12))
+    const { useWork } = await import('../src/renderer/src/state/useWork')
+    const { noteWorkLimits } = await import('../src/renderer/src/state/work')
+    const hook = await probe(() => useWork('atlas', true, false))
+    const free = () => hook.seen().snapshot?.capacity?.free
+    try {
+      expect(free()).toBe(12)
+      const held: Array<(answer: unknown) => void> = []
+      http.mockImplementation(() => new Promise(resolve => held.push(resolve)))
+      act(() => void hook.seen().reload())
+      await act(flush)
+      act(() => noteWorkLimits('', 'atlas'))
+      await act(flush)
+      expect([free(), hook.seen().snapshot?.policy, held.length]).toEqual([undefined, 'lookups', 2])
+      await act(async () => { held[0]!(idle(12)); await flush() })
+      expect(free()).toBeUndefined()
+      await act(async () => { held[1]!(idle(2)); await flush() })
+      expect(free()).toBe(2)
+      act(() => noteWorkLimits('', 'beacon'))
+      expect(free()).toBe(2)
+    } finally {
+      hook.end()
+    }
+  })
+
   it('reads every bot once more when the last working one stops, so one that started without an event is found', async () => {
     vi.useFakeTimers()
     ;(window as unknown as { conduit: unknown }).conduit = { onEvent: () => () => undefined }

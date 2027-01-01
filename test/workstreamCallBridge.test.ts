@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { CALL_CONTEXT_MARKER } from '../src/renderer/src/state/requestWords'
 import { act, createElement, useState, type ReactElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -29,7 +30,7 @@ type ClassicProps = {
   pictureControls: ReactElement<{ onPick: (file: File) => void; waiting: unknown }>
 }
 type LiveProps = {
-  onSay: (words: string) => void
+  onSay: (words: string, contextLeft?: () => void) => unknown
   sendToCallWorkstream?: (request: string) => Promise<{ message: string; passedOn: boolean; leftPicture?: boolean } | null>
   callId?: string
   keepChatId?: string | null
@@ -270,6 +271,30 @@ describe('a call kept with a workstream’s chat sends requests into that workst
     expect(await gptDrawn!.sendToCallWorkstream!('retry?')).toEqual({ message: WORKSTREAM_CALL_REFUSED, passedOn: false })
     expect(WORKSTREAM_CALL_LEFT_PICTURE).toContain('screenshot or photo')
     view.unmount()
+  })
+
+  it('sends a workstream that waits on the user their words alone, and others the context too', async () => {
+    localStorage.setItem('conduit.voiceMode', 'gpt')
+    localStorage.setItem(consentKey('gpt'), 'true')
+    const request = `the second one${CALL_CONTEXT_MARKER}User (handled separately): the raised beds`
+    const sends = () => posts().filter(call => String(call[1]).includes('/workstreams/W3/send')).map(call => call[2])
+    const working = mount()
+    act(() => working.call().start())
+    await settle()
+    expect(await gptDrawn!.sendToCallWorkstream!(request)).toEqual({ message: WORKSTREAM_CALL_SENT, passedOn: true })
+    expect(sends()).toEqual([{ text: request }])
+    working.unmount()
+    const asking = mount({ workSnapshot: { ...work!, items: work!.items.map(item => ({ ...item, status: 'needs_you' })) } })
+    act(() => asking.call().start())
+    await settle()
+    expect(await gptDrawn!.sendToCallWorkstream!(request)).toEqual({ message: WORKSTREAM_CALL_SENT, passedOn: true, leftContext: true })
+    expect(sends()[1]).toEqual({ text: 'the second one' })
+    // The chat's queue lands in it too, and says the context stayed behind.
+    let left = 0
+    expect(await gptDrawn!.onSay(request, () => left++)).toBe(true)
+    expect(sends()[2]).toEqual({ text: 'the second one' })
+    expect(left).toBe(1)
+    asking.unmount()
   })
 
   it('clears the staged picture and tells a live model it didn’t go when the send may have landed', async () => {

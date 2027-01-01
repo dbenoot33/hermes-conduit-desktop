@@ -102,11 +102,6 @@ export function readUntilAnswered(
   step()
 }
 
-/** Whether a turn starting now is another app's: nothing this window sent is on its way, held or named to start. */
-export function startsElsewhere(state: TranscriptState): boolean {
-  return !state.running && !state.held?.length && !state.readStarted?.length && !state.items.some(item => item.kind === 'user' && item.pending)
-}
-
 /** The stored row a transcript key names, or null for a row drawn live. */
 function rowOf(key: string): number | null {
   const match = /^row-(\d+)$/.exec(key)
@@ -154,7 +149,8 @@ export function drawFromElsewhere(state: TranscriptState, item: UserItem, tip: n
     return 'shown'
   const at = Math.min(state.turnFrom ?? state.items.length, state.items.length)
   const turnFrom = state.turnFrom === undefined ? undefined : at + 1
-  return { ...state, items: [...state.items.slice(0, at), item, ...state.items.slice(at)], turnFrom }
+  // The message is here now: the last rows are the running turn's own (transcript.ts turnElsewhere).
+  return { ...state, items: [...state.items.slice(0, at), item, ...state.items.slice(at)], turnFrom, turnElsewhere: undefined }
 }
 
 

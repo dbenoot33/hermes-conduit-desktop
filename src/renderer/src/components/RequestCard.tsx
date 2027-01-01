@@ -1,11 +1,12 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { PendingRequest } from '@shared/ipc'
 import { approvalView, clarifyQuestions, lockedAnswers, type ClarifyQuestion } from '../state/needsYou'
 import { inputAnswer, inputPromptView, type InputPromptView } from '../state/inputPrompts'
-import { answeredOnHermesCard, lockAnswer } from '../state/lockAnswer'
+import { answeredOnHermesCard, lockAnswer, WAITING_CHANGED } from '../state/lockAnswer'
 import { answering, markExpired, noteLocked, type ExpiredQuestion } from '../state/expiredQuestions'
 import { useScrollReach } from '../state/scrollReach'
 import { useRequestArrival } from '../state/requestArrival'
+import { HeldButton } from './HeldButton'
 import { Icon } from './icons'
 import { t } from '@shared/i18n'
 
@@ -64,7 +65,10 @@ function ApprovalCard({ request, chatTitle, arrives = false }: CardProps) {
     setError(null)
     try {
       const ok = await window.conduit.answerRequest(request.id, { choice })
-      if (!ok) setError(t('This was already answered somewhere else.'))
+      if (ok) {
+        // A local answer only asks the waiting list to read again; a legacy send is not a host receipt.
+        window.dispatchEvent(new Event(WAITING_CHANGED))
+      } else setError(t('This was already answered somewhere else.'))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }
@@ -92,12 +96,12 @@ function ApprovalCard({ request, chatTitle, arrives = false }: CardProps) {
       ) : null}
       <div className="ask-actions">
         {view.choices.map(c => (
-          <button key={c.choice} className={`ask-btn ${c.tone}`} disabled={busy !== null} onClick={() => void answer(c.choice)}>
+          <HeldButton key={c.choice} className={`ask-btn ${c.tone}`} held={busy !== null} onClick={() => void answer(c.choice)}>
             {busy === c.choice ? '…' : c.label}
-          </button>
+          </HeldButton>
         ))}
       </div>
-      {error ? <p className="ask-error">{error}</p> : null}
+      {error ? <p className="ask-error" role="alert">{error}</p> : null}
     </section>
   )
 }
@@ -106,6 +110,18 @@ function ClarifyCard({ request, chatTitle, arrives = false }: CardProps) {
   const questions = clarifyQuestions(request.params)
   const [locked, setLocked] = useState<Record<string, string | null>>(() => lockedAnswers(request.params))
   const [error, setError] = useState<string | null>(null)
+  const card = useRef<HTMLElement>(null)
+  // An answered question's buttons leave the card, with the keyboard on them: it goes on to the next open question,
+  // which a screen reader then reads, else to the card's title, so the card has it to give back (requestArrival.ts).
+  const held = useRef(false)
+  useLayoutEffect(() => {
+    const doc = card.current?.ownerDocument
+    if (!held.current || !doc) return
+    held.current = false
+    if (doc.activeElement && doc.activeElement !== doc.body) return
+    const next = card.current?.querySelector<HTMLElement>('.ask-q:not(.done) .ask-text') ?? card.current?.querySelector<HTMLElement>('.ask-title')
+    next?.focus()
+  }, [locked])
 
   /** False once Hermes no longer waits on the request (or the answer failed), so a Skip all stops there. */
   const lock = async (question: ClarifyQuestion, answer: string | string[] | null): Promise<boolean> => {
@@ -125,6 +141,7 @@ function ClarifyCard({ request, chatTitle, arrives = false }: CardProps) {
       }
       const shown = answer === null ? null : Array.isArray(answer) ? answer.join(', ') : answer
       noteLocked(request.id, question.qid, shown)
+      held.current = !!card.current?.contains(card.current.ownerDocument.activeElement)
       setLocked(current => ({ ...current, [question.qid]: shown }))
       // The last answer settles the request on the gateway.
       if (Array.isArray(result?.remaining) && result.remaining.length === 0) void window.conduit.dismissRequest(request.id)
@@ -151,7 +168,7 @@ function ClarifyCard({ request, chatTitle, arrives = false }: CardProps) {
   }
 
   return (
-    <section className="ask" data-request aria-label={t('Question from Hermes')} aria-live="off">
+    <section className="ask" data-request aria-label={t('Question from Hermes')} aria-live="off" ref={card}>
       <header className="ask-head">
         <span className="ask-icon">
           <Icon name="chats" />
@@ -172,7 +189,7 @@ function ClarifyCard({ request, chatTitle, arrives = false }: CardProps) {
           </button>
         </div>
       ) : null}
-      {error ? <p className="ask-error">{error}</p> : null}
+      {error ? <p className="ask-error" role="alert">{error}</p> : null}
     </section>
   )
 }
@@ -261,8 +278,10 @@ function Question({
   const done = locked !== undefined
 
   return (
-    <div className={`ask-q${done ? ' done' : ''}`}>
-      <p className="ask-text">{question.question}</p>
+    <div className={`ask-q${done ? ' done' : ''}`} role="group" aria-label={question.question}>
+      <p className="ask-text" tabIndex={-1}>
+        {question.question}
+      </p>
       {done ? (
         <p className="ask-locked">
           <Icon name="check" /> {locked === null ? t('Skipped') : locked}
@@ -327,7 +346,7 @@ function InputPromptCard({ request, view, chatTitle, arrives = false }: CardProp
   const respond = async (sent: string) => {
     setBusy(true)
     setError(null)
-    const ok = await window.conduit.answerRequest(request.id, { value: sent })
+    const ok = await window.conduit.answerRequest(request.id, { value: sent }).catch(() => false)
     // What was typed goes with the card either way.
     setValue('')
     setIdentifier('')
@@ -367,7 +386,7 @@ function InputPromptCard({ request, view, chatTitle, arrives = false }: CardProp
             placeholder={t('Email or username')}
             aria-label={t('Email or username')}
             value={identifier}
-            disabled={busy}
+            readOnly={busy}
             onChange={e => setIdentifier(e.target.value)}
           />
         ) : null}
@@ -379,19 +398,19 @@ function InputPromptCard({ request, view, chatTitle, arrives = false }: CardProp
           placeholder={view.placeholder}
           aria-label={view.placeholder}
           value={value}
-          disabled={busy}
+          readOnly={busy}
           onChange={e => setValue(e.target.value)}
         />
         <div className="ask-actions">
-          <button type="button" className="ask-btn" disabled={busy} onClick={() => void respond('')}>
+          <HeldButton type="button" className="ask-btn" held={busy} onClick={() => void respond('')}>
             {view.skip}
-          </button>
-          <button type="submit" className="ask-btn primary" disabled={busy || answer === null}>
+          </HeldButton>
+          <HeldButton type="submit" className="ask-btn primary" held={busy || answer === null}>
             {busy ? '…' : view.send}
-          </button>
+          </HeldButton>
         </div>
       </form>
-      {error ? <p className="ask-error">{error}</p> : null}
+      {error ? <p className="ask-error" role="alert">{error}</p> : null}
     </section>
   )
 }

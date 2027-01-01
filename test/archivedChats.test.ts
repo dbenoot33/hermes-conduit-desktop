@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CHAT_LIST_MAX_PAGES, CHAT_LIST_PAGE, chatListPath, type ChatRow } from '../src/renderer/src/state/chats'
 import { dismissAllDialogs } from '../src/renderer/src/state/dialogs'
+import type { GuestChats } from '../src/renderer/src/state/guests'
 import { setLanguage } from '../src/shared/i18n'
 import { settle } from './hookHarness'
 
@@ -17,6 +18,7 @@ type Props = {
   host: string
   profile: string | null
   visibleVoiceIds?: ReadonlySet<string>
+  guestChats?: GuestChats
   onClose: () => void
   onRestore: (row: ChatRow) => Promise<boolean>
   onDelete: (row: ChatRow) => Promise<boolean>
@@ -89,6 +91,14 @@ afterEach(() => {
 })
 
 describe('Archived chats', () => {
+  it('leaves out Private guests’ chats and names the guest who started a Shared one', async () => {
+    http.mockResolvedValue({ sessions: [rawRow('private', 'Just for Ben'), rawRow('shared', 'Plans'), rawRow('own', 'Mine')] })
+    const sheet = render({ guestChats: { hidden: new Set(['private']), starters: new Map([['shared', { bot: 'default', name: 'Mei' }]]) } })
+    await settle()
+    const items = [...sheet.host.querySelectorAll('li')].map(li => li.querySelector('.archived-chats-details')!.textContent)
+    expect(items).toEqual(['Plansdefault · Mei started this', 'Minedefault'])
+  })
+
   it('classifies archived rows with fresh voice tags', async () => {
     const first = [rawRow('manual', 'Manual chat', 'Work'), ...excluded(CHAT_LIST_PAGE - 1)]
     const second = [

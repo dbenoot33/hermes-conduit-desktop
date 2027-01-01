@@ -6,10 +6,12 @@ import { Markdown } from './Markdown'
 import { GatewayPicture } from './Picture'
 import { CardButtons, CardField } from './CardActions'
 import { CardChatContext, keepFieldValues, keptFieldValues, startingValue } from '../state/cardActions'
+import { checklistGroups, tickKey, useChecklist } from '../state/checklists'
 import { DrawnCardContext, withFieldValues } from '../state/cardExport'
 import { runsCode, useCardProgram } from '../state/cardRuntime'
 import { CardChart } from './CardChart'
 import { CardSource, ComparisonCard, DiffCard, MediaCard, PlacesCard, WeatherCard } from './RichCards'
+import { ReviewCard } from './ReviewCards'
 
 /**
  * The cards a conduit_show call showed: drawn here for the plainer kinds,
@@ -67,7 +69,7 @@ export function BoardFollowUps({ next, onFollowUp }: { next: string[]; onFollowU
 export function CardView({ card, titled, growing, filled }: { card: Card; titled: boolean; growing?: boolean; filled?: string[] }) {
   return (
     <section className={`shown-card kind-${card.type}`}>
-      {titled && card.title ? <h4>{card.title}</h4> : null}
+      {titled && card.title && card.type !== 'callout' ? <h4>{card.title}</h4> : null}
       {card.type === 'composed' ? (
         <Composed card={card} growing={growing} filled={filled} />
       ) : (
@@ -346,6 +348,8 @@ function CardBody({ card }: { card: Card }) {
       return <PlacesCard card={card} />
     case 'diff':
       return <DiffCard card={card} />
+    case 'review':
+      return <ReviewCard card={card} />
     case 'contact':
       return (
         <div className="shown-people">
@@ -375,7 +379,7 @@ function CardBody({ card }: { card: Card }) {
     case 'table':
       return <CardTable value={card.table} />
     case 'checklist':
-      return <Checklist items={list(card.checklist)} />
+      return <Checklist card={card} />
     case 'steps':
       return (
         <ol className="shown-steps">
@@ -431,14 +435,8 @@ function CardBody({ card }: { card: Card }) {
           })}
         </div>
       )
-    case 'callout': {
-      const callout = (card.callout ?? {}) as { text?: unknown; tone?: unknown }
-      return (
-        <div className={`shown-callout ${text(callout.tone) || 'note'}`}>
-          <Markdown text={text(callout.text)} />
-        </div>
-      )
-    }
+    case 'callout':
+      return <Callout card={card} />
     case 'status': {
       const status = (card.status ?? {}) as Record<string, unknown>
       const progress = number(status.progress)
@@ -548,37 +546,46 @@ function SortableTable({ columns, rows }: { columns: string[]; rows: string[][] 
   )
 }
 
-/** A checklist the user ticks here; the ticks stay in this window. */
-function Checklist({ items }: { items: Record<string, unknown>[] }) {
-  const [ticked, setTicked] = useState<Set<number>>(new Set())
-  let group = ''
+/** A checklist the user ticks: how many are done, then its items under their groups (state/checklists.ts keeps the ticks). */
+function Checklist({ card }: { card: Card }) {
+  const { ticked, toggle } = useChecklist(card)
+  const items = list(card.checklist)
+  const done = items.filter(item => ticked.has(tickKey(text(item.text)))).length
   return (
-    <ul className="shown-checklist">
-      {items.map((item, index) => {
-        const heading = text(item.group) && text(item.group) !== group ? text(item.group) : null
-        if (heading) group = heading
-        return (
-          <li key={index}>
-            {heading ? <div className="shown-group">{heading}</div> : null}
-            <label>
-              <input
-                type="checkbox"
-                checked={ticked.has(index)}
-                onChange={() =>
-                  setTicked(current => {
-                    const next = new Set(current)
-                    if (next.has(index)) next.delete(index)
-                    else next.add(index)
-                    return next
-                  })
-                }
-              />
-              <span>{text(item.text)}</span>
-            </label>
-          </li>
-        )
-      })}
-    </ul>
+    <div className="shown-checklist">
+      <div className="meta">{t('{done} of {total} done', { done, total: items.length })}</div>
+      {checklistGroups(items).map(group => (
+        <div key={group.name}>
+          {group.name ? <div className="shown-group">{group.name}</div> : null}
+          <ul aria-label={group.name || undefined}>
+            {group.items.map((item, index) => (
+              <li key={index}>
+                <label>
+                  <input type="checkbox" checked={ticked.has(tickKey(item))} disabled={!toggle} onChange={() => toggle?.(item)} />
+                  <span>{item}</span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** A callout, after the phone's: its tone's mark, its title or else its tone's name, and what it says. */
+function Callout({ card }: { card: Card }) {
+  const callout = (card.callout ?? {}) as { text?: unknown; tone?: unknown }
+  const tone = callout.tone === 'tip' || callout.tone === 'warning' ? callout.tone : 'note'
+  const names = { tip: t('Tip'), note: t('Note'), warning: t('Warning') }
+  return (
+    <div className={`shown-callout ${tone}`}>
+      <Icon name={tone === 'tip' ? 'lightbulb' : tone === 'warning' ? 'warning' : 'info'} />
+      <div>
+        <h4>{card.title || names[tone]}</h4>
+        <Markdown text={text(callout.text)} />
+      </div>
+    </div>
   )
 }
 

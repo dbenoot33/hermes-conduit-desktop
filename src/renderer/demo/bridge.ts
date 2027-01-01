@@ -12,6 +12,7 @@
  */
 import type { ConduitApi, ConnectionStatus, GatewayEventMessage, RpcOutcome } from '../../shared/ipc'
 import type { UpdateState } from '../../shared/updates'
+import { demoAsks, installDemoAsks } from './asks'
 import { DemoHermes, demoUpdate } from './hermes'
 import { installPretendMicrophone } from './microphone'
 
@@ -52,6 +53,7 @@ export function createDemoBridge(): ConduitApi {
   const events = listeners<GatewayEventMessage>()
   const hermes = new DemoHermes(event => events.emit(event))
   installPretendMicrophone(() => hermes.hasCallLine())
+  installDemoAsks()
   const status: ConnectionStatus = {
     phase: 'open',
     url: HOST,
@@ -91,8 +93,7 @@ export function createDemoBridge(): ConduitApi {
     onEvent: listener => events.add(listener),
     keptHosts: async () => [],
     onKeptHosts: nothing,
-    requests: async () => [],
-    onRequests: nothing,
+    ...demoAsks,
     deviceReports: async () => ({ reports: [], offered: [] }),
     chatWindows: async () => [],
     screenWindows: async () => [],
@@ -112,6 +113,10 @@ export function createDemoBridge(): ConduitApi {
     httpOutcome: (method, path, body) => outcome(() => hermes.http(method, path, body)),
     keptRpc: () => Promise.resolve({ ok: false, error: 'Not in the demo', code: 404 }),
     keptHttp: () => Promise.resolve({ ok: false, error: 'Not in the demo', code: 404 }),
+    // A file attached in the message box opens from its chip, from its own bytes.
+    viewStagedFile: async (_name, mime, base64) => ({ url: `data:${mime};base64,${base64}` }),
+    // A web page can't step aside and capture the screen, so the message box has no Screenshot.
+    pickScreenshot: undefined,
     copyText: text => void navigator.clipboard?.writeText(text).catch(() => {})
   }
 

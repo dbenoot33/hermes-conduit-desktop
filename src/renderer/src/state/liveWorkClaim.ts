@@ -231,6 +231,11 @@ export class LiveWorkClaim {
     this.heardSinceReply = this.actedSinceReply = false
   }
 
+  /** Whether a claim waits out its grace. */
+  get isWaiting(): boolean {
+    return this.claimedAt !== null
+  }
+
   /** Whether to tell the voice now that nothing ran: once per request. */
   take(at = Date.now()): boolean {
     if (this.claimedAt === null || at - this.claimedAt < CLAIM_GRACE_MS || at - this.heardAt < CLAIM_GRACE_MS) return false

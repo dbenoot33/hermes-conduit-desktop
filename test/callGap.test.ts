@@ -103,6 +103,15 @@ describe('a call gap', () => {
     expect(gap.pending).toBe(false)
   })
 
+  it('finishes without words when the recorder fails to stop, keeping what was carried', async () => {
+    const { recorder } = fakeRecorder(new Blob(['pcm']))
+    const gap = new CallGap(undefined, () => ({ ...recorder, stop: () => Promise.reject(new Error('InvalidStateError')) }), async () => 'never')
+    gap.carry('then left')
+    gap.begin(stream)
+    expect(await gap.finish()).toBe('then left')
+    expect(gap.pending).toBe(false)
+  })
+
   it('stops recording when the call ends', () => {
     const { recorder, log } = fakeRecorder(new Blob(['pcm']))
     const gap = new CallGap(undefined, () => recorder)
@@ -110,6 +119,23 @@ describe('a call gap', () => {
     gap.cancel()
     expect(log).toEqual(['start', 'stop'])
     expect(gap.recording).toBe(false)
+  })
+
+  it('treats an unreadable recording as no new words and still returns carried words once', async () => {
+    tried.length = 0
+    const blob = new Blob(['speech'])
+    vi.spyOn(blob, 'arrayBuffer').mockRejectedValue(new DOMException('Read failed', 'NotReadableError'))
+    const gap = new CallGap('navia', () => fakeRecorder(blob).recorder)
+    gap.begin(stream)
+    await expect(gap.finish()).resolves.toBeNull()
+    expect(gap.pending).toBe(false)
+
+    gap.carry('take the next exit')
+    gap.begin(stream)
+    expect(await gap.finish()).toBe('take the next exit')
+    expect(gap.last).toBeNull()
+    expect(await gap.finish()).toBeNull()
+    expect(tried).toEqual([])
   })
 
   it('ends the transcription once the call stops waiting for its words', async () => {

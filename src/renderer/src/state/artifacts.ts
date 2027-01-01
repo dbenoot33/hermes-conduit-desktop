@@ -33,7 +33,11 @@ export interface ArtifactItem {
   name: string
   path?: string
   url?: string
+  /** The address as the host gave it, where `url` spells it another way: what the host knows the link by. */
+  hostUrl?: string
   host?: string
+  /** Taken out of the lists with Remove from Artifacts, and listed because Show Removed is on. */
+  removed?: boolean
   exists: boolean
   size?: number
   sessionId: string
@@ -100,6 +104,8 @@ export function parseItem(raw: unknown): ArtifactItem | null {
     messageId,
     at: timestamp * 1000
   }
+  if (!path && typeof r.url === 'string' && r.url !== url) item.hostUrl = r.url
+  if (r.removed === true) item.removed = true
   const savedAt = num(r.pinned_at)
   if (savedAt !== undefined) item.savedAt = savedAt * 1000
   const note = str(r.note)
@@ -120,14 +126,14 @@ export interface ArtifactPage {
   nextBefore: number | null
 }
 
-export function parsePage(response: unknown, showMissing = true): ArtifactPage {
+export function parsePage(response: unknown, showMissing = true, showRemoved = false): ArtifactPage {
   const r = (response ?? {}) as Row
   if (r.ok !== true || !Array.isArray(r.items)) throw new Error(t('Hermes sent artifacts CollaborativeIA can’t read.'))
-  const items = r.items.map(parseItem).filter((i): i is ArtifactItem => !!i && (showMissing || i.exists))
+  const items = r.items.map(parseItem).filter((i): i is ArtifactItem => !!i && (showMissing || i.exists) && (showRemoved || !i.removed))
   return { items: merged([], items), nextBefore: typeof r.next_before === 'number' ? r.next_before : null }
 }
 
-const withProfile = (path: string, profile?: string | null) =>
+export const withProfile = (path: string, profile?: string | null) =>
   profile && profile !== 'default' ? `${path}${path.includes('?') ? '&' : '?'}profile=${encodeURIComponent(profile)}` : path
 
 /** The list's request: a chat's ids (none for every chat), the chip, the search, and the page before `before`. */
@@ -137,6 +143,7 @@ export function listPath(options: {
   filter?: ArtifactFilter
   query?: string
   showMissing?: boolean
+  showRemoved?: boolean
   before?: number | null
 }): string {
   const params = [`limit=${PAGE_SIZE}`]
@@ -145,6 +152,7 @@ export function listPath(options: {
   const words = (options.query ?? '').trim()
   if (words) params.push(`q=${encodeURIComponent(words)}`)
   if (options.showMissing === false) params.push('missing=hide')
+  if (options.showRemoved) params.push('removed=show')
   if (options.before !== undefined && options.before !== null) params.push(`before=${options.before}`)
   return withProfile(`${ARTIFACTS_PATH}?${params.join('&')}`, options.profile)
 }
@@ -300,9 +308,19 @@ export const openablePath = (item: ArtifactItem) => (item.exists ? item.path : (
 export interface FeedStore {
   read: ArtifactItem[]
   cursor: number | null
+  /** How far back it was read, once rows were taken out of `read`: the oldest may be one of those. */
+  reach?: number
 }
 
-const oldest = (items: readonly ArtifactItem[]) => items.reduce((least, item) => Math.min(least, item.at), Infinity)
+/** How far back a store was read, by its oldest row; Infinity with none read yet. */
+const reachOf = (store: FeedStore) => store.read.reduce((least, item) => Math.min(least, item.at), store.reach ?? Infinity)
+
+/** The store without the rows `gone` names. They were read all the same, so the list's cutoff stays where reading got to. */
+export const withoutRows = <S extends FeedStore>(store: S, gone: ReadonlySet<string>): S => ({
+  ...store,
+  read: store.read.filter(item => !gone.has(item.id)),
+  reach: reachOf(store)
+})
 
 /**
  * Rows older than this wait: a store still paging may hold newer ones. A
@@ -313,8 +331,7 @@ function horizon(stores: readonly FeedStore[]): number | null {
   let line: number | null = null
   for (const store of stores) {
     if (store.cursor === null) continue
-    if (!store.read.length) return Infinity
-    line = Math.max(line ?? -Infinity, oldest(store.read))
+    line = Math.max(line ?? -Infinity, reachOf(store))
   }
   return line
 }
@@ -373,8 +390,8 @@ export function nextStore(stores: readonly FeedStore[]): number | null {
   let bestOldest = -Infinity
   for (const [index, store] of stores.entries()) {
     if (store.cursor === null) continue
-    if (!store.read.length) return index
-    const reach = oldest(store.read)
+    const reach = reachOf(store)
+    if (reach === Infinity) return index
     if (best === null || reach > bestOldest) {
       best = index
       bestOldest = reach

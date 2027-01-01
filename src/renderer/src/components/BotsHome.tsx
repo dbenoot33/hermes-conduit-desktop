@@ -2,6 +2,7 @@ import { WorkRing } from "./WorkRing";
 import { FitText } from "./FitText";
 import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type FormEvent, type MouseEvent, type ReactNode, type SetStateAction } from "react";
 import type { BotWork } from "../state/useWork";
+import { capacityText } from "../state/work";
 import { timeLabel } from "../state/chats";
 import { keptColor, type Bot } from "../state/bots";
 import { GlowContext } from "./GlowColors";
@@ -41,6 +42,8 @@ import { MeasuringStrategy, closestCenter, pointerWithin, useDroppable, type Col
 import { SortableContext, rectSortingStrategy, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { DragArea, SortableBlock, SortableButton, nearestPlace, onlyVertical } from "./Sortable";
 import { BotSideWork } from "./BotSideWork";
+import { ExampleRows } from "./ExampleWork";
+import { openExample } from "../state/exampleWork";
 import { SIDE_MOST, isItsWork, namedWork, sideWork, type SideWork, type WorkChat } from "../state/workSide";
 import { AvatarShapeTip, BotsGesturesTip } from "./Tips";
 import { retireTip } from "../state/tips";
@@ -330,11 +333,13 @@ export interface BotCategories {
   refileRooms?: (old: string, to: string | null) => void;
 }
 
-/** A bot's pill: what needs you first, then what's working, else nothing. */
-export function workPill(work: BotWork | undefined): { text: string; needs: boolean } | null {
+/** A bot's pill: what needs you first, then what's working, then what waits on its own jobs, else nothing. */
+export function workPill(work: BotWork | undefined): { text: string; needs: boolean; waits?: boolean } | null {
   if (!work) return null;
   if (work.needsYou > 0) return { text: t("{count} needs you", { count: work.needsYou }), needs: true };
   if (work.working > 0) return { text: t("{count} working", { count: work.working }), needs: false };
+  const waiting = work.waiting ?? 0;
+  if (waiting > 0) return { text: t("{count} waiting", { count: waiting }), needs: false, waits: true };
   return null;
 }
 
@@ -1295,18 +1300,24 @@ export function BotsHome({
     return sideWork(chats, { open, onScreen: open ? side.openWork : null });
   };
   const sideRows = (tile: MixedTile, kids = sideOf(tile), withFace = false) => {
+    const face = withFace ? <BotAvatar bot={tile.bot} size={18} host={tile.own ? undefined : tile.host} /> : undefined;
+    // The Workstreams guide's examples, under a bot with no work of its own yet.
+    const example = tile.own && tileOpen(tile) && !kids?.rows.length ? <ExampleRows key={`example:${tile.key}`} bot={tile.bot.name} face={face} /> : null;
     return kids ? (
+      <Fragment key={`work:${tile.key}`}>
       <BotSideWork
-        key={`work:${tile.key}`}
         side={kids}
         chats={workOf(tile)?.chats ?? []}
         botName={tile.bot.title}
-        face={withFace ? <BotAvatar bot={tile.bot} size={18} host={tile.own ? undefined : tile.host} /> : undefined}
+        face={face}
         openIds={tileOpen(tile) ? (side.openIds ?? []) : []}
         onOpen={(chat) => onOpenWork?.(tile, chat)}
         onAll={() => onAllWork?.(tile)}
         motionKey={withFace ? `work:${tile.key}` : undefined}
+        open={tile.own && tileOpen(tile)}
       />
+      {example}
+      </Fragment>
     ) : null;
   };
   /** A bot's row; `pinned`: its larger tile in the Pinned band, its face, name and state under it. */
@@ -1326,8 +1337,11 @@ export function BotsHome({
     // What waits on you is named right under its row, so the row has its last message, as drawn, and not the same words again
     // (Eric's locked drawing, 2026-12-23). A question asked in the Bot Chat has no row of its own, and keeps them.
     const needsBelow = !pinned && needs > 0 && (kids?.rows.filter((chat) => chat.tone === "needs").length ?? 0) >= needs;
-    const busy = !needs && (!!pill || (tile.own && runningProfiles.has(bot.name)));
-    const status = pill?.text ?? (busy ? t("Working") : null);
+    // Workstreams that only wait on their own jobs aren't at work: no ring, and the words stay still.
+    const busy = !needs && ((!!pill && !pill.waits) || (tile.own && runningProfiles.has(bot.name)));
+    const waits = !!pill?.waits && !busy;
+    const status = pill && (!pill.waits || waits) ? pill.text : busy ? t("Working") : null;
+    const places = botWork?.capacity ? capacityText(botWork.capacity) : null;
     // A reply not seen yet (hermes-conduit issue 4349): a gold dot where nothing needs you.
     const unread = !needs && !open && (botUnread?.(tile) ?? false);
     // The step it's on: the open chat's live step, else another chat's (the plugin's live steps), else its workstream's; never the chat's last message (Eric, 2026-11-26).
@@ -1337,8 +1351,12 @@ export function BotsHome({
       className: `row bot-side-bot${pinned ? " bot-side-pin" : ""}${open ? " open" : ""}${picked ? " picked" : ""}${dropTarget === tile.key ? " drop-target" : ""}`,
       "aria-current": open ? ("true" as const) : undefined,
       "aria-pressed": picked || undefined,
-      title: status ? `${bot.title} · ${status}` : undefined,
+      title: status || places ? [bot.title, status, places].filter(Boolean).join(" · ") : undefined,
+      // Without it a screen reader gets the whole tooltip, the row's own words again.
+      "aria-description": places ?? undefined,
       onClick: () => {
+        // From a look inside one of the guide's examples, back to the bot's chat.
+        openExample(null);
         if (tile.own) return openOrPick(bot);
         const far = draft ? farOf(tile) : null;
         if (!far) return onOpenOther?.({ host: tile.host, bot });
@@ -1366,7 +1384,7 @@ export function BotsHome({
             {/* The whole name on up to two lines, broken only between words, a word too wide for the tile
                 shrinking to fit; the state on one line, a little smaller before any "…" (issue 4023). */}
             <FitText className="row-title" text={bot.title} min={0.7} />
-            {status ? <FitText className={`meta bot-side-pill${needs ? " needs" : ""}`} text={status} min={0.8} /> : null}
+            {status ? <FitText className={waits ? "meta" : `meta bot-side-pill${needs ? " needs" : ""}`} text={status} min={0.8} /> : null}
           </span>
         ) : (
         <span className="bot-side-text">
@@ -1389,6 +1407,8 @@ export function BotsHome({
               </span>
               {doingNow ? <span className="sr-only">{status}</span> : null}
             </>
+          ) : waits ? (
+            <span className="meta">{status}</span>
           ) : bot.lastLine ? (
             <span className="meta">{bot.lastLine}</span>
           ) : null}
@@ -1469,7 +1489,7 @@ export function BotsHome({
         {onHide ? <HideListButton onHide={onHide} /> : null}
       </div>
       {notice || actionError ? (
-        <p className="error-text bots-notice bot-side-notice">
+        <p className="error-text bots-notice bot-side-notice" role="alert">
           {actionError ?? notice}{" "}
           {!actionError && onDismissNotice ? (
             <button className="link" onClick={onDismissNotice}>

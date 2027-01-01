@@ -21,7 +21,9 @@ import {
   isMissingInboxRpc,
   isRunningInboxSession,
   isStaleInboxList,
-  rollbackOptimisticInboxRead
+  rollbackOptimisticInboxRead,
+  forgetInboxItem,
+  inboxDays
 } from '../src/renderer/src/state/inbox'
 import { useInbox, type InboxHandle } from '../src/renderer/src/state/useInbox'
 
@@ -467,5 +469,41 @@ describe("the Inbox's profiles under All (issue 4615)", () => {
     expect(first).toBe(missing)
     expect(isMissingInboxRpc(first)).toBe(true)
     expect(await settleInboxLists(['default', 'rei'], async () => ok)).toHaveLength(2)
+  })
+})
+
+describe('A report deleted from the Inbox (hermes-conduit issue 5336)', () => {
+  const item = (sessionId: string, unread = false, deliveredAt = 100) => ({ sessionId, jobId: 'j', jobName: 'Brief', deliveredAt, preview: '', unread, running: false })
+  const listed = applyInboxList(enterInboxScope(initialInboxState(), 'h', true), { items: [item('a', true), item('b')], unreadCount: 3 }, 'h')
+
+  it('takes its row and its unread with it, and drops a list asked for before', () => {
+    const next = forgetInboxItem(listed, 'a', 'h')
+    expect(next.items.map(i => i.sessionId)).toEqual(['b'])
+    expect(next.unreadCount).toBe(2)
+    expect(isStaleInboxList(next, listed.readEpoch)).toBe(true)
+    expect(forgetInboxItem(listed, 'b', 'h').unreadCount).toBe(3)
+  })
+
+  it('leaves another dashboard or profile shown since as it was', () => {
+    expect(forgetInboxItem(listed, 'a', 'other')).toBe(listed)
+  })
+})
+
+describe('The Inbox by day (hermes-conduit issue 5309)', () => {
+  it('groups the runs by the day they arrived, in the list order', () => {
+    const now = new Date(2026, 11, 28, 9).getTime()
+    const at = (day: number, hour: number) => new Date(2026, 11, day, hour).getTime() / 1000
+    const run = (sessionId: string, deliveredAt: number) => ({ sessionId, jobId: 'j', jobName: 'J', deliveredAt, preview: '', unread: false, running: false })
+    const days = inboxDays([run('a', at(28, 8)), run('b', at(28, 1)), run('c', at(27, 23)), run('d', at(2, 5)), run('e', 0)], now)
+    expect(days.map(d => [d.day, d.items.map(i => i.sessionId)])).toEqual([
+      ['Today', ['a', 'b']],
+      ['Yesterday', ['c']],
+      ['Dec 2', ['d']],
+      [null, ['e']]
+    ])
+    // A day keeps its key when its first run goes and past midnight; one the list comes back to is told apart.
+    const again = inboxDays([run('b', at(28, 1)), run('c', at(27, 23)), run('f', at(28, 2))], now + 86_400_000)
+    expect(again.slice(0, 2).map(d => d.key)).toEqual(days.slice(0, 2).map(d => d.key))
+    expect(new Set(again.map(d => d.key)).size).toBe(3)
   })
 })

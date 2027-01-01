@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { FunctionComponent } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { configSettingId, searchSettings, settingsIndex, SETTINGS_GROUPS, SETTINGS_PAGES, type IndexedSetting } from '../src/renderer/src/state/settingsIndex'
+import { configSettingId, searchSettings, settingAvailable, settingsIndex, SETTINGS_GROUPS, SETTINGS_PAGES, type IndexedSetting } from '../src/renderer/src/state/settingsIndex'
 import { revealSetting } from '../src/renderer/src/state/revealSetting'
 
 const renderer = join(__dirname, '../src/renderer/src')
@@ -352,7 +352,8 @@ describe('Settings search field and results', () => {
               list,
               onOpen,
               onClear: () => setQuery(''),
-              unavailable: (entry: IndexedSetting) => (entry.needs === 'connected' ? 'Not connected to Hermes.' : null)
+              unavailable: (entry: IndexedSetting) => (entry.needs === 'connected' ? 'Not connected to Hermes.' : null),
+              scopeOf: (entry: IndexedSetting) => (entry.id === 'voice.talkOver' ? 'This computer only' : null)
             })
           : null
       )
@@ -376,7 +377,7 @@ describe('Settings search field and results', () => {
     type('t')
     expect(host.querySelector('[role="status"]')?.textContent).toBe('Matching settings: 3')
     const rows = [...host.querySelectorAll<HTMLButtonElement>('#settings-search-results button')]
-    expect(rows.map(b => b.textContent)).toEqual(['TimezoneNot connected to Hermes.', 'Talk over it on the speakerVoice', 'Push to talkVoice › Classic'])
+    expect(rows.map(b => b.textContent)).toEqual(['TimezoneNot connected to Hermes.', 'Talk over it on the speakerVoiceThis computer only', 'Push to talkVoice › Classic'])
     expect(rows[0]!.disabled).toBe(true)
     type('zzz')
     expect(host.querySelector('[role="status"]')?.textContent).toBe('No matching settings for “zzz”')
@@ -408,5 +409,27 @@ describe('Settings search field and results', () => {
     press(host.querySelector('#settings-search-results button')!, 'Escape')
     expect(input.value).toBe('')
     expect(document.activeElement).toBe(input)
+  })
+})
+
+
+describe('settingAvailable', () => {
+  const at = { url: true, hosts: 2, links: true, directory: true, mac: true }
+  const need = (needs?: IndexedSetting['needs']): IndexedSetting => ({ id: 'x', label: 'X', page: 'chat', needs })
+
+  it('offers a setting by what the host and app provide', () => {
+    expect(settingAvailable(need('links'), at)).toBe(true)
+    expect(settingAvailable(need('links'), { ...at, links: false })).toBe(false)
+    expect(settingAvailable(need('links'), { ...at, url: false })).toBe(false)
+    expect(settingAvailable(need('directory'), at)).toBe(true)
+    expect(settingAvailable(need('directory'), { ...at, directory: false })).toBe(false)
+    expect(settingAvailable(need('host'), at)).toBe(true)
+    expect(settingAvailable(need('host'), { ...at, url: false })).toBe(false)
+    expect(settingAvailable(need('mac'), at)).toBe(true)
+    expect(settingAvailable(need('mac'), { ...at, mac: false })).toBe(false)
+    expect(settingAvailable(need('dashboards'), at)).toBe(true)
+    expect(settingAvailable(need('dashboards'), { ...at, hosts: 1 })).toBe(false)
+    expect(settingAvailable(need('connected'), { url: false, hosts: 0, links: false, directory: false, mac: false })).toBe(true)
+    expect(settingAvailable(need(undefined), { url: false, hosts: 0, links: false, directory: false, mac: false })).toBe(true)
   })
 })

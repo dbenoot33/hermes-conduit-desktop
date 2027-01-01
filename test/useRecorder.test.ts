@@ -180,3 +180,44 @@ it('hands a recording the length cap stopped to onCapped instead of dropping it'
     vi.useRealTimers()
   }
 })
+
+it('waits for a voice without recording, then records from just before it, streaming what it kept', async () => {
+  const live = { push: vi.fn(), end: vi.fn(async () => 'live words'), cancel: vi.fn(), heardSeconds: 99 }
+  liveMock.mockReturnValue(live)
+  const onVoice = vi.fn()
+  await act(async () => { await hook.start({ onVoice }) })
+  expect(hook.recording).toBe(false)
+  expect(recorders).toHaveLength(0)
+  const hear = (level: number, blocks: number) => {
+    for (let i = 0; i < blocks; i++) contexts[0]!.tap.onaudioprocess!({ inputBuffer: { getChannelData: () => new Float32Array(1024).fill(level) } })
+  }
+  hear(0, 100)
+  expect(onVoice).not.toHaveBeenCalled()
+  hear(0.2, 6)
+  expect(onVoice).toHaveBeenCalled()
+  expect(liveMock).not.toHaveBeenCalled()
+  act(() => void expect(hook.take({ profile: 'furina' })).toBe(true))
+  expect(hook.recording).toBe(true)
+  // About a second and a half kept, not all 6.8 s.
+  const kept = live.push.mock.calls.length
+  expect(kept).toBeGreaterThan(20)
+  expect(kept).toBeLessThan(26)
+  hear(0.2, 10)
+  expect(live.push).toHaveBeenCalledTimes(kept + 10)
+  let clip: Awaited<ReturnType<typeof hook.stop>> = null
+  await act(async () => { clip = await hook.stop() })
+  expect(clip!.mime).toBe('audio/wav')
+  expect(clip!.blob.size).toBe(44 + (kept + 10) * 1024 * 2)
+  await expect(clip!.live).resolves.toBe('live words')
+  expect(tracks[0]!.stop).toHaveBeenCalledOnce()
+  expect(hook.take()).toBe(false)
+})
+
+it('lets go of a microphone nobody talked into', async () => {
+  await act(async () => { await hook.start({ onVoice: vi.fn() }) })
+  act(() => hook.cancel())
+  expect(tracks[0]!.stop).toHaveBeenCalledOnce()
+  expect(hook.take()).toBe(false)
+  await act(async () => { await hook.start() })
+  expect(hook.recording).toBe(true)
+})

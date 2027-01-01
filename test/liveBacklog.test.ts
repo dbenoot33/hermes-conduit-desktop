@@ -1,3 +1,5 @@
+import { videoDataFrame } from '../src/renderer/src/state/localLive'
+import { audioAppend } from '../src/renderer/src/state/grokLive'
 import { describe, expect, it } from 'vitest'
 import { AUDIO_BACKLOG_BYTES, LiveUplink, STALLED_AUDIO_MS, STALLED_BYTES, isAudioFrame, liveSendDecision } from '../src/main/liveBacklog'
 
@@ -46,5 +48,37 @@ describe('live-call sends on a slow connection', () => {
     expect(uplink.decide(AUDIO_BACKLOG_BYTES + 500, geminiAudio, 12_000)).toBe('drop')
     // Caught up: audio goes out again.
     expect(uplink.decide(0, geminiAudio, 14_000)).toBe('send')
+  })
+
+  it('does not restart the dropped microphone deadline for every live video frame', () => {
+    const uplink = new LiveUplink()
+    const video = JSON.stringify(videoDataFrame('A'.repeat(253_336), 'camera', false))
+    const mic = JSON.stringify(audioAppend(new Float32Array(1024)))
+    expect(uplink.decide(0, video, 0)).toBe('send')
+    let held = video.length
+    for (let ms = 0; ms < STALLED_AUDIO_MS; ms += 1000) {
+      expect(uplink.decide(held, mic, ms)).toBe('drop')
+      if (uplink.decide(held, video, ms + 900) === 'send') held += video.length
+    }
+    expect(uplink.decide(held, mic, STALLED_AUDIO_MS)).toBe('stalled')
+    expect(new LiveUplink().decide(0, mic, STALLED_AUDIO_MS)).toBe('send')
+  })
+
+  it('protects pinned pictures and resumes live video as a slow link drains', () => {
+    const uplink = new LiveUplink()
+    const video = JSON.stringify(videoDataFrame('AAAA', 'screen', false))
+    const pinned = JSON.stringify(videoDataFrame('AAAA', 'screen', true))
+    const held = AUDIO_BACKLOG_BYTES + 500
+    expect(uplink.decide(held, video, 0)).toBe('send') // no microphone
+    expect(uplink.decide(held, grokAudio, 100)).toBe('drop')
+    expect(uplink.decide(held, video, 1000)).toBe('drop')
+    expect(uplink.decide(held, pinned, 1050)).toBe('send')
+    expect(uplink.decide(held, grokAudio, 1100)).toBe('drop') // silence on mute
+    expect(uplink.decide(held, video, 2500)).toBe('send')
+    expect(uplink.decide(held, grokAudio, 3000)).toBe('drop')
+    expect(uplink.decide(held - 100, grokAudio, 6000)).toBe('drop')
+    expect(uplink.decide(held - 100, grokAudio, 8100)).toBe('drop')
+    expect(uplink.decide(0, video, 8200)).toBe('send')
+    expect(uplink.decide(0, grokAudio, 8300)).toBe('send')
   })
 })

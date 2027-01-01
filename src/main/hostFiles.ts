@@ -84,6 +84,11 @@ export function hostFilePath(route: 'download' | 'read-data-url' | 'read-text', 
   return sessionId ? `${scoped}&session_id=${encodeURIComponent(sessionId)}` : scoped
 }
 
+/** The bytes a window sent to be saved or copied: of a view on a larger buffer, only the view's own. */
+export function sentBytes(data: ArrayBuffer | ArrayBufferView): Buffer {
+  return data instanceof ArrayBuffer ? Buffer.from(data) : Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+}
+
 /** A base64 data URL's bytes, or null when it isn't one. */
 export function dataUrlBytes(value: unknown): Buffer | null {
   if (typeof value !== 'string') return null

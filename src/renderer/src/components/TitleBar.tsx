@@ -261,6 +261,7 @@ export function Brand({ subtitle, hosts = [], currentUrl, onSwitch, onOpenWindow
     ) : (
       <span className={`rail-brand-state ${alert.tone}`} aria-hidden="true" />
     )
+    const markClass = alert?.tone === 'quiet' ? 'rail-brand-mark connecting' : 'rail-brand-mark'
     // The tooltip says what a press does: switch Hermes, or choose your picture with one Hermes.
     const does = switchable ? t('Switch Hermes') : onPicture ? (picture ? t('Change Your Picture…') : t('Choose Your Picture…')) : null
     const tip = [label, alert?.text, does].filter(Boolean).join('\n')
@@ -283,7 +284,7 @@ export function Brand({ subtitle, hosts = [], currentUrl, onSwitch, onOpenWindow
             title={tip}
             onClick={toggle}
           >
-            <span className="rail-brand-mark">
+            <span className={markClass}>
               {mark}
               {state}
             </span>
@@ -291,7 +292,7 @@ export function Brand({ subtitle, hosts = [], currentUrl, onSwitch, onOpenWindow
           </button>
         ) : (
           <div className="rail-brand-button" role="img" aria-label={[label, alert?.text].filter(Boolean).join(', ')} title={tip}>
-            <span className="rail-brand-mark">
+            <span className={markClass}>
               {mark}
               {state}
             </span>

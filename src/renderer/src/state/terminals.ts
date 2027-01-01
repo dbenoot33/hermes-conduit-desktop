@@ -102,7 +102,22 @@ export function parseFrame(data: string): TerminalFrame | null {
   return null
 }
 
-export const inputFrame = (data: string) => JSON.stringify({ type: 'input', data })
+// Check what xterm emits, including bracketed-paste markers. Never split a
+// paste: a prefix could run on its own. The plugin silently skips either excess.
+const maxInputBytes = 64 * 1024
+const maxFrameChars = 128 * 1024
+export function inputFrame(data: string): string | null {
+  // At most three UTF-8 bytes per UTF-16 code unit. Avoid encoding ordinary keys.
+  if (data.length > maxInputBytes) return null
+  if (data.length * 3 > maxInputBytes && new TextEncoder().encode(data).length > maxInputBytes) return null
+  const frame = JSON.stringify({ type: 'input', data })
+  // JSON escapes can take six characters. Python counts code points, not UTF-16 units.
+  if (frame.length > maxFrameChars) {
+    let count = 0
+    for (const _ of frame) if (++count > maxFrameChars) return null
+  }
+  return frame
+}
 export const resizeFrame = (cols: number, rows: number) => JSON.stringify({ type: 'resize', cols, rows })
 
 /** The plugin's close codes: the terminal is gone, or refused, and reconnecting won't help. */

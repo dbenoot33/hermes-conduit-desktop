@@ -411,6 +411,14 @@ export function cronReportMediaTags(report: string): string {
     .join('\n')
 }
 
+/** A cron report without the lines that only deliver a file, for Read Aloud: a path is never said, even one no card draws. */
+export function cronReportWords(report: string): string {
+  return reportLines(report)
+    .filter(({ line, literal }) => literal || !(cronReportReference(line) || /^\s*MEDIA:/i.test(line)))
+    .map(({ line }) => line)
+    .join('\n')
+}
+
 /**
  * A cron report folded to what the phone shows: a reference line (or a line that is only
  * an older plugin's `MEDIA:` tag) is just the file's name; every other line stays as written.

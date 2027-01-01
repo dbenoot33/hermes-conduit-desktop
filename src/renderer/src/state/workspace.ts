@@ -36,6 +36,21 @@ export interface WorkspaceSearch {
   truncated: boolean
 }
 
+/** The most names, and the most files with matching lines, one search lists (the plugin's SEARCH_MAX_RESULTS). */
+const MOST_LISTED = 200
+
+/**
+ * What to say of a search that stopped early, null for a whole one, as the
+ * phone does. Only a full list is one a narrower search would shorten; with
+ * less, or nothing, part of the folder was never read.
+ */
+export function partialNote(search: WorkspaceSearch): string | null {
+  if (!search.truncated) return null
+  return Math.max(search.names.length, new Set(search.matches.map(hit => hit.path)).size) >= MOST_LISTED
+    ? t('Showing the first matches. Search for something more specific to find the rest.')
+    : t('The search stopped before it reached the whole folder. There may be matches deeper inside.')
+}
+
 export interface FilePreview {
   path: string
   text: string

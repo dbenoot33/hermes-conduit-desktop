@@ -20,7 +20,7 @@ import { randomBytes } from 'node:crypto'
 import { t } from '../shared/i18n'
 import type { PcControlSettings, PcControlState, PcRequest } from '../shared/ipc'
 import { artifactFor, deleteDriver, driver, driverPath, installDriver, stopDriver } from './pcDriver'
-import { Executor, NEEDS_PERMISSION, OWN_TITLES, type Box } from './pcExecutor'
+import { Executor, NEEDS_PERMISSION, OWN_TITLES, type Box, type FrontWindow } from './pcExecutor'
 import { askPlace, outlineWhileAsking, screenOutline } from './pcPoint'
 import { choosePcControl, pcControlSettings } from './settings'
 import { adoptBareBots, pcAllowKey, pcAllowed, SCREEN_RECENT_MS } from '../shared/pcControl'
@@ -28,6 +28,7 @@ import { adoptBareBots, pcAllowKey, pcAllowed, SCREEN_RECENT_MS } from '../share
 import { STOP_KEYS, claimStopKeys, releaseStopKeys } from './pcControlKeys'
 import { deviceFactsChanged } from './thisComputer'
 import { runTalk, type TalkMemory, type TalkMode, type TalkRun } from './talkClick'
+import { matchInstant } from '../shared/talkClick'
 
 export { STOP_KEYS }
 /** The bar stays this long after the last action. */
@@ -518,7 +519,12 @@ const talkMemory: TalkMemory = { lastScroll: null }
  * driver downloaded; a dry run posts nothing and shows no bar. A request that
  * isn't an instant command comes back as a prompt for Hermes.
  */
-export async function runTalkClick(request: { text?: unknown; mode?: unknown; app?: unknown }, window: BrowserWindow): Promise<TalkRun | { ok: false; code: string; message: string }> {
+export async function runTalkClick(
+  request: { text?: unknown; mode?: unknown; app?: unknown },
+  window: BrowserWindow,
+  /** Voice Control: its own window shows what runs and stops it, so no bar comes up. */
+  voice?: { front: FrontWindow }
+): Promise<TalkRun | { ok: false; code: string; message: string }> {
   const text = typeof request?.text === 'string' ? request.text.slice(0, 2100) : ''
   const mode: TalkMode = request?.mode === 'live' ? 'live' : 'dry-run'
   const app = typeof request?.app === 'string' ? request.app.slice(0, 120) : ''
@@ -529,6 +535,7 @@ export async function runTalkClick(request: { text?: unknown; mode?: unknown; ap
   if (talkInFlight) return { ok: false, code: 'busy', message: t('Another voice command is in progress.') }
   const command = new AbortController()
   talkInFlight = command
+  if (voice) voiceInFlight = command
   const stopsAtStart = stops
   const current = () => !command.signal.aborted && stops === stopsAtStart && !window.isDestroyed()
   const close = () => command.abort()
@@ -537,7 +544,7 @@ export async function runTalkClick(request: { text?: unknown; mode?: unknown; ap
   let ready = false
   try {
     if (!current()) return { ok: false, code: 'stopped', message: t('Stopped.') }
-    if (mode === 'live') {
+    if (mode === 'live' && !voice) {
       try {
         showBar(t('Talk, it clicks'), '', '')
       } catch {
@@ -552,6 +559,7 @@ export async function runTalkClick(request: { text?: unknown; mode?: unknown; ap
       executor,
       session: TALK_SESSION,
       app,
+      ...(voice ? { front: voice.front } : {}),
       mode,
       confirm: async (step, target) => {
         if (!current()) return false
@@ -577,9 +585,10 @@ export async function runTalkClick(request: { text?: unknown; mode?: unknown; ap
     window.removeListener('closed', close)
     executor?.forget(TALK_SESSION)
     talkInFlight = null
+    if (voiceInFlight === command) voiceInFlight = null
     running--
     // Always: a dry run ending last re-arms the timer for a bar another action left up.
-    if (ready || mode !== 'live') holdBar()
+    if (ready || voice || mode !== 'live') holdBar()
     else dropBar()
     if (!running) {
       const waiting = idleWaiters
@@ -588,6 +597,22 @@ export async function runTalkClick(request: { text?: unknown; mode?: unknown; ap
     }
   }
 }
+
+let voiceInFlight: AbortController | null = null
+
+/**
+ * One scroll Voice Control heard, in the window in front. Nothing else gets through here, whatever its page asks for,
+ * and never beside a bot: while one has the screen, the user stops it first.
+ */
+export async function runVoiceScroll(text: unknown, window: BrowserWindow, front: FrontWindow): Promise<{ ok: boolean; message: string }> {
+  if (typeof text !== 'string' || matchInstant(text)?.kind !== 'scroll') return { ok: false, message: t('Not an instant command. Paste it into Hermes chat to continue.') }
+  if (active && active.bot !== t('Talk, it clicks')) return { ok: false, message: t('{bot} is using this computer. Stop it first.', { bot: active.bot }) }
+  const run = await runTalkClick({ text, mode: 'live', app: '' }, window, { front })
+  return { ok: run.ok, message: run.message }
+}
+
+/** Escape, Stop or the talk key: a scroll not posted yet isn't. Bots and their bar are left alone. */
+export const stopVoiceScroll = () => voiceInFlight?.abort()
 
 /** Stop: the bar goes, and each allowed bot's plugin hears it (the renderer posts /pc/stop). */
 export function stopControl(tell = true) {
@@ -713,6 +738,9 @@ function showBar(botName: string, host: string, chat: string) {
 /** Whole-screen captures in flight, and the bar the first of them hid. */
 let capturing = 0
 let hiddenForCaptures: BrowserWindow | null = null
+/** Voice Control's strip, which shows the user's own words: out of the capture (true) and back; answers whether it was up. */
+let stripAside: (aside: boolean) => boolean = () => false
+export const onScreenCapture = (stepAside: typeof stripAside) => (stripAside = stepAside)
 
 /**
  * Hides the bar for a whole-screen capture. Linux can't keep it out of one (Electron's
@@ -727,13 +755,15 @@ export function barOutOfCapture<T>(capture: () => Promise<T>): Promise<T> {
     shown.hide()
     hiddenForCaptures = shown
   }
+  const stripUp = capturing === 0 && stripAside(true)
   capturing++
   // A moment for the screen to be drawn without it before the capture reads it.
-  return new Promise<void>(resolve => setTimeout(resolve, hiddenForCaptures ? 100 : 0))
+  return new Promise<void>(resolve => setTimeout(resolve, hiddenForCaptures || stripUp ? 100 : 0))
     .then(capture)
     .finally(() => {
       capturing--
       if (capturing) return
+      stripAside(false)
       // The bar may have gone for good meanwhile (Stop, the timer): then nothing comes back.
       const back = hiddenForCaptures
       hiddenForCaptures = null

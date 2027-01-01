@@ -282,3 +282,21 @@ it('says a Cut note whose send never got an answer was not sent, and keeps its w
   expect(input()?.value).toBe('first')
   expect(add().disabled).toBe(false)
 })
+
+it('says which version of the Working Cut is on screen, and keeps saying it while a newer one waits', async () => {
+  await draw({ cut: 'working', cutKey: 'working', cutFrames: [45, 45] })
+  v = { ...v, cuts: { ...v.cuts, working: { ...makeCut('working'), version: 8 } } }
+  act(() => changed('fixture'))
+  await tick()
+  click(tab('Cut'))
+  await tick()
+  expect(div.querySelector('.player .lbl')?.textContent).toContain('Working Cut · Version 8')
+  ready()
+  video().currentTime = 1
+  act(() => video().dispatchEvent(new Event('seeked')))
+  v = { ...v, cuts: { ...v.cuts, working: { ...makeCut('newer'), version: 9 } } }
+  act(() => changed('fixture'))
+  await tick()
+  expect(div.querySelector('button.newer')).not.toBeNull()
+  expect(div.querySelector('.player .lbl')?.textContent).toContain('Working Cut · Version 8')
+})

@@ -59,11 +59,11 @@ export function gatherProjects(read: { profile: string; title: string; projects:
  * words fold as every search here does, case and accents both ways
  * (desktop#399), so "andre" finds "André". No query keeps them all.
  */
-export function matchingProjects(projects: readonly Project[], query: string): Project[] {
+export function matchingProjects(projects: readonly Project[], query: string, previewsOf: (project: Project) => ProjectChat[] = project => project.previews): Project[] {
   const needle = searchFold(query.trim())
   if (!needle) return [...projects]
   return projects.filter(
-    project => searchFold(project.title).includes(needle) || project.previews.some(chat => searchFold(chat.title).includes(needle))
+    project => searchFold(project.title).includes(needle) || previewsOf(project).some(chat => searchFold(chat.title).includes(needle))
   )
 }
 

@@ -14,10 +14,11 @@
  * same order as Hermes' `derive_pet_state`: a failed turn, a finished one,
  * something waiting on you, a step running, thinking, idle.
  */
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { atom, type ReadableAtom } from 'nanostores'
 import { t } from '../../../shared/i18n'
 import { gateway, keptGateway, shownHostRpc } from '../gateway'
+import { keptLarge, largeKeeper } from './keptLarge'
 import { isMissingMethod } from './missingMethod'
 import { keptPetsOut, petOutKey } from '../../../shared/petWindows'
 
@@ -182,9 +183,15 @@ function publishPet(key: string, info: PetInfo) {
   pets.set({ ...current, [key]: info })
 }
 
+/** Where a bot's pet is kept on disk between launches (keptLarge). */
+const keptPetPath = (profile: string) => `pet.info?profile=${encodeURIComponent(profile)}`
+const isPet = (kept: unknown): kept is PetInfo => Boolean(kept && typeof kept === 'object' && (kept as PetInfo).enabled && (kept as PetInfo).spritesheetBase64)
+
 /**
  * Reads a bot's pet: the cheap `pet.info.meta` first, then the sheet only when its revision isn't the one already
- * held (`knownRevision`, so an unchanged sheet comes back without its bytes).
+ * held (`knownRevision`, so an unchanged sheet comes back without its bytes). A sheet is 2 to 3.5 MB and comes over
+ * the socket a chat opens on, so the last one is kept on disk: it's drawn at once, and the next launch asks only
+ * whether it changed.
  */
 export function readPet(key: string): Promise<void> {
   const pending = reading.get(key)
@@ -198,9 +205,18 @@ export function readPet(key: string): Promise<void> {
   const publish = (key: string, info: PetInfo) => {
     if (readTokens.get(key) === token) publishPet(key, info)
   }
+  const path = keptPetPath(profile)
+  const keep = largeKeeper(path, host || undefined)
   const run = (async () => {
     try {
-      const held = pets.get()[key]
+      let held = pets.get()[key]
+      if (!held) {
+        const kept = await keptLarge(path, host || undefined)
+        if (isPet(kept)) {
+          held = kept
+          publish(key, kept)
+        }
+      }
       const meta = await rpc<PetInfo>('pet.info.meta', { profile })
       if (!meta?.enabled) {
         publish(key, NO_PET)
@@ -213,8 +229,10 @@ export function readPet(key: string): Promise<void> {
       const info = await rpc<PetInfo>('pet.info', { profile, knownRevision: held?.slug === meta.slug ? held?.spritesheetRevision : undefined })
       if (!info?.enabled) publish(key, NO_PET)
       else if (info.spritesheetUnchanged && held?.spritesheetBase64) publish(key, { ...held, ...info, spritesheetBase64: held.spritesheetBase64 })
-      else if (info.spritesheetBase64) publish(key, info)
-      else publish(key, NO_PET)
+      else if (info.spritesheetBase64) {
+        publish(key, info)
+        if (readTokens.get(key) === token) keep(info)
+      } else publish(key, NO_PET)
     } catch (error) {
       if (isMissingMethod(error) && readTokens.get(key) === token) {
         unsupported.add(host)
@@ -285,6 +303,23 @@ export function forgetPets(host?: string) {
   const kept = Object.fromEntries(Object.entries(pets.get()).filter(([key]) => host !== undefined && keyParts(key).host !== host))
   pets.set(kept)
   rereadPets(host)
+}
+
+/**
+ * The main window's pets kept to its dashboards: `url` is the one on screen, `hosts` every saved one's address. Another
+ * one shown, or a saved one added or gone, forgets the pets that aren't this Hermes' any more. The first ones learned
+ * at a launch change nothing: a sheet already on its way is that dashboard's, and dropping it downloaded it again.
+ */
+export function usePetHosts(url: string | undefined, hosts: string | undefined): void {
+  const seen = useRef<{ url?: string; hosts?: string }>({})
+  useEffect(() => {
+    const last = seen.current
+    seen.current = { url, hosts: hosts ?? last.hosts }
+    if (last.hosts !== undefined && last.hosts !== seen.current.hosts) forgetPets()
+    else if (last.url !== undefined && last.url !== url) forgetPets('')
+    // A pet asked for before Hermes could be reached is asked for again.
+    else if (last.url !== url) rereadPets('')
+  }, [url, hosts])
 }
 
 /** A bot's pet, null until it's read or while the bot has none. `host`: another combined dashboard's bot. */

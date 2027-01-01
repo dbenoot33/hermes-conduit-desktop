@@ -150,6 +150,79 @@ describe('the Plan in a production', () => {
     expect(p.facts()[0]).toContain('1:00 long at 30 fps')
   })
 
+  it('numbers the cuts a film from before the count kept, in the order they were kept, and tells agents which one plays', () => {
+    const folder = tmp()
+    mkdirSync(join(folder, '.conduit-studio'), { recursive: true })
+    const cut = (key: string) => ({ key, items: [{ id: 'a', hash: 'h', in: 0, out: 30 }], missing: [], at: 1, frames: 30, fps: 30 })
+    const pass = (key: string, id: string) => ({ ...cut(key), id, name: id })
+    writeFileSync(
+      join(folder, '.conduit-studio', 'state.json'),
+      JSON.stringify({ passes: [pass('k1', 'P-1'), pass('k2', 'P-2'), pass('k1', 'P-3')], cuts: { working: cut('k3'), approved: cut('k2') }, seq: { note: 4, change: 0, batch: 0, pass: 3 }, notes: [{ id: 'N-1', text: 'Warmer', to: null, created: 1, status: 'sent', cutKey: 'k2' }] })
+    )
+    const p = production(folder)
+    const v = p.view('', null)
+    expect(v.passes.map(p => p.version)).toEqual([1, 2, 1])
+    expect(v.cuts.working?.version).toBe(3)
+    expect(v.cuts.approved?.version).toBe(2)
+    expect(v.facts[0]).toMatch(/^The Working Cut is version 3: it has 1 shot, /)
+    // what was said on one of them before says which one
+    expect(v.notes[0]?.cutVersion).toBe(2)
+    // one that comes back has its own number, also when nothing kept it and Studio started again since
+    type Numbered = { versionOf: (kind: 'working' | 'approved', key: string) => number | undefined; s: { cutNumbers?: Record<string, number> } }
+    const numbered = p as unknown as Numbered
+    expect(numbered.versionOf('working', 'k4')).toBe(4)
+    const saved = JSON.parse(readFileSync(join(folder, '.conduit-studio', 'state.json'), 'utf8')) as object
+    writeFileSync(join(folder, '.conduit-studio', 'state.json'), JSON.stringify({ ...saved, seq: { note: 4, change: 0, batch: 0, pass: 3, cut: 4 }, cutNumbers: numbered.s.cutNumbers }))
+    const again = production(folder) as unknown as Numbered
+    expect(again.versionOf('working', 'k4')).toBe(4)
+    expect(again.versionOf('approved', 'k5')).toBeUndefined()
+    expect(again.versionOf('working', 'k5')).toBe(5)
+  })
+
+  it('sends a batch that names nobody (a phone’s Send all) to an agent it can wake, and a named one only there', async () => {
+    const p = production()
+    p.join({ kind: 'mcp', name: 'First' })
+    const second = p.join({ kind: 'mcp', name: 'Second' })
+    const poked: string[] = []
+    ;(p as unknown as { deps: { reach: AgentReach } }).deps.reach = {
+      capabilities: a => (a.name === 'First' ? { live: false, why: 'its session ended', gone: true } : { live: true, why: '' }),
+      poke: async a => (poked.push(a.name), { ok: true })
+    }
+    await p.addChange({ where: 'film', kind: 'change', text: 'Warmer' })
+    await p.submit(null, null)
+    expect(p.openNotes(second.id).notes).toHaveLength(1)
+    expect(poked).toEqual(['Second'])
+    const first = p.agentList().find(a => a.name === 'First')!
+    await p.addChange({ where: 'film', kind: 'change', text: 'Slower' })
+    await p.submit(null, first.id)
+    expect(p.view('', null).notes.find(n => n.text === 'Slower')?.to).toBe(first.id)
+    expect(poked).toEqual(['Second'])
+  })
+
+  it('passes a batch that names nobody on when the first agent can’t be woken, and never a named one', async () => {
+    const p = production()
+    p.join({ kind: 'mcp', name: 'One' })
+    p.join({ kind: 'mcp', name: 'Two' })
+    const poked: string[] = []
+    ;(p as unknown as { deps: { reach: AgentReach } }).deps.reach = {
+      capabilities: () => ({ live: true, why: '' }),
+      // the first tried has a chat that was deleted
+      poke: async a => (poked.push(a.name), poked.length === 1 ? { ok: false, why: 'its chat is gone' } : { ok: true })
+    }
+    await p.addChange({ where: 'film', kind: 'change', text: 'Warmer' })
+    await p.submit(null, null)
+    expect(new Set(poked)).toEqual(new Set(['One', 'Two']))
+    const sent = p.view('', null).notes.find(n => n.text === 'Warmer')!
+    expect(p.agentList().find(a => a.id === sent.to)?.name).toBe(poked[1])
+    expect(sent.delivery).toBe('sent to the session')
+    const one = p.agentList().find(a => a.name === 'One')!
+    poked.length = 0
+    await p.addChange({ where: 'film', kind: 'change', text: 'Slower' })
+    await p.submit(null, one.id)
+    expect(poked).toEqual(['One'])
+    expect(p.view('', null).notes.find(n => n.text === 'Slower')?.to).toBe(one.id)
+  })
+
   it('hands over Start here on join, or asks for one when there is none', () => {
     const p = production()
     expect(p.handover()).toMatchObject({ no_start_here: expect.stringContaining('studio_page'), plan_pages: [] })

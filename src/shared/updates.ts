@@ -20,6 +20,13 @@ export interface UpdateState {
   off: UpdatesOff | null
   /** Settings > Updates: download and install by themselves (on by default). */
   auto: boolean
+  /**
+   * A Mac copy on another drive than macOS: it checks, but never downloads or
+   * installs by itself, and Settings links the disk image instead. There the
+   * Mac's updater can't swap the app in one step: it deletes it, then copies
+   * the new one over, and one that stops in between leaves no app at all.
+   */
+  byHand?: boolean
   phase: UpdatePhase
   /** The newer version, from available on. */
   version?: string
@@ -46,6 +53,21 @@ export function updatesOff(copy: { packaged: boolean; platform: string; windowsS
   if (copy.windowsStore) return 'store'
   if (copy.platform === 'linux' && !copy.appImage) return 'linux-package'
   return null
+}
+
+/** Whether a Mac copy is updated by hand: its drive (stat's `dev`) isn't the one the updater works on. Unknown drives update as always. */
+export function updatesByHand(platform: string, appDrive: number | null, updaterDrive: number | null): boolean {
+  return platform === 'darwin' && appDrive !== null && updaterDrive !== null && appDrive !== updaterDrive
+}
+
+/** Whether Settings has an update for the user: one downloaded, or one to download by hand. */
+export function updateWaits(state: UpdateState | null): boolean {
+  return state?.phase === 'ready' || (state?.byHand === true && state.phase === 'available')
+}
+
+/** The release's Mac disk image, for a copy updated by hand. */
+export function macImageUrl(version: string): string {
+  return `https://github.com/kaishi00/hermes-conduit-desktop/releases/download/v${version}/Conduit-mac.dmg`
 }
 
 /** The release's page, for What's New. */
@@ -78,7 +100,7 @@ export function nextUpdateState(state: UpdateState, event: UpdateEvent, now: num
       if (waiting && event.version === state.version) return { ...state, rechecking: undefined, checkedAt: now }
       // A newer one than the download waiting to install replaces it, Install updates automatically or not: the person already took an update.
       if (waiting) return { ...state, phase: 'downloading', version: event.version, percent: 0, rechecking: undefined, checkedAt: now }
-      return { ...state, phase: state.auto ? 'downloading' : 'available', version: event.version, percent: 0, checkedAt: now }
+      return { ...state, phase: state.auto && !state.byHand ? 'downloading' : 'available', version: event.version, percent: 0, checkedAt: now }
     case 'download':
       return { ...state, phase: 'downloading', percent: 0, rechecking: undefined }
     case 'progress':
@@ -111,5 +133,5 @@ export function replacesWaiting(before: UpdateState, found: UpdateState): boolea
 
 /** Whether Settings' Download (or Try Again after a failed download) applies. */
 export function mayDownload(state: UpdateState): boolean {
-  return !state.off && (state.phase === 'available' || state.phase === 'download-failed')
+  return !state.off && !state.byHand && (state.phase === 'available' || state.phase === 'download-failed')
 }

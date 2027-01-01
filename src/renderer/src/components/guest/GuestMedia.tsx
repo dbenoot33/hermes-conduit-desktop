@@ -4,16 +4,18 @@
  * and a placeholder per picture the owner couldn't offer. Conduit on iPhone's twin is
  * GuestMessageMedia.swift.
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { t } from '@shared/i18n'
 import type { GuestCardsRow, GuestFileRow } from '@shared/guestFiles'
 import type { GuestFileOutcome } from '@shared/guestTypes'
 import { boardFrom } from '../../state/boards'
 import { BoardFollowUps, BoardView } from '../BoardView'
 import { BytesViewer, type ViewedBytes } from '../FileViewer'
+import { HeldButton } from '../HeldButton'
 import { Markdown } from '../Markdown'
 import { Icon } from '../icons'
 import { guestFileSize } from '../../state/guestCopy'
+import { focusIfNowhere } from '../../state/sectionFocus'
 import { blobToBase64 } from '../../state/voice'
 
 /** A fetched file's bytes for Conduit's viewer, read from the address it's served at. Someone else's file is shown, never run. */
@@ -56,25 +58,59 @@ function useGuestFile(owner: string, file: GuestFileRow, auto: boolean) {
   useEffect(() => {
     if (auto && outcome === null) void fetchNow()
   }, [owner, file.file]) // eslint-disable-line react-hooks/exhaustive-deps
-  return { outcome, fetchNow }
+  const [retrying, setRetrying] = useState(false)
+  const [tries, setTries] = useState(0)
+  const pressed = useRef(false)
+  const retry = async (): Promise<GuestFileOutcome> => {
+    pressed.current = true
+    setRetrying(true)
+    try {
+      const fetched = await fetchNow()
+      // The note stays, and the keyboard on it.
+      if (fetched.kind === 'failed') pressed.current = false
+      return fetched
+    } finally {
+      setRetrying(false)
+      setTries((n) => n + 1)
+    }
+  }
+  /** On what takes the failed note's place: the note went with the press on it, so the keyboard goes on to that. */
+  const land = (el: HTMLElement | null) => {
+    if (!el || !pressed.current) return
+    pressed.current = false
+    focusIfNowhere(() => el)
+  }
+  /** What to say in the file's place, if it isn't here: a failed one keeps its note while it's tried again. */
+  const trouble: Trouble | null =
+    outcome === 'fetching' ? (retrying ? { failed: true, retrying, tries } : null)
+      : outcome && outcome.kind !== 'ready' ? { failed: outcome.kind === 'failed', retrying: false, tries } : null
+  return { outcome, trouble, fetchNow, retry, land }
 }
 
-function Unavailable({ failed, onRetry }: { failed: boolean; onRetry: () => void }) {
-  return failed ? (
-    <button type="button" className="guest-file-note link-button" onClick={() => onRetry()}>{t("This file couldn't be opened.")}</button>
+interface Trouble { failed: boolean; retrying: boolean; tries: number }
+
+function Unavailable({ name, trouble, onRetry, land }: { name: string; trouble: Trouble; onRetry: () => void; land?: (el: HTMLElement | null) => void }) {
+  const words = t("This file couldn't be opened.")
+  const spoken = `${words} ${name}`
+  return trouble.failed ? (
+    <>
+      <HeldButton type="button" className="guest-file-note link-button" held={trouble.retrying} aria-label={spoken} title={t('Try Again')} onClick={() => onRetry()}>{words}</HeldButton>
+      {/* The note reads as it did before the press, so a screen reader is told that it failed again, and which file: the user may be elsewhere by then. */}
+      {trouble.tries && !trouble.retrying ? <span key={trouble.tries} className="sr-only" role="alert">{spoken}</span> : null}
+    </>
   ) : (
-    <span className="guest-file-note hint">{t('No longer available')}</span>
+    <span ref={land} tabIndex={-1} className="guest-file-note hint">{t('No longer available')}</span>
   )
 }
 
 function GuestPicture({ owner, file }: { owner: string; file: GuestFileRow }) {
-  const { outcome, fetchNow } = useGuestFile(owner, file, true)
+  const { outcome, trouble, retry, land } = useGuestFile(owner, file, true)
   const [viewing, setViewing] = useState(false)
-  if (outcome && outcome !== 'fetching' && outcome.kind !== 'ready') return <Unavailable failed={outcome.kind === 'failed'} onRetry={() => void fetchNow()} />
-  if (outcome && outcome !== 'fetching') {
+  if (trouble) return <Unavailable name={file.name} trouble={trouble} onRetry={() => void retry()} land={land} />
+  if (outcome && outcome !== 'fetching' && outcome.kind === 'ready') {
     return (
       <>
-        <button type="button" className="guest-picture" onClick={() => setViewing(true)} title={file.name}>
+        <button ref={land} type="button" className="guest-picture" onClick={() => setViewing(true)} title={file.name}>
           <img src={outcome.url} alt={file.name} />
         </button>
         {viewing ? <BytesViewer read={readFetched(outcome.url, file)} name={file.name} onClose={() => setViewing(false)} /> : null}
@@ -85,35 +121,46 @@ function GuestPicture({ owner, file }: { owner: string; file: GuestFileRow }) {
 }
 
 function GuestSound({ owner, file }: { owner: string; file: GuestFileRow }) {
-  const { outcome, fetchNow } = useGuestFile(owner, file, true)
-  if (outcome && outcome !== 'fetching' && outcome.kind !== 'ready') return <Unavailable failed={outcome.kind === 'failed'} onRetry={() => void fetchNow()} />
-  if (outcome && outcome !== 'fetching') {
+  const { outcome, trouble, retry, land } = useGuestFile(owner, file, true)
+  if (trouble) return <Unavailable name={file.name} trouble={trouble} onRetry={() => void retry()} land={land} />
+  if (outcome && outcome !== 'fetching' && outcome.kind === 'ready') {
     return file.kind === 'video'
-      ? <video className="guest-video" controls src={outcome.url} aria-label={file.name} />
-      : <audio className="guest-audio" controls src={outcome.url} aria-label={file.name} />
+      ? <video ref={land} className="guest-video" controls src={outcome.url} aria-label={file.name} />
+      : <audio ref={land} className="guest-audio" controls src={outcome.url} aria-label={file.name} />
   }
   return <span className="hint">{file.name}</span>
 }
 
 function GuestFileLine({ owner, file }: { owner: string; file: GuestFileRow }) {
-  const { outcome, fetchNow } = useGuestFile(owner, file, false)
+  const { outcome, trouble, fetchNow, retry } = useGuestFile(owner, file, false)
   const [viewing, setViewing] = useState<string | null>(null)
+  const row = useRef<HTMLDivElement>(null)
   const open = async () => {
     if (outcome === 'fetching') return
-    const fetched = outcome?.kind === 'ready' ? outcome : await fetchNow()
+    const fetched = outcome?.kind === 'ready' ? outcome : outcome?.kind === 'failed' ? await retry() : await fetchNow()
     if (fetched.kind === 'ready') setViewing(fetched.url)
   }
   return (
-    <div className="guest-file-row">
-      <button type="button" className="guest-file" onClick={() => void open()} disabled={outcome === 'fetching'}>
+    <div className="guest-file-row" ref={row}>
+      <HeldButton type="button" className="guest-file" onClick={() => void open()} held={outcome === 'fetching'}>
         <Icon name="file" />
         <span className="guest-file-name">{file.name}</span>
         <span className="hint">{outcome === 'fetching' ? t('Opening…') : guestFileSize(file.size)}</span>
-      </button>
+      </HeldButton>
       {outcome && outcome !== 'fetching' && outcome.kind === 'ready' ? (
         <button type="button" className="link-button guest-file-save" onClick={() => void window.conduit.guest.saveFile(owner, file)}>{t('Download')}</button>
       ) : null}
-      {outcome && outcome !== 'fetching' && outcome.kind !== 'ready' ? <Unavailable failed={outcome.kind === 'failed'} onRetry={() => void open()} /> : null}
+      {trouble ? (
+        <Unavailable
+          name={file.name}
+          trouble={trouble}
+          onRetry={() => {
+            // The note goes once the file is here: the row's own button keeps the keyboard, also once the viewer closes.
+            row.current?.querySelector<HTMLElement>('.guest-file')?.focus({ preventScroll: true })
+            void open()
+          }}
+        />
+      ) : null}
       {viewing ? <BytesViewer read={readFetched(viewing, file)} name={file.name} onClose={() => setViewing(null)} /> : null}
     </div>
   )

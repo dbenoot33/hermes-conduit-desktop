@@ -28,7 +28,7 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
   let activeDownload: { controller: AbortController; page: WebContents; callId: unknown } | null = null
   let listener: BrowserWindow | null = null
   // The isolated Vosk window belongs to exactly one requesting page during a
-  // Classic call. Keep wake phrases suspended through playback and mute.
+  // Classic call or a Voice Control request. Keep wake phrases suspended through playback and mute.
   let caller: { page: WebContents; id: string; cleanup: () => void } | null = null
   /** What each window asked to wake to, in the order they asked (issue #1480). */
   const wants = new Map<number, WakeWant<WebContents>>()
@@ -60,8 +60,8 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
     send(IPC.wakeListener, value)
   }
 
-  ipcMain.handle(IPC.wakeModels, async () => {
-    if (!choices) {
+  ipcMain.handle(IPC.wakeModels, async (_event, installedOnly?: unknown) => {
+    if (!choices && installedOnly !== true) {
       try {
         choices = await models.catalog()
         error = undefined
@@ -214,7 +214,7 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
   ipcMain.on(IPC.guestListen, ({ sender: page }, id: string, action: string) => {
     if (typeof id !== 'string' || !id || id.length > 100 || page.isDestroyed() || fromListener(page)) return
     if (caller && (caller.page !== page || caller.id !== id)) {
-      if (action === 'listen') page.send(IPC.guestHeard, { id })
+      if (action === 'listen' || action === 'command') page.send(IPC.guestHeard, { id })
       return
     }
     if (action === 'end') return releaseCaller(false)
@@ -222,7 +222,11 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
       if (caller) stopListener(false)
       return
     }
-    if (action !== 'listen') return
+    if (action === 'finish') {
+      if (caller && listener && !listener.isDestroyed()) listener.webContents.send(IPC.wakeFinish)
+      return
+    }
+    if (action !== 'listen' && action !== 'command') return
     if (downloading) return page.send(IPC.guestHeard, { id })
     if (!caller) {
       stopListener()
@@ -237,7 +241,7 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
       } }
     }
     stopListener(false)
-    openListener(true)
+    openListener(true, action)
   })
 
   async function startListener() {
@@ -247,7 +251,7 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
     openListener(false)
   }
 
-  function openListener(classic: boolean) {
+  function openListener(classic: boolean, mode: 'listen' | 'command' = 'listen') {
     const window = new BrowserWindow({
       show: false,
       width: 200,
@@ -276,7 +280,7 @@ export function registerWake(): { isListener: (window: BrowserWindow) => boolean
     window.webContents.once('did-finish-load', () => {
       if (!classic && phrases && !window.isDestroyed()) window.webContents.send(IPC.wakePhrases, phrases)
     })
-    const hash = classic ? 'classic' : ''
+    const hash = !classic ? '' : mode === 'command' ? 'command' : 'classic'
     const load = process.env.ELECTRON_RENDERER_URL
       ? window.loadURL(`${process.env.ELECTRON_RENDERER_URL}/wake.html#${hash}`)
       : window.loadFile(join(__dirname, '../renderer/wake.html'), { hash })

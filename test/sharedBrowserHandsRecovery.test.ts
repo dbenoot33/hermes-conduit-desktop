@@ -22,6 +22,7 @@ function contents(id: number) {
     once: vi.fn(),
     isDestroyed: () => false,
     executeJavaScript: vi.fn(async () => ''),
+    executeJavaScriptInIsolatedWorld: vi.fn(async (_world: number, _scripts: { code: string }[]) => 'hands'),
     sendInputEvent: vi.fn(),
     getZoomFactor: () => 1,
     getUserAgent: () => 'Fixture',
@@ -241,5 +242,16 @@ describe('one pre-input recovery reload per tab', () => {
     expect(page.reload).not.toHaveBeenCalled()
     browser.command(key, { kind: 'reload', tabId: 't1' })
     expect(page.reload).toHaveBeenCalledTimes(1)
+  })
+})
+describe('the hands’ scripts', () => {
+  it('run in a world of their own, where the page’s scripts can’t change what they answer (desktop issue 2516)', async () => {
+    const { browser, page } = ready()
+    expect(await browser.hands(key)!.page.run('1 + 1')).toBe('hands')
+    expect(page.executeJavaScript).not.toHaveBeenCalled()
+    const [world, scripts] = page.executeJavaScriptInIsolatedWorld.mock.calls[0]!
+    // Neither the page's own world nor the preload's.
+    expect([0, 999]).not.toContain(world)
+    expect(scripts).toEqual([{ code: '1 + 1' }])
   })
 })

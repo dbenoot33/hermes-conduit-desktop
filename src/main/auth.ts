@@ -430,7 +430,8 @@ export async function readOpenSessionToken(
   fetchImpl: Fetch,
   localTokens: () => string[] = webappTokenOnThisComputer
 ): Promise<string> {
-  const response = await timedFetch(fetchImpl, endpoint(baseUrl, '/'), { headers: { Accept: 'text/html' } })
+  // On the dashboard's own origin only: a redirect elsewhere would take the proxy's headers along.
+  const { response } = await fetchKeepingCookies(fetchImpl, endpoint(baseUrl, '/'), { headers: { Accept: 'text/html' } }, {})
   if (!response.ok) throw new AuthError(t('The dashboard page didn’t load ({detail}).', { detail: await errorDetail(response) }), response.status)
   const html = await response.text()
   const match = /__HERMES_SESSION_TOKEN__\s*=\s*["']([^"']+)["']/.exec(html)

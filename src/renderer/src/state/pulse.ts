@@ -29,7 +29,8 @@ export interface PulseCard {
   subject?: string
   /**
    * Why Do it goes past the card's chat (notifier 0.228.0, issue 3827): "gateway" for a messaging
-   * platform's chat, "idle" for one quiet for three days. Do it opens a new chat in its place.
+   * platform's chat, "idle" for one quiet for three days, "cron" for a scheduled job's run, which
+   * takes no messages (issue 5522). Do it opens a new chat in its place.
    */
   doItElsewhere?: string
   /**
@@ -131,6 +132,8 @@ export type QuietReason = 'until' | 'day'
 export interface PulseFeed {
   cards: PulseCard[]
   unseen: number
+  /** How many cards are urgent, due today or overdue, for the app icon's number; 0 from an older plugin. */
+  due: number
   homeChatId: string
   /** The profile Pulse runs in: a card from no chat gets a new chat there. */
   profile: string
@@ -223,6 +226,7 @@ export function parseFeed(raw: unknown): PulseFeed {
   return {
     cards: (Array.isArray(object.cards) ? object.cards : []).map(parseCard).filter((card): card is PulseCard => card !== null),
     unseen: int(object.unseen) ?? 0,
+    due: Math.max(0, int(object.due) ?? 0),
     homeChatId: str(object.home_chat_id),
     profile: str(object.profile) || 'default',
     quietNow: quiet,
@@ -326,12 +330,15 @@ export function foldBrief(key: string, folded: boolean, storage: FoldStore = loc
 /** Opens its own chat: one it came from that isn't a Kanban worker's. */
 export const hasChat = (card: PulseCard) => !!card.chatId && card.kanbanTask === undefined
 
+/** Do it can open the card's own chat, by itself or picked: never a scheduled job's run, where Hermes refuses messages (issue 5522). */
+export const canDoItInOwnChat = (card: PulseCard) => hasChat(card) && card.doItElsewhere !== 'cron'
+
 /**
  * Do it opens the card's own chat: not one Pulse says is a poor place to act, a messaging
  * platform's or one gone quiet, which gets a new chat instead (issue 3827).
  */
 export const doItOpensOwnChat = (card: PulseCard, picked?: DoItTarget) =>
-  hasChat(card) && (picked ? picked.kind === 'own' : !card.doItElsewhere)
+  canDoItInOwnChat(card) && (picked ? picked.kind === 'own' : !card.doItElsewhere)
 
 /**
  * Where Do it goes for one card, picked from its menu (right-click on Do it), as the phone's long
@@ -365,7 +372,7 @@ export function learnedDoItTarget<B extends { name: string; title: string; botCh
   const like = card.doItLike
   if (!like) return undefined
   if (like.route === 'new') return { kind: 'new' }
-  if (like.route === 'own') return hasChat(card) ? { kind: 'own' } : undefined
+  if (like.route === 'own') return canDoItInOwnChat(card) ? { kind: 'own' } : undefined
   const bot = doItBots(bots).find(b => (like.profile ? b.name === like.profile : !!b.isDefault))
   return bot ? { kind: 'bot', name: bot.name, chatId: bot.botChatId ?? '', title: bot.title } : undefined
 }
@@ -753,6 +760,26 @@ function newestBrief(cards: readonly PulseCard[]): number | undefined {
 /** Pulse refuses with {"code": …}: its words for the codes a tap meets. */
 export function refusalText(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error)
+  // A suggestion's Add, Not now or Undo: the plugin's code, else the phone's own reason (PulseRefusal on the phone).
+  const [, code, note] = /^([a-z]+(?:_[a-z]+)*)(?:: ([\s\S]+))?$/.exec(text) ?? [] // httpErrorText's "code: note"
+  switch (code) {
+    case 'already_added':
+      return t('This suggestion was already added.')
+    case 'dismissed':
+      return t('This suggestion was set aside with Not now.')
+    case 'expired':
+      return t('This suggestion has expired.')
+    case 'not_added':
+      return t("There's nothing on your phone to remove.")
+    case 'already_undone':
+      return t('Undo was already tapped for this suggestion.')
+    case 'unknown_event':
+    case 'unknown_reminder':
+      return t("Your phone hasn't told Hermes about it yet. Try again in a moment.")
+    case 'changed':
+      return t('Pulse changed in the meantime. Try again.')
+  }
+  if (note) return note
   if (/not_found/.test(text)) return t('Pulse no longer has that one.')
   // Add to Pulse (plugin 0.227.0).
   if (/reminders_off/.test(text)) return t("Turn on Pulse's memory and follow-ups first.")

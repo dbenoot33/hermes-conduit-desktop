@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { LIVE_SAMPLE_RATE, liveDictation, liveDictationAvailable, type LiveDictation } from './liveDictation'
+import { KEPT_BEFORE_S, SampleRecorder, TalkOverDetector } from './talkOver'
 
 export interface Recording {
   blob: Blob
@@ -18,8 +19,18 @@ export interface LiveOptions {
   onPartial?: (text: string) => void
 }
 
+/** What's used of a MediaRecorder, which a SampleRecorder stands in for. */
+interface ClipRecorder {
+  readonly state: string
+  readonly mimeType: string
+  ondataavailable: ((event: { data: Blob }) => void) | null
+  onstop: (() => void) | null
+  start(slice?: number): void
+  stop(): void
+}
+
 interface Parts {
-  recorder: MediaRecorder
+  recorder: ClipRecorder
   stream: MediaStream
   context: AudioContext
   chunks: Blob[]
@@ -29,6 +40,10 @@ interface Parts {
   live?: LiveDictation
   /** The length cap stopped the recording on its own: its result goes here. */
   onCapped?: (recording: Recording) => void
+  /** Only waiting for a voice: nothing is recording yet, and `take` makes it a recording. */
+  waiting?: SampleRecorder
+  /** Starts Hermes' live words, from what `waiting` kept. */
+  goLive?: (live: LiveOptions) => void
 }
 
 /** More of the recording than this missing from the stream (a capture that stalled) sends the whole recording instead. */
@@ -93,7 +108,8 @@ export function useRecorder() {
     })
   }, [])
 
-  const start = useCallback(async (options?: { live?: LiveOptions; onCapped?: (recording: Recording) => void }): Promise<boolean> => {
+  /** With `onVoice`, only waits for a voice: `onVoice` hears each moment one counts, until `take` or `cancel` (its `forget` starts the count over). */
+  const start = useCallback(async (options?: { live?: LiveOptions; onCapped?: (recording: Recording) => void; onVoice?: (forget: () => void) => void }): Promise<boolean> => {
     if (parts.current) return true
     setError(null)
     setElapsed(0)
@@ -112,20 +128,22 @@ export function useRecorder() {
       stream.getTracks().forEach(track => track.stop())
       return true
     }
-    const mime = MIME.find(type => MediaRecorder.isTypeSupported(type)) ?? ''
+    const onVoice = options?.onVoice
+    const mime = onVoice ? 'audio/wav' : (MIME.find(type => MediaRecorder.isTypeSupported(type)) ?? '')
     const streams = !!options?.live && liveDictationAvailable(options.live.host, options.live.profile)
-    let recorder: MediaRecorder
+    let recorder: ClipRecorder
     let context: AudioContext | undefined
     let source: MediaStreamAudioSourceNode
     let analyser: AnalyserNode
     try {
-      recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
+      if (!onVoice) recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined) as unknown as ClipRecorder
       // At the stream's rate, so its samples go as they are; the recording keeps the microphone's own.
       try {
-        context = streams ? new AudioContext({ sampleRate: LIVE_SAMPLE_RATE }) : new AudioContext()
+        context = streams || onVoice ? new AudioContext({ sampleRate: LIVE_SAMPLE_RATE }) : new AudioContext()
       } catch {
         context = new AudioContext()
       }
+      recorder ??= new SampleRecorder(context.sampleRate)
       analyser = context.createAnalyser()
       analyser.fftSize = 512
       source = context.createMediaStreamSource(stream)
@@ -139,9 +157,41 @@ export function useRecorder() {
     }
     const samples = new Uint8Array(analyser.fftSize)
     const chunks: Blob[] = []
-    const started = performance.now()
-    const current: Parts = { recorder, stream, context, chunks, started, timer: 0, frame: 0, onCapped: options?.onCapped }
-    if (streams && options?.live && context.sampleRate === LIVE_SAMPLE_RATE) {
+    const current: Parts = { recorder, stream, context, chunks, started: performance.now(), timer: 0, frame: 0, onCapped: options?.onCapped }
+    if (onVoice && recorder instanceof SampleRecorder) {
+      const clip = recorder
+      try {
+        const detector = new TalkOverDetector(context.sampleRate)
+        const tap = context.createScriptProcessor(1024, 1, 1)
+        const silence = context.createGain()
+        silence.gain.value = 0
+        tap.onaudioprocess = event => {
+          if (parts.current !== current) return
+          const heard = event.inputBuffer.getChannelData(0)
+          clip.hear(heard)
+          current.live?.push(heard)
+          if (!current.waiting) return
+          clip.keepLast(KEPT_BEFORE_S)
+          if (detector.hear(heard)) onVoice(() => detector.reset())
+        }
+        source.connect(tap)
+        tap.connect(silence).connect(context.destination)
+        void context.resume().catch(() => undefined)
+      } catch {
+        // The reply plays on; it just can't be talked over.
+        stream.getTracks().forEach(track => track.stop())
+        void context.close().catch(() => undefined)
+        return false
+      }
+      current.waiting = clip
+      const canStream = context.sampleRate === LIVE_SAMPLE_RATE
+      current.goLive = live => {
+        if (!canStream || !liveDictationAvailable(live.host, live.profile)) return
+        const words = liveDictation(live)
+        for (const kept of clip.kept) words.push(kept)
+        current.live = words
+      }
+    } else if (streams && options?.live && context.sampleRate === LIVE_SAMPLE_RATE) {
       let live: LiveDictation | undefined
       try {
         // The same microphone and hold as the recording, not a second one.
@@ -172,7 +222,8 @@ export function useRecorder() {
     }
     current.frame = requestAnimationFrame(meter)
     current.timer = window.setInterval(() => {
-      const seconds = (performance.now() - started) / 1000
+      if (current.waiting) return
+      const seconds = (performance.now() - current.started) / 1000
       setElapsed(seconds)
       if (seconds >= MAX_RECORDING_S && recorder.state === 'recording') recorder.stop()
     }, 250)
@@ -182,7 +233,7 @@ export function useRecorder() {
     recorder.onstop = () => {
       // A cancelled recorder's stop, queued before its cancel, never ends a newer recording or takes its result.
       if (parts.current !== current) return
-      const duration = (performance.now() - started) / 1000
+      const duration = (performance.now() - current.started) / 1000
       const type = recorder.mimeType || mime || 'audio/webm'
       release()
       const done = stopping.current
@@ -211,9 +262,22 @@ export function useRecorder() {
       setError(e instanceof Error ? e.message : String(e))
       return false
     }
-    setRecording(true)
+    if (!current.waiting) setRecording(true)
     return true
   }, [release])
+
+  /** Makes the microphone that waited for a voice (`onVoice`) a recording, from just before that voice; false when none waits. */
+  const take = useCallback((live?: LiveOptions): boolean => {
+    const current = parts.current
+    const clip = current?.waiting
+    if (!current || !clip) return false
+    current.waiting = undefined
+    current.started = performance.now() - clip.seconds * 1000
+    if (live) current.goLive?.(live)
+    setElapsed(clip.seconds)
+    setRecording(true)
+    return true
+  }, [])
 
   const cancel = useCallback(() => {
     generation.current++
@@ -235,5 +299,5 @@ export function useRecorder() {
     return () => void levelListeners.current.delete(listener)
   }, [])
 
-  return { recording, elapsed, onLevel, error, start, stop, cancel, clearError: () => setError(null) }
+  return { recording, elapsed, onLevel, error, start, take, stop, cancel, clearError: () => setError(null) }
 }

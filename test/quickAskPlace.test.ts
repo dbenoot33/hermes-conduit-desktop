@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from 'vitest'
-import { keepQuickAskPlace, keptQuickAskPlace, placeStillThere } from '../src/renderer/src/state/quickAskPlace'
+import { handedNext, keepQuickAskPlace, keptQuickAskPlace, placeStillThere } from '../src/renderer/src/state/quickAskPlace'
 
 const bots = [
   { name: 'default', isDefault: true },
@@ -32,5 +32,15 @@ describe('Quick Ask place', () => {
     expect(placeStillThere(place, bots, ['/srv/other'])).toEqual({ profile: 'furina' })
     expect(placeStillThere(place, [bots[0]], null)).toEqual({})
     expect(placeStillThere({ profile: 'default' }, bots, null)).toEqual({})
+  })
+})
+
+describe('a question said to Voice Control', () => {
+  it('goes to the bot it was asked for, or stays in the field', () => {
+    expect(handedNext({}, {}, false)).toBe('send')
+    expect(handedNext({ profile: 'furina' }, {}, false)).toBe('pick')
+    expect(handedNext({ profile: 'furina' }, { profile: 'furina' }, true)).toBe('send')
+    expect(handedNext({ profile: 'furina' }, {}, true)).toBe('keep')
+    expect(handedNext({ folder: '/srv/a' }, { folder: '/srv/b' }, true)).toBe('keep')
   })
 })

@@ -41,7 +41,7 @@ beforeEach(() => {
       calls.push({ method, params })
       if (method !== 'session.resume') return Promise.resolve({ ok: true, result: {} })
       if (resumeError) return Promise.resolve({ ok: false, error: resumeError })
-      if (params.omit_messages) return Promise.resolve({ ok: true, result: { session_id: 'live-big', stored_session_id: 'big', messages: [] } })
+      if (params.omit_messages) return Promise.resolve({ ok: true, result: { session_id: 'live-big', stored_session_id: 'big', messages: [], messages_omitted: true } })
       return Promise.resolve({ ok: true, result: { session_id: 'live-big', stored_session_id: 'big', messages: resumeRows } })
     },
     httpOutcome: async (_method: string, path: string) => {
@@ -92,57 +92,22 @@ describe('a chat opened on its newest stored page (desktop#291)', () => {
     hook.unmount()
   })
 
-  it('leaves a chat shorter than a page on the whole resume, with nothing to read back', async () => {
+  it.each([
+    ['no list says how long it is', undefined],
+    ['the list says it is short', 12]
+  ])('opens a chat shorter than a page on that page, with nothing to read back, when %s', async (_label, length) => {
+    if (length) noteChatLength('small', length)
     pages[0] = page(1, 12)
-    resumeRows = page(1, 12)
     const hook = mount('small')
     await settle()
-    expect(calls.filter(c => c.method === 'session.resume').map(c => c.params.omit_messages === true)).toEqual([false])
+    expect(calls.filter(c => c.method === 'session.resume').map(c => c.params.omit_messages === true)).toEqual([true])
     expect(hook.result().transcript.items.length).toBe(12)
-    const reads = paths.length
+    expect(hook.result().olderRows).toBe(false)
+    expect(paths.length).toBe(1)
     await act(async () => {
       await hook.result().loadOlder()
     })
-    expect(paths.length).toBe(reads)
-    hook.unmount()
-  })
-
-  it('resumes a chat the list says fits one page whole, with no page read first', async () => {
-    noteChatLength('small', 12)
-    resumeRows = page(1, 12)
-    const hook = mount('small')
-    await settle()
-    expect(paths.filter(p => p.includes('include_compacted=true'))).toEqual([])
-    expect(calls.filter(c => c.method === 'session.resume').map(c => c.params.omit_messages === true)).toEqual([false])
-    expect(hook.result().transcript.items.length).toBe(12)
-    hook.unmount()
-  })
-
-  it('reads the newest page for a chat the list says is past one, and for one a whole open found past one', async () => {
-    noteChatLength('big', 1000)
-    pages[0] = page(501, 500)
-    const hook = mount('big')
-    await settle()
-    expect(calls.filter(c => c.method === 'session.resume').map(c => c.params.omit_messages === true)).toEqual([true])
-    hook.unmount()
-  })
-
-  it("opens a chat on its newest page once a whole open found it long, whatever the list's count says", async () => {
-    // The list leaves out rows the chat compacted away; the resume carries them.
-    noteChatLength('big', 433)
-    resumeRows = page(1, 700)
-    pages[0] = page(201, 500)
-    const hook = mount('big')
-    await settle()
-    expect(hook.result().transcript.items.length).toBe(700)
-    noteChatLength('big', 433)
-    hook.rerender({ id: 'other' })
-    await settle()
-    calls = []
-    hook.rerender({ id: 'big' })
-    await settle()
-    expect(calls.filter(c => c.method === 'session.resume').map(c => c.params.omit_messages === true)).toEqual([true])
-    expect(hook.result().transcript.items.length).toBe(500)
+    expect(paths.length).toBe(1)
     hook.unmount()
   })
 
@@ -174,8 +139,7 @@ describe('a chat opened on its newest stored page (desktop#291)', () => {
     act(() => void hook.result().loadOlder())
     await settle()
     expect(hook.result().loadingOlder).toBe(true)
-    noteChatLength('small', 2)
-    resumeRows = page(1, 2)
+    pages[0] = page(1, 2)
     hook.rerender({ id: 'small' })
     await settle()
     expect(hook.result().loadingOlder).toBe(false)
@@ -253,16 +217,15 @@ describe('a chat opened on its newest stored page (desktop#291)', () => {
     hook.unmount()
   })
 
-  it('tells a jump its row is nowhere once the chat has no page left, and reads nothing for a chat opened whole', async () => {
-    noteChatLength('small', 12)
-    resumeRows = page(1, 12)
+  it('tells a jump its row is nowhere once the chat has no page left, and reads nothing for a chat its page holds', async () => {
+    pages[0] = page(1, 12)
     const hook = mount('small')
     await settle()
     let missed = 0
     act(() => void hook.result().seekRow(items => items.some(i => i.key === 'row-9999'), () => missed++))
     await settle()
     expect(missed).toBe(1)
-    expect(paths.filter(p => p.includes('offset='))).toEqual([])
+    expect(paths).toHaveLength(1)
     hook.unmount()
   })
 

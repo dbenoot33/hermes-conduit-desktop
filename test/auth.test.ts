@@ -288,6 +288,12 @@ describe('open dashboards', () => {
     await expect(readOpenSessionToken('http://localhost:9120', fetchImpl, () => [])).rejects.toThrow('webapp/session-token')
   })
 
+  it('never follow the dashboard’s page off its own origin', async () => {
+    const { fetchImpl, calls } = dashboard({ '/': () => new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/' } }) })
+    await expect(readOpenSessionToken('https://h', fetchImpl)).rejects.toThrow('didn’t load')
+    expect(calls.map(call => [call.url, call.init.redirect])).toEqual([['https://h/', 'manual']])
+  })
+
   it('never follow a redirect with this computer’s token', async () => {
     const { fetchImpl, calls } = dashboard({
       '/': () => new Response('<head></head>'),

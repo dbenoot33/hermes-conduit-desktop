@@ -23,7 +23,7 @@ import {
 
 type Event = { type: string; session_id?: string; payload?: unknown }
 
-function setup(fail = false, correction: 'redirected' | 'queued' | 'rejected' = 'redirected', correctionError?: Error, deferSpeech = false) {
+function setup(fail = false, correction: 'redirected' | 'queued' | 'rejected' = 'redirected', correctionError?: Error, deferSpeech = false, onSubmit?: (emit: (event: Event) => void) => unknown) {
   const corrected: [string, string, string | undefined][] = []
   const adopted: [string | undefined, string, string, string][] = []
   const adoptedCalls: [string | null | undefined, string | null | undefined][] = []
@@ -43,6 +43,7 @@ function setup(fail = false, correction: 'redirected' | 'queued' | 'rejected' = 
     async (method, params) => {
       calls.push([method, params])
       if (fail && method === 'prompt.submit') throw new Error('HTTP 500')
+      if (onSubmit && method === 'prompt.submit') return onSubmit(e => handler(e))
       return method === 'session.create' ? { session_id: `s${++n}`, stored_session_id: `stored${n}` } : {}
     },
     h => {
@@ -85,6 +86,56 @@ describe('background jobs from a call', () => {
     emit({ type: 'message.delta', session_id: 's1', payload: { text: 'Six hours.' } })
     emit({ type: 'message.complete', session_id: 's1', payload: {} })
     expect(told).toEqual([completionPrompt('Estimate the route', 'Six hours.')])
+  })
+
+  it('ends a job whose own waiting request was taken back, and only by that one', async () => {
+    const withdrawn = (admission_id: string) => ({ type: 'message.withdrawn', session_id: 's1', payload: { admission_id } })
+    const { jobs, emit, told } = setup(false, 'redirected', undefined, false, () => ({ status: 'queued', admission_id: 'adm-1' }))
+    await jobs.start('Estimate the route')
+    emit(withdrawn('adm-update'))
+    expect(jobs.jobs[0]!.status).toBe('running')
+    emit(withdrawn('adm-1'))
+    expect(jobs.jobs[0]!.status).toBe('cancelled')
+    expect(told).toEqual([])
+    // Withdrawn before its receipt came back.
+    const early = setup(false, 'redirected', undefined, false, tell => {
+      tell(withdrawn('adm-1'))
+      return { status: 'queued', admission_id: 'adm-1' }
+    })
+    const said = await early.jobs.start('Estimate the route')
+    expect(early.jobs.jobs[0]!.status).toBe('cancelled')
+    // It never ran: the voice isn't told it started, and Work doesn't list it.
+    expect(said).toMatchObject({ status: 'cancelled', job_id: 'job-1' })
+    expect(said.message).toMatch(/was cancelled before it ran/)
+    expect(early.adopted).toEqual([])
+    // Another message's notice in that moment changes nothing: the job started, and Work lists it.
+    const other = setup(false, 'redirected', undefined, false, tell => {
+      tell(withdrawn('adm-update'))
+      return { status: 'queued', admission_id: 'adm-1' }
+    })
+    expect(await other.jobs.start('Estimate the route')).toMatchObject({ status: 'started', job_id: 'job-1' })
+    expect(other.jobs.jobs[0]!.status).toBe('running')
+    expect(other.adopted).toHaveLength(1)
+  })
+
+  it('takes a request taken back while its answer is lost as cancelled, not as maybe delivered', async () => {
+    const withdrawn = { type: 'message.withdrawn', session_id: 's1', payload: { admission_id: 'adm-1' } }
+    const lost = new Error('The request timed out.')
+    expect(correctionMayHaveGone(lost)).toBe(true)
+    const early = setup(false, 'redirected', undefined, false, tell => {
+      tell(withdrawn)
+      throw lost
+    })
+    expect(await early.jobs.start('Estimate the route')).toMatchObject({ status: 'cancelled', job_id: 'job-1' })
+    expect(early.jobs.jobs[0]!.status).toBe('cancelled')
+    expect(early.told).toEqual([])
+    // A turn heard there says the message taken back was another.
+    const running = setup(false, 'redirected', undefined, false, tell => {
+      tell(withdrawn)
+      tell({ type: 'message.delta', session_id: 's1', payload: { text: 'On it' } })
+      throw lost
+    })
+    expect(await running.jobs.start('Estimate the route')).toMatchObject({ status: 'error', delivery: 'unknown' })
   })
 
   it('starts a job in a chat of its own and tells its reply', async () => {

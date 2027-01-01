@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { COMPRESS_TIMEOUT_MS } from '../shared/compressTimeout'
 import {
   ANSWERED_REQUEST_METHODS,
+  SPEAK_STREAM_SOCKET_PATH,
   TRANSCRIBE_SOCKET_PATH,
   type AnsweredRequestMethod,
   type ConnectionStatus,
@@ -24,6 +25,7 @@ import type { UserDeviceAnswer, UserDeviceDeclaration } from '../vendor/hermes-s
 import { reconnectBackoffDelayMs, isStableOpen } from '../vendor/hermes-shared/reconnect-backoff'
 import { PLUGIN_OFF, PluginOff } from './pluginOff'
 import { ReplayCursors, REPLAY_TIMEOUT_MS } from './replayCursors'
+import { withdrawnFromQueue, withdrawnMessage } from './withdrawnMessages'
 import {
   AuthError,
   CONDUIT_HEADERS,
@@ -213,6 +215,8 @@ export interface ConnectionDeps {
   /** Hermes Cloud (hermesCloud.ts): a grant the portal mints for the agent whose dashboard is at `url`. */
   cloudGrant?: (agent: string, url: string) => Promise<OidcGrant>
   createSocket: SocketFactory
+  /** This app's version, which it tells Hermes it is (desktop#2671). */
+  appVersion?: string
   onStatus: (status: ConnectionStatus) => void
   onEvent: (event: GatewayEventMessage) => void
   /** The questions Hermes is waiting on, whenever they change. */
@@ -274,7 +278,7 @@ const dashboardReads = new Set([
   '/api/config', '/api/config/schema', '/api/fs/list', '/api/fs/read-text', '/api/fs/read-data-url',
   '/api/analytics/models', '/api/analytics/usage', '/api/cron/jobs', '/api/skills', '/api/skills/content',
   ...[
-    'capabilities', 'profiles/avatars', 'workstreams', 'workstreams/settings', 'waiting', 'guests', 'guests/chat-authors', 'chats/sync', 'chats/done',
+    'capabilities', 'profiles/avatars', 'workstreams', 'workstreams/settings', 'waiting', 'guests', 'guests/chat-authors', 'chats/sync', 'chats/done', 'bots/read',
     'sessions/usage', 'sessions/live-work', 'sessions/kanban-tasks', 'sessions/reply-speeds',
     'memory/context', 'personality', 'web-search/status', 'conduit-prefs', 'project-pins', 'pages', 'feeds'
   ].map(route => `/api/plugins/conduit_push/${route}`)
@@ -318,6 +322,11 @@ export class Connection {
   private cursors = new ReplayCursors()
   /** The chats a client's socket has resumed: a resume of one of them sends no reconnect replay. */
   private resumedOn = new WeakMap<JsonRpcGatewayClient, Set<string>>()
+  /**
+   * The chats a socket is asking `session.events.since` for: one recheck in flight per chat, and the newest end
+   * that arrived while it was on its way, for one follow-up once it settles (desktop#2586).
+   */
+  private rechecking = new WeakMap<JsonRpcGatewayClient, Map<string, { follow: boolean; again?: number | undefined }>>()
   /** The chats held only because their replay went out, until a resume of them lands. */
   private heldByReplay = new WeakMap<JsonRpcGatewayClient, Set<string>>()
   /**
@@ -348,6 +357,7 @@ export class Connection {
   private readonly asks = new Map<string, { entry: PendingRequest; settle: (result: Record<string, unknown> | null) => void }>()
   private readonly setTimer: (fn: () => void, ms: number) => unknown
   private readonly newOidc = new WeakSet<SavedConnection>()
+  private signingIn?: { id?: string; generation: number; browserOrigin?: string }
   private browserSignIn: AbortController | null = null
   /** The typed-address Hermes Cloud sign-in in flight, cancellable until it commits, as a browser one is. */
   private cloudSignIn: object | null = null
@@ -381,10 +391,28 @@ export class Connection {
     if (this.settleAsk(id, result)) return true
     const pending = this.pending.get(id)
     if (!pending) return false
-    if (pending.prompt) return this.answerPrompt(pending.entry, pending.prompt, result)
-    pending.request.respond(result)
-    this.dropRequest(id)
-    return true
+    // Settlement can precede the RPC reply and carries no choice. Fence
+    // progress for this prompt in every window before sending a denial.
+    const denying = pending.entry.method === 'approval' && result.choice === 'deny'
+    const client = this.client
+    const denial = (state: string) => {
+      if (denying && this.client === client) this.deps.onEvent({
+        type: 'conduit.approval.denial', session_id: pending.entry.sessionId, payload: { id, state }
+      })
+    }
+    denial('sending')
+    let sent = false
+    try {
+      if (pending.prompt) sent = await this.answerPrompt(pending.entry, pending.prompt, result)
+      else {
+        pending.request.respond(result)
+        this.dropRequest(id)
+        sent = true
+      }
+      return sent
+    } finally {
+      denial(sent ? 'sent' : 'unconfirmed')
+    }
   }
 
   /** The authority's prompt answered with its own verb, fenced by the turn that asked. */
@@ -429,14 +457,17 @@ export class Connection {
   }
 
   /** What a call tells of a chat: its profile, the server requests still open, and the authority's prompts. */
-  private noteChat(params: Record<string, unknown>, result: unknown, askedAt: number): void {
+  private noteChat(method: string, params: Record<string, unknown>, result: unknown, askedAt: number): void {
     const row = result && typeof result === 'object' && !Array.isArray(result) ? (result as Record<string, unknown>) : null
     const ids = new Set(
       [params.session_id, row?.session_id, row?.stored_session_id].filter((id): id is string => typeof id === 'string' && id !== '')
     )
     if (typeof params.profile === 'string' && params.profile) for (const id of ids) this.noteProfile(id, params.profile)
     if (!row) return
-    let changed = this.reconcileOpenRequests(row, ids, askedAt)
+    // A standalone dashboard's Hermes (no session authority) leaves the list out of a resume when nothing is open, and has
+    // since it first sent these requests (upstream `_live_session_payload`), so there a resume without one says none is.
+    const open = row.open_requests ?? (method === 'session.resume' && this.status.sessionAuthority === false ? [] : undefined)
+    let changed = this.reconcileOpenRequests(open, ids, askedAt)
     if (Array.isArray(row.prompts) && this.status.sessionAuthority) {
       const sessionId = typeof row.session_id === 'string' && row.session_id ? row.session_id : typeof params.session_id === 'string' ? params.session_id : ''
       // A prompt that arrived while the snapshot was on its way is newer than the snapshot: it stays until the next one.
@@ -453,13 +484,13 @@ export class Connection {
 
   /**
    * Server requests a chat's snapshot no longer lists are no longer waiting: another viewer answered them, or their turn
-   * ended. Only a snapshot that carries `open_requests` says anything; an older gateway leaves it out, and its kept cards
-   * stay as they were. A request that arrived while the snapshot was on its way is newer than it, so it stays.
+   * ended. Without a list (`listed`) nothing is known and the kept cards stay as they were. A request that arrived while
+   * the snapshot was on its way is newer than it, so it stays.
    */
-  private reconcileOpenRequests(row: Record<string, unknown>, sessionIds: ReadonlySet<string>, askedAt: number): boolean {
-    if (!Array.isArray(row.open_requests)) return false
+  private reconcileOpenRequests(listed: unknown, sessionIds: ReadonlySet<string>, askedAt: number): boolean {
+    if (!Array.isArray(listed)) return false
     const open = new Set(
-      row.open_requests.map(entry => (entry && typeof entry === 'object' ? (entry as { id?: unknown }).id : undefined)).filter((id): id is string => typeof id === 'string')
+      listed.map(entry => (entry && typeof entry === 'object' ? (entry as { id?: unknown }).id : undefined)).filter((id): id is string => typeof id === 'string')
     )
     let changed = false
     for (const [id, waiting] of [...this.pending]) {
@@ -467,6 +498,51 @@ export class Connection {
       changed = this.pending.delete(id) || changed
     }
     return changed
+  }
+
+  /**
+   * A standalone dashboard's Hermes tells no other client when one answers a request (NousResearch/hermes-agent#136709),
+   * so its card would stay counted until the chat is opened again. The tool that asked ends, or its turn does, once it's
+   * answered: only then, and only for a chat with a card kept here, Hermes is asked which requests are still open
+   * (`session.events.since`, which always lists them). A failed read changes nothing. One request at a time per
+   * chat: an end that arrives while one is on its way is not lost, it asks one more after it settles (whether it
+   * answered or failed), with the newest cursor, because the answer on its way may predate that end (desktop#2586).
+   */
+  private recheckRequests(client: JsonRpcGatewayClient, sessionId: string, seq: number | undefined): void {
+    if (![...this.pending.values()].some(w => !w.prompt && w.entry.sessionId === sessionId)) return
+    let kept = this.rechecking.get(client)
+    if (!kept) {
+      kept = new Map()
+      this.rechecking.set(client, kept)
+    }
+    const running = kept.get(sessionId)
+    if (running) {
+      running.follow = true
+      running.again = seq
+      return
+    }
+    const state = { follow: false, again: seq }
+    kept.set(sessionId, state)
+    const read = (lastSeq: number | undefined): void => {
+      const askedAt = Date.now()
+      const settle = (): void => {
+        // One follow-up for every end that came while this read was on its way: its answer may be older than that end.
+        if (this.client !== client || !state.follow) {
+          kept.delete(sessionId)
+          return
+        }
+        state.follow = false
+        read(state.again)
+      }
+      void client.request<{ open_requests?: unknown } | null>('session.events.since', { session_id: sessionId, last_seen: lastSeq ?? Number.MAX_SAFE_INTEGER }, REPLAY_TIMEOUT_MS).then(
+        result => {
+          if (this.client === client && this.reconcileOpenRequests(result?.open_requests, new Set([sessionId]), askedAt)) this.deps.onRequests?.(this.requests())
+          settle()
+        },
+        () => settle()
+      )
+    }
+    read(seq)
   }
 
   dropRequest(id: string): void {
@@ -547,13 +623,27 @@ export class Connection {
     await this.dial(generation)
   }
 
-  cancelSignIn(): void {
+  private beginSignIn(request: SignInRequest) {
+    const attempt = { id: request.attemptId, generation: ++this.generation }
+    this.signingIn = attempt
+    return attempt
+  }
+
+  cancelSignIn(attemptId?: string, waitingOnly = false): void {
+    const attempt = this.signingIn
+    if (!attempt || attempt.id !== attemptId || attempt.generation !== this.generation) return
     if (!this.browserSignIn && !this.cloudSignIn) return
-    this.generation++
+    // App can remove the form on "connecting" itself. Only explicit navigation
+    // can cancel a dial. Neither kind of cancellation can undo a committed host.
+    const dialing = this.saved && (this.newOidc.has(this.saved) || this.saved === this.newBrowser)
+    if (waitingOnly && dialing) return
+    // Invalidate the pending work but let this attempt restore its old host
+    // until a newer sign-in, host switch or sign-out takes over.
+    attempt.generation = ++this.generation
     this.browserSignIn?.abort()
     // A Hermes Cloud grant being minted, or dialing, lands on a generation that moved on, and is dropped there.
     this.cloudSignIn = null
-    if (this.saved && (this.newOidc.has(this.saved) || this.saved === this.newBrowser)) {
+    if (dialing) {
       this.teardown()
       this.saved = null
       // The host that was dialing was never saved: nothing is connecting any more. A host that
@@ -584,14 +674,16 @@ export class Connection {
     // Only a store that can replace moves the host: one that cannot saves it beside the old one, and
     // the old host stays, so nothing of it is displaced (its sign-in, its window's cookies).
     const canMove = Boolean(moving) && Boolean(this.deps.store.replace)
+    const attempt = this.beginSignIn(request)
     const result: { ok: true; movedFrom?: string } | { ok: false; error: string } = await this.trySignIn(request, canMove && moving ? moving : undefined)
+    if (this.signingIn === attempt) this.signingIn = undefined
     // A move, not a host saved beside the one it came from: trySignIn only replaces where the store
     // can, and a store without `replace` saves a second host, whose old address still answers.
     if (result.ok && moving && canMove) result.movedFrom = moving
     // A failed sign-in to another host goes back to the one that was open. One cancelled while
     // its browser was out left that host saved but closed its socket; it opens again too, unless a
     // newer sign-in has taken over, whose own end decides.
-    if (!result.ok && previous && !this.browserSignIn && !this.cloudSignIn && (!this.saved || (this.saved === previous && !this.client && !this.retryTimer))) {
+    if (!result.ok && attempt.generation === this.generation && previous && !this.browserSignIn && !this.cloudSignIn && (!this.saved || (this.saved === previous && !this.client && !this.retryTimer))) {
       this.open(previous)
     }
     return result
@@ -627,20 +719,22 @@ export class Connection {
     const keepHeaders = request.headers === undefined && previous.headers && new URL(url).origin === new URL(from).origin
     // The certificate stays when none is given, at the same host (null takes it off).
     const keepCertificate = request.certificate === undefined && previous.certificate && sameHost(url, from)
+    const attempt = this.beginSignIn(request)
     const result = await this.trySignIn(
       { ...request, url, headers: keepHeaders ? previous.headers : request.headers, certificate: keepCertificate ? previous.certificate : request.certificate },
       from
     )
+    if (this.signingIn === attempt) this.signingIn = undefined
     if (!result.ok) {
-      // The sign-in tore the open connection down: open the host as it was, unless a newer Cloud sign-in is still under way.
-      if (!this.cloudSignIn && (!this.saved || this.saved.url === from)) this.open(previous)
+      // Restore only for this attempt, never over a newer login at the same address.
+      if (attempt.generation === this.generation && !this.cloudSignIn && (!this.saved || this.saved.url === from)) this.open(previous)
       return result
     }
     return { ok: true, url }
   }
 
   private async trySignIn(request: SignInRequest, replacing?: string): Promise<{ ok: true } | { ok: false; error: string }> {
-    const generation = ++this.generation
+    const generation = this.generation
     this.teardown()
     let url: string
     try {
@@ -697,6 +791,7 @@ export class Connection {
         browserAttempt = new AbortController()
         this.browserSignIn?.abort()
         this.browserSignIn = browserAttempt
+        if (this.signingIn) this.signingIn.browserOrigin = new URL(url).origin
         const fetchImpl = this.fetchFor(saved)
         // The window closes once its cookies open the dashboard: past the proxy, and past Hermes' own sign-in if it has one.
         // Cookies that don't pass yet keep the window open; a read that failed for another reason is tried again.
@@ -706,7 +801,6 @@ export class Connection {
             throw error
           })
         )
-        this.newBrowser = saved
       }
     } catch (error) {
       if (this.browserSignIn === browserAttempt) this.browserSignIn = null
@@ -718,11 +812,11 @@ export class Connection {
       if (this.browserSignIn === browserAttempt) this.browserSignIn = null
       if (cloudAttempt && this.cloudSignIn === cloudAttempt) this.cloudSignIn = null
       if (saved.oidc) void revokeOidc(url, saved.oidc, this.fetchFor(saved)).catch(() => {})
-      if (this.newBrowser === saved) this.newBrowser = null
       if (saved.method === 'browser') this.forgetBrowserSession(url, true)
       return { ok: false, error: t('Cancelled.') }
     }
     // The sign-in this one takes the place of (the same host signed in again, or Edit Connection's).
+    if (saved.method === 'browser') this.newBrowser = saved
     const displaced = this.deps.store.get?.(replacing ?? url)
     this.saved = saved
     this.setStatus({ ...this.identity(), phase: 'connecting' })
@@ -769,6 +863,8 @@ export class Connection {
    */
   private forgetBrowserSession(url: string, keepIfSaved = false): void {
     const origin = new URL(url).origin
+    // A late failure must leave a new sign-in window at the same origin alone.
+    if (keepIfSaved && this.browserSignIn && this.signingIn?.browserOrigin === origin) return
     const inUse = this.hosts().some(h => h.method === 'browser' && new URL(h.url).origin === origin && (keepIfSaved || h.url !== url))
     if (!inUse) this.deps.forgetBrowser?.(url)
   }
@@ -961,7 +1057,7 @@ export class Connection {
       throw error
     }
     if (method === 'session.resume') this.noteResumed(client, sent, result, authority)
-    this.noteChat(sent, result, askedAt)
+    this.noteChat(method, sent, result, askedAt)
     return result
   }
 
@@ -1056,7 +1152,7 @@ export class Connection {
     }
     const once = async () => {
       const response = await this.request(method, path, body, deadline, 'application/json', undefined, dispatch)
-      eligible = sends === 1 && response.ok && !response.redirected
+      eligible = sends === 1 && response.ok
       return { response, text: await response.text() }
     }
     const { response, text } = await once().catch(async error => {
@@ -1206,7 +1302,6 @@ export class Connection {
       if (body !== undefined) headers['Content-Type'] = 'application/json'
       if (raw?.body) headers['Content-Type'] = 'application/octet-stream'
       const cookies = saved.cookies
-      if (saved.method === 'password' && cookies && typeof body !== 'function') headers.Cookie = cookieHeader(cookies)
       if (saved.method === 'oidc') headers.Authorization = `Bearer ${await this.oidcAccess(saved)}`
       if (saved.method === 'token' && saved.token) headers[SESSION_TOKEN_HEADER] = saved.token
       if (saved.method === 'open') {
@@ -1214,13 +1309,14 @@ export class Connection {
         headers[SESSION_TOKEN_HEADER] = this.openToken
       }
       if (typeof body === 'function') return this.voicePost(saved, path, headers, signal, body)
-      const response = await (dispatch ?? this.fetchFor(saved))(endpoint(saved.url, path), {
-        method,
-        headers,
-        redirect: saved.method === 'oidc' ? 'manual' : 'follow',
-        body: raw?.body ?? (body === undefined ? undefined : JSON.stringify(body)),
-        signal
-      })
+      const fetchImpl = dispatch ?? this.fetchFor(saved)
+      const url = endpoint(saved.url, path)
+      const init: RequestInit = { method, headers, body: raw?.body ?? (body === undefined ? undefined : JSON.stringify(body)), signal }
+      // Redirects are followed on the dashboard's own origin only: fetch would take the session token and a proxy's
+      // headers along to wherever one points (it drops only Authorization and cookies). A native sign-in's never are.
+      const response = saved.method === 'oidc'
+        ? await fetchImpl(url, { ...init, redirect: 'manual' })
+        : (await fetchKeepingCookies(fetchImpl, url, init, (saved.method === 'password' && cookies) || {}, { send: (impl, at, hop) => impl(at, hop) })).response
       // Hermes rotates an expired session on an ordinary success, including a retry.
       // Don't adopt a redirect target's cookies or roll back a concurrent renewal.
       if (saved.method === 'password' && response.ok && response.headers.has('set-cookie') &&
@@ -1310,8 +1406,8 @@ export class Connection {
   async openSocket(path: string, query: Record<string, string> = {}): Promise<WebSocketLike> {
     const saved = this.saved
     if (!saved) throw new Error(t('Not signed in.'))
-    // Plugin routes, a bot's screen stream (Hermes' Bot Screen) and live dictation, which a single-use ticket admits.
-    if (!path.startsWith('/api/plugins/') && path !== DISPLAY_SOCKET_PATH && path !== TRANSCRIBE_SOCKET_PATH) throw new Error('Only plugin sockets can be opened.')
+    // Plugin routes, a bot's screen stream (Hermes' Bot Screen), live dictation and streamed speech, which a single-use ticket admits.
+    if (!path.startsWith('/api/plugins/') && path !== DISPLAY_SOCKET_PATH && path !== TRANSCRIBE_SOCKET_PATH && path !== SPEAK_STREAM_SOCKET_PATH) throw new Error('Only plugin sockets can be opened.')
     const url = new URL(await this.socketUrl(saved, path))
     for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value)
     const headers: Record<string, string> = { ...CONDUIT_HEADERS }
@@ -1397,14 +1493,29 @@ export class Connection {
       if (generation !== this.generation) return 'Cancelled.'
     }
     const client: JsonRpcGatewayClient = new DeviceGatewayClient({
-      socketFactory: url => this.deps.createSocket(url, withProxyHeaders(headers, url, saved.url, saved.headers), certificateSocketOptions(url, saved.url, saved.certificate)),
+      socketFactory: url => {
+        const socket = this.deps.createSocket(url, withProxyHeaders(headers, url, saved.url, saved.headers),
+          certificateSocketOptions(url, saved.url, saved.certificate))
+        // On timeout the gateway client removes its error listener before closing. Node's ws
+        // emits the handshake abort on the next tick and throws without a listener (#2668).
+        // Keep one through the handshake only. The client still handles normal dial errors.
+        const handshakeDone = () => {
+          socket.removeEventListener('error', handshakeDone)
+          socket.removeEventListener('open', handshakeDone)
+          socket.removeEventListener('close', handshakeDone)
+        }
+        socket.addEventListener('error', handshakeDone)
+        socket.addEventListener('open', handshakeDone)
+        socket.addEventListener('close', handshakeDone)
+        return socket
+      },
       requestIdPrefix: 'c',
       // Hermes 1.0's client probes a socket that has gone quiet under a waiting request, and closes it
       // on the first unanswered probe unless work is in flight. This process can't see which chats are
       // mid-turn (the renderer holds that), and a busy Hermes can miss one probe, so every probe gets
       // the second try: a dead socket is found about 8 s later, and a running turn isn't cut off.
       workingSessionCount: () => 1
-    }, this.declaration(saved.url, () => client))
+    }, this.declaration(saved.url, () => client), this.deps.appVersion)
     this.client = client
     this.attach(client, generation)
     // A dial that was cancelled or replaced while it connected leaves no open socket behind.
@@ -1454,6 +1565,9 @@ export class Connection {
           if (this.saved) this.deps.deviceCancel?.(this.saved.url, id)
         }
       }
+      if (this.status.sessionAuthority === false && event.session_id && (event.type === 'tool.complete' || event.type === 'message.complete')) {
+        this.recheckRequests(client, event.session_id, event.seq)
+      }
       // The session authority's approvals and questions: events to every viewer of the chat, no server request.
       if (event.type === 'approval.request' || event.type === 'clarify.request') {
         if (this.notePrompt(event.session_id, event.payload, event.type === 'approval.request' ? 'approval' : 'clarify')) this.deps.onRequests?.(this.requests())
@@ -1463,6 +1577,12 @@ export class Connection {
         if (typeof id === 'string' && this.pending.get(id)?.prompt) this.dropRequest(id)
       }
       if (this.status.sessionAuthority && event.session_id && typeof event.seq === 'number') this.cursors.advance(this.saved?.url ?? '', event.session_id, event.seq)
+      // Not a turn's end, whatever listens for one: the queue's own rows come with `session.info`.
+      if (withdrawnFromQueue(event)) {
+        const withdrawn = withdrawnMessage(event)
+        if (withdrawn) this.deps.onEvent({ ...withdrawn, session_id: event.session_id, seq: event.seq, replayed: event.replayed })
+        return
+      }
       const admission = (event as { admission_id?: unknown }).admission_id
       this.deps.onEvent({
         type: event.type,
@@ -1826,7 +1946,9 @@ export class Connection {
   private keepCookies(saved: SavedConnection, jar: CookieJar): void {
     if (cookieHeader(jar) === cookieHeader(saved.cookies ?? {})) return
     saved.cookies = jar
-    if (this.saved !== saved) return
+    // The first browser dial may renew cookies. Only commit them with
+    // the sign-in, even if the address already has a saved login.
+    if (this.saved !== saved || saved === this.newBrowser) return
     if (this.deps.store.update) this.deps.store.update(saved)
     else if (this.deps.store.load()) this.deps.store.save(saved)
   }
@@ -1859,12 +1981,12 @@ export class Connection {
  * upload about 1 s for every 64 KB it carries if that is longer (about
  * 0.5 Mbit/s), as on the phone.
  */
-/** A refusal's words: Hermes' `detail`, which can be a string or `{ code, message }`. */
+/** A refusal's words: Hermes' `detail`, which can be a string or `{ code, message }`, or the plugin's `{ code, note }`. */
 export function httpErrorText(detail: unknown, status: number): string {
   if (typeof detail === 'string' && detail) return detail
   if (detail && typeof detail === 'object') {
-    const row = detail as { code?: unknown; error?: unknown; message?: unknown }
-    const words = [row.code ?? row.error, row.message].filter((part): part is string => typeof part === 'string' && !!part)
+    const row = detail as { code?: unknown; error?: unknown; message?: unknown; note?: unknown }
+    const words = [row.code ?? row.error, row.message ?? row.note].filter((part): part is string => typeof part === 'string' && !!part)
     if (words.length) return words.join(': ')
   }
   return `HTTP ${status}`
@@ -1907,13 +2029,22 @@ class DeviceGatewayClient extends JsonRpcGatewayClient {
   constructor(
     options: ConstructorParameters<typeof JsonRpcGatewayClient>[0],
     /** Replaced when another Connection takes the socket up, so its declarations name that one's bots. */
-    public declare: () => Promise<UserDeviceDeclaration | null>
+    public declare: () => Promise<UserDeviceDeclaration | null>,
+    private readonly appVersion?: string
   ) {
     super(options)
   }
 
   protected override userDevice(): Promise<UserDeviceDeclaration | null> {
     return this.declare()
+  }
+
+  /**
+   * Conduit on a computer: Hermes names its turns by it, and one asked to stay quiet on the phone while the
+   * person is at a computer counts it as one (desktop#2671).
+   */
+  protected override clientIdentity() {
+    return { name: 'conduit-desktop', version: this.appVersion ?? null, kind: 'desktop' }
   }
 }
 

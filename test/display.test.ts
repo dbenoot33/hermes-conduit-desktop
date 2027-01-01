@@ -487,4 +487,12 @@ describe('Open thinking (issue 4257)', () => {
     expect(withValue({ display: { x: 1 } }, row.key, false)).toEqual({ display: { x: 1, conduit_proactive_boards: false } })
     expect(row.requiresSchema).toBeUndefined()
   })
+
+  it('reads Read finished replies in full, on until it is switched off, as a plain toggle', () => {
+    expect(chatDisplay({}).readWholeReplies).toBe(true)
+    expect(chatDisplay({ display: { conduit_read_whole_replies: false } }).readWholeReplies).toBe(false)
+    const row = chatSections({})[0].fields.find(f => f.key === 'display.conduit_read_whole_replies')!
+    expect(row.control).toEqual({ kind: 'toggle', defaultValue: true })
+    expect(withValue({ display: { x: 1 } }, row.key, false)).toEqual({ display: { x: 1, conduit_read_whole_replies: false } })
+  })
 })

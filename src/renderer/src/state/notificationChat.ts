@@ -4,9 +4,11 @@
  */
 import type { OpenChatRequest } from '../../../shared/ipc'
 import { sameResolvedProfile, type Bot } from './bots'
+import { sessionPath } from './chatActions'
 import type { ChatRow } from './chats'
 import type { WaitingRow } from './needsYou'
 import type { ChatRef } from './notifications'
+import { cleanTitle } from './text'
 
 export interface NotifiedChat {
   /** The session the event named. */
@@ -44,6 +46,51 @@ export function notifiedRef({ sessionId, ids: known, ref, host }: NotifiedChat, 
   const waits = listed.waiting.find(w => !w.roomId && w.sessionIds.some(id => ids.has(id)))
   const found = ref ?? (row ? { storedId: row.id, profile: row.profile } : waits ? { storedId: waits.sessionIds[0] ?? null, profile: waits.profile } : undefined)
   return found && { ...found, title: found.title ?? row?.title ?? waits?.title, bot: found.bot ?? botOf(found.profile)?.title }
+}
+
+/** How long a notification waits to learn whose chat it's about. */
+const WHOSE_WAIT_MS = 3_000
+
+/** `answer`, or undefined once `ms` have passed. */
+function within<T>(answer: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<undefined>(resolve => (timer = setTimeout(() => resolve(undefined), ms)))
+  return Promise.race([answer, late]).finally(() => clearTimeout(timer))
+}
+
+/**
+ * The stored session behind a live id, on a Hermes without session authority, where the two differ and everything kept
+ * about a chat (its title, the plugin's decision on its reply) goes by the stored one. `session.active_list` lists
+ * every profile's.
+ */
+export async function storedIdOf(rpc: (method: string) => Promise<unknown>, liveId: string, waitMs = WHOSE_WAIT_MS): Promise<string | undefined> {
+  const answer = (await within(rpc('session.active_list').catch(() => null), waitMs)) as { sessions?: unknown } | null | undefined
+  const rows = Array.isArray(answer?.sessions) ? (answer.sessions as ({ id?: unknown; session_key?: unknown } | null)[]) : []
+  const key = rows.find(row => row?.id === liveId)?.session_key
+  return typeof key === 'string' && key ? key : undefined
+}
+
+/**
+ * Whose chat an id is, asked of Hermes under each of `profiles`, for one nothing here lists: a workstream, a chat on
+ * another device, one whose turn failed before the plugin kept a decision. Only the very session counts, and only when
+ * one profile alone has it, so a chat is never named after another's bot.
+ */
+export async function whoseChat(
+  http: (method: 'GET', path: string) => Promise<unknown>,
+  id: string,
+  profiles: readonly (string | undefined)[],
+  waitMs = WHOSE_WAIT_MS
+): Promise<ChatRef | undefined> {
+  const asked = Promise.all(
+    [...new Set(profiles.length ? profiles : [undefined])].map(async profile => {
+      const row = (await http('GET', sessionPath(id, profile)).catch(() => null)) as { id?: unknown; title?: unknown } | null
+      if (row?.id !== id) return []
+      const title = typeof row.title === 'string' ? cleanTitle(row.title) : ''
+      return [{ storedId: id, ...(profile ? { profile } : {}), ...(title ? { title } : {}) }]
+    })
+  )
+  const found = ((await within(asked, waitMs)) ?? []).flat()
+  return found.length === 1 ? found[0] : undefined
 }
 
 /** What a click opens: null for a chat with no stored session to open. */

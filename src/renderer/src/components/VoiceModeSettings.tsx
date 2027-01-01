@@ -16,7 +16,9 @@ import {
   setGptLiveVoice,
   voiceName,
   availability,
+  billingBadge,
   gptLiveBilling,
+  isMetered,
   setGptLiveBilling,
   setSendsPersona,
   setVoiceMode,
@@ -83,6 +85,8 @@ import { Select } from './Select'
 import { LiveCallStyleSettings } from './LiveCallStyleSettings'
 import { Icon } from './icons'
 import { continuousConversation, pushToTalk, setContinuousConversation, setPushToTalk, setTurnPause, turnPause, type TurnPause } from '../state/classicVoice'
+import { ScopeNote } from './SettingsScope'
+import { speaksWithScope } from '../state/settingsScope'
 
 /** A row that opens a page under Voice (Listens with, Speaks with), naming what it's set to. */
 export function VoiceLink({ label, detail, setting, onOpen }: { label: string; detail: string; setting: string; onOpen: () => void }) {
@@ -176,11 +180,18 @@ export function VoiceModeSettings({
     setVoiceMode(next)
   }
   const pay = async (next: Billing) => {
-    // As on the phone: the API key is billed per minute, so it's asked first.
+    // As on the phone: the API key and Nous credits are billed by call time, so each is asked first.
     if (
       next === 'api' &&
       !(await ask(
         `${t('Bill GPT-Live to the API key?')}\n\n${t("GPT-Live calls will use your Hermes server's OpenAI API key, which OpenAI bills per minute of call time, separately from any ChatGPT plan. Your Hermes server has to allow it too (voice.gpt_live.conduit_api_billing in the profile's config).")}`
+      ))
+    )
+      return
+    if (
+      next === 'nous' &&
+      !(await ask(
+        `${t('Bill GPT-Live to Nous credits?')}\n\n${t("GPT-Live calls will use the Nous credits of the account your Hermes server is signed in to, billed per second of call time, separately from any ChatGPT plan. Your Hermes server has to allow it too (voice.gpt_live.conduit_nous_billing in the profile's config).")}`
       ))
     )
       return
@@ -473,19 +484,20 @@ export function VoiceModeSettings({
         <>
           <span className="meta">{t('Billing')}</span>
           <div className="segmented" data-setting="voice.gptBilling" role="group" aria-label={t('Billing')}>
-            <button aria-pressed={billing === 'subscription'} onClick={() => pay('subscription')}>
-              {t('ChatGPT plan')}
-            </button>
-            <button aria-pressed={billing === 'api'} onClick={() => pay('api')}>
-              {t('API key · billed per minute')}
-            </button>
+            {(['subscription', 'api', 'nous'] as const).map(choice => (
+              <button key={choice} aria-pressed={billing === choice} onClick={() => pay(choice)}>
+                {billingBadge(choice)}
+              </button>
+            ))}
           </div>
           <p className="meta settings-caption">
             {billing === 'api'
               ? t(
                   "Bills your Hermes server's OpenAI API key per minute of call time, separately from any ChatGPT plan. The call screen shows which one a call is on."
                 )
-              : t('Bills the ChatGPT subscription your Hermes server is signed in to. A call never moves to the API key on its own.')}
+              : billing === 'nous'
+                ? t('Bills the Nous credits of the account your Hermes server is signed in to, per second of call time, for every GPT-Live call on this computer, calls from Hermes included. The call screen shows what a call is billed to. A failed call never moves to another billing.')
+                : t('Bills the ChatGPT subscription your Hermes server is signed in to. A call never moves to the API key on its own.')}
           </p>
           <label className="voice-mode-pick" data-setting="voice.liveVoice">
             <span className="meta">{t('Voice')}</span>
@@ -500,7 +512,7 @@ export function VoiceModeSettings({
               }}
             >
               <option value="">{t('Server default')}</option>
-              {billing === 'api'
+              {isMetered(billing)
                 ? API_VOICES.map(name => (
                     <option key={name} value={name}>
                       {voiceName(name)}
@@ -511,10 +523,11 @@ export function VoiceModeSettings({
                       {`${voiceName(v.name)} · ${v.style()}`}
                     </option>
                   ))}
-              {voice && !isCustomVoice(voice) && !(billing === 'api' ? API_VOICES.includes(voice) : PLAN_VOICES.some(v => v.name === voice)) ? (
+              {voice && !isCustomVoice(voice) && !(isMetered(billing) ? API_VOICES.includes(voice) : PLAN_VOICES.some(v => v.name === voice)) ? (
                 <option value={voice}>{voice}</option>
               ) : null}
-              <option value={CUSTOM_VOICE}>{t('Custom voice…')}</option>
+              {/* Custom voices belong to an OpenAI account, which Nous credits don't use. */}
+              {billing === 'nous' ? null : <option value={CUSTOM_VOICE}>{t('Custom voice…')}</option>}
             </Select>
           </label>
           {typedVoice !== null ? (
@@ -546,11 +559,15 @@ export function VoiceModeSettings({
               ? t(
                   "The voice GPT-Live speaks with on the API key. Server default uses voice.gpt_live.voice in the profile's config. Applies to the next conversation."
                 )
-              : t(
+              : billing === 'nous'
+                ? t(
+                    "The voice GPT-Live speaks with on Nous credits. Server default uses voice.gpt_live.voice in the profile's config. Applies to the next conversation."
+                  )
+                : t(
                   "The voice GPT-Live speaks with. Server default uses the voice set on your Hermes server (voice.gpt_live in the profile's config). The model is set there too. Applies to the next conversation."
                 )}
           </p>
-          {billing === 'api' ? (
+          {isMetered(billing) ? (
             <>
               <label className="voice-mode-pick" data-setting="voice.gptLimit">
                 <span className="meta">{t('Time limit per call')}</span>
@@ -568,7 +585,7 @@ export function VoiceModeSettings({
                   ))}
                 </Select>
               </label>
-              <p className="meta settings-caption">{t('An API-key call says goodbye and ends when it reaches this limit.')}</p>
+              <p className="meta settings-caption">{billing === 'nous' ? t('A call on Nous credits says goodbye and ends when it reaches this limit.') : t('An API-key call says goodbye and ends when it reaches this limit.')}</p>
             </>
           ) : null}
           <p className={`meta settings-caption${status && status !== 'checking' && (status === 'missing' || !status.ok) ? ' voice-call-problem' : ''}`}>
@@ -580,7 +597,7 @@ export function VoiceModeSettings({
                   ? `${t('Ready')} · ${status.model}`
                   : status
                     ? status.reason
-                      ? t('GPT-Live is not available on this Hermes server: {reason}', { reason: status.reason })
+                      ? status.whole ? status.reason : t('GPT-Live is not available on this Hermes server: {reason}', { reason: status.reason })
                       : t('GPT-Live is not available on this Hermes server.')
                     : null}
           </p>
@@ -616,7 +633,9 @@ export function VoiceModeSettings({
       {mode === 'classic' ? (
         <>
           <VoiceLink label={t('Listens with')} detail={t('Hermes’ speech providers')} setting="voice.listensWith" onOpen={() => onOpen('listens')} />
+          <ScopeNote setting="voice.listensWith" />
           <VoiceLink label={t('Speaks with')} detail={speaksWith} setting="voice.speaksWith" onOpen={() => onOpen('speaks')} />
+          <ScopeNote setting="voice.speaksWith" scope={speaksWithScope(profile)} />
           <label className="toggle" data-setting="voice.pushToTalk">
             <input
               type="checkbox" role="switch"

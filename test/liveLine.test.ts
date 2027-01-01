@@ -360,6 +360,20 @@ describe('review fixes (issue 1160)', () => {
     expect(container.querySelector('.live-line .step-run-chevron')).not.toBeNull()
   })
 
+  it('draws the running step’s bar: a command’s once it has run a while, a tool’s own progress at once', () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    const width = () => container.querySelector<HTMLElement>('.live-line .step-bar > span')?.style.width
+    drawRun({ oneLine: true }, [{ ...run, at: Date.now(), limit: { seconds: 60 } }])
+    expect(width()).toBeUndefined()
+    act(() => void vi.advanceTimersByTime(6000))
+    expect(width()).toBe('10%')
+    expect(container.querySelector('.live-line-label')!.textContent).toMatch(/up to 1\s?m/)
+    drawRun({ oneLine: true }, [{ ...run, at: Date.now(), progress: { fraction: 0.75, message: 'Picture 3 of 4' } }])
+    expect(width()).toBe('75%')
+    expect(container.querySelector('.live-line-detail')!.textContent).toContain('Picture 3 of 4')
+    expect(container.querySelector('.live-line-label')!.textContent).toContain('75%')
+  })
+
   it('starts no timer without a start time', () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
     drawRun({ oneLine: true }, [{ ...run, at: undefined }])

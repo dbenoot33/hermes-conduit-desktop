@@ -4,11 +4,13 @@
  * open draws them again (hermes-conduit issue 3394; the phone's
  * mergeLocalNotes). Each note remembers the stored row it followed and goes
  * back after it, or by what that row said when a compaction re-stored it
- * under new ids, or by row id: after the last drawn row older than its
+ * under new ids (the copy nearest in time, when several rows say the same),
+ * or by row id: after the last drawn row older than its
  * anchor, and above the drawn window when that row is gone, folded into a
  * compaction summary, or still on an unread older page (desktop#934,
- * desktop#1325). It goes at the end only when it came while the chat wasn't
- * on screen, and when its anchor isn't a stored row at all. The notes keep
+ * desktop#1325). One that came while the chat wasn't on screen goes by when it
+ * came, below the rows said before it (notifier#2171), as the phone places
+ * every note. It goes at the end when its anchor isn't a stored row at all. The notes keep
  * their order either way. Kept per dashboard, profile and chat
  * (transcriptCache's keyOf), across launches.
  */
@@ -22,6 +24,10 @@ export interface ChatNote {
   after?: string | null
   /** What that row said (`rowSays`): the row under its new id once a compaction re-stored it. */
   afterSays?: string
+  /** When that row was said (ms), which a compaction keeps: tells it from another row with the same words. */
+  afterAt?: number
+  /** When it came (ms), for one that came while its chat wasn't on screen: its place until it has a row to follow. */
+  cameAt?: number
   command?: string
   text: string
   format: OutputItem['format']
@@ -52,6 +58,8 @@ const isNote = (note: unknown): note is ChatNote => {
     (n.format === 'plain' || n.format === 'markdown') &&
     (n.after === undefined || n.after === null || typeof n.after === 'string') &&
     (n.afterSays === undefined || typeof n.afterSays === 'string') &&
+    (n.afterAt === undefined || typeof n.afterAt === 'number') &&
+    (n.cameAt === undefined || typeof n.cameAt === 'number') &&
     (n.command === undefined || typeof n.command === 'string')
   )
 }
@@ -122,6 +130,11 @@ function saysOf(kind: string, text: unknown): string | undefined {
   return typeof text === 'string' && text.trim() ? `${kind}\t${text.trim().slice(0, SAYS_CHARS)}` : undefined
 }
 
+function saidAt(item: TranscriptItem): number | undefined {
+  const at = (item as { at?: unknown }).at
+  return typeof at === 'number' ? at : undefined
+}
+
 // Output labeled with a reset command is the Bot Chat's immediate explanation:
 // other chats navigate away, and the compaction result itself is labeled /compress.
 // Don't replay the explanation as transcript history, including older saved copies.
@@ -147,19 +160,22 @@ function notesIn(state: TranscriptState): ChatNote[] {
   const found: ChatNote[] = []
   let after: string | null = null
   let afterSays: string | undefined
+  let afterAt: number | undefined
   let pastStored = false
   for (const item of state.items) {
     if (item.kind === 'output') {
       if (isResetReceipt(item)) continue
-      const place = pastStored ? {} : { after, ...(afterSays ? { afterSays } : {}) }
+      const place = pastStored ? {} : { after, ...(afterSays ? { afterSays } : {}), ...(afterAt !== undefined ? { afterAt } : {}) }
       found.push({ key: item.key, ...place, ...(item.command ? { command: item.command } : {}), text: item.text, format: item.format })
     } else if (isRow(item)) {
       after = item.key
       afterSays = rowSays(item)
+      afterAt = saidAt(item)
       pastStored = false
     } else if ((item.kind === 'user' || item.kind === 'assistant') && item.rowId) {
       after = `row-${item.rowId}`
       afterSays = saysOf(item.kind, item.text)
+      afterAt = saidAt(item)
       pastStored = false
     } else if (item.kind === 'user' || item.kind === 'assistant') {
       pastStored = true
@@ -180,14 +196,7 @@ export function rememberChatNotes(chat: string, state: TranscriptState): void {
   if (!drawn.length) return
   const store = load()
   const kept = store.notes.get(chat) ?? []
-  const placed = new Map(drawn.filter(note => typeof note.after === 'string').map(note => [note.key, note]))
-  let changed = false
-  const updated = kept.map(note => {
-    const now = note.after === undefined ? placed.get(note.key) : undefined
-    if (!now) return note
-    changed = true
-    return { ...note, after: now.after, ...(now.afterSays ? { afterSays: now.afterSays } : {}) }
-  })
+  const { updated, changed } = placedIn(kept, drawn)
   const known = new Set(kept.map(note => note.key))
   const fresh = drawn.filter(note => !known.has(note.key))
   if (!fresh.length && !changed) return
@@ -195,11 +204,45 @@ export function rememberChatNotes(chat: string, state: TranscriptState): void {
   save(store, chat)
 }
 
+/** `kept` with each note that had no place given the one it's drawn in. */
+function placedIn(kept: readonly ChatNote[], drawn: readonly ChatNote[]): { updated: ChatNote[]; changed: boolean } {
+  const placed = new Map(drawn.filter(note => typeof note.after === 'string').map(note => [note.key, note]))
+  let changed = false
+  const updated = kept.map(note => {
+    const now = note.after === undefined ? placed.get(note.key) : undefined
+    if (!now) return note
+    changed = true
+    return {
+      ...note,
+      after: now.after,
+      ...(now.afterSays ? { afterSays: now.afterSays } : {}),
+      ...(now.afterAt !== undefined ? { afterAt: now.afterAt } : {})
+    }
+  })
+  return { updated, changed }
+}
+
+/**
+ * Keeps where the chat's stored rows, just read, first drew a note with no
+ * place (a /compress that ended while another chat showed). Kept now, not
+ * when the chat is left: quitting the app leaves no chat, so every launch put
+ * the note at the end again, below the turns since (notifier#2171).
+ */
+export function placeChatNotes(chat: string, state: TranscriptState): void {
+  const store = load()
+  const kept = store.notes.get(chat)
+  if (!kept?.some(note => note.after === undefined)) return
+  const { updated, changed } = placedIn(kept, notesIn(state))
+  if (!changed) return
+  store.notes.set(chat, updated)
+  save(store)
+}
+
 /** A note for a chat that isn't on screen any more (a command that ended after the chat was left). */
 export function addChatNote(chat: string, note: Omit<ChatNote, 'key' | 'after'>): void {
   if (isResetReceipt(note)) return
   const store = load()
-  store.notes.set(chat, [...(store.notes.get(chat) ?? []), { key: newNoteKey(), ...note }])
+  store.notes.set(chat, [...(store.notes.get(chat) ?? []), { key: newNoteKey(), cameAt: Date.now(), ...note }])
   save(store, chat)
 }
 
@@ -246,12 +289,15 @@ export function withChatNotes(state: TranscriptState, kept: readonly ChatNote[])
   const missing = kept.filter(note => !drawn.has(note.key) && !isResetReceipt(note))
   if (!missing.length) return state
   const at = new Map<string, number>()
-  // The last row drawn saying each thing: a re-stored row's new place.
-  const says = new Map<string, number>()
+  // The rows drawn saying each thing: a re-stored row's new place is among them.
+  const says = new Map<string, number[]>()
   state.items.forEach((item, index) => {
     at.set(item.key, index)
     const said = rowSays(item)
-    if (said) says.set(said, index)
+    if (!said) return
+    const copies = says.get(said)
+    if (copies) copies.push(index)
+    else says.set(said, [index])
   })
   // The notes by the item they go after: -1 is the top, items.length - 1 the end.
   const after = new Map<number, OutputItem[]>()
@@ -263,13 +309,13 @@ export function withChatNotes(state: TranscriptState, kept: readonly ChatNote[])
     const afterKey = note.after
     const found = afterKey === undefined || afterKey === null ? undefined : at.get(afterKey)
     // A compaction stores its kept rows under new ids: place the note by the old row's words, then by its id.
-    const bySays = found === undefined && note.afterSays !== undefined ? says.get(note.afterSays) : undefined
+    const bySays = found === undefined && note.afterSays !== undefined ? nearestCopy(state, says.get(note.afterSays), note) : undefined
     const byId =
       found === undefined && bySays === undefined && afterKey !== null && afterKey !== undefined
         ? afterRowId(state, afterKey)
         : null
     const placed = found ?? bySays ?? byId
-    const anchor = afterKey === null || placed === -1 ? top : afterKey === undefined ? end : (placed ?? end)
+    const anchor = afterKey === null || placed === -1 ? top : afterKey === undefined ? cameAfter(state, note, top) : (placed ?? end)
     floor = Math.max(floor, anchor)
     const item: OutputItem = { kind: 'output', key: note.key, ...(note.command ? { command: note.command } : {}), text: note.text, format: note.format }
     after.set(floor, [...(after.get(floor) ?? []), item])
@@ -282,6 +328,30 @@ export function withChatNotes(state: TranscriptState, kept: readonly ChatNote[])
     for (const [floor, list] of after) if (floor < state.turnFrom) above += list.length
   }
   return state.turnFrom === undefined ? { ...state, items } : { ...state, items, turnFrom: state.turnFrom + above }
+}
+
+/** The index of the last row said before a note with no row to follow came; the end when neither says when. */
+function cameAfter(state: TranscriptState, note: ChatNote, top: number): number {
+  const end = state.items.length - 1
+  if (note.cameAt === undefined || !state.items.some(item => saidAt(item) !== undefined)) return end
+  const later = state.items.findIndex(item => (saidAt(item) ?? 0) > note.cameAt!)
+  return later < 0 ? end : Math.max(top, later - 1)
+}
+
+/**
+ * Which of the rows saying what a note's row said is that row. A chat says
+ * "Done." many times over, and taking the last drew the note, and every note
+ * after it, below the newest turns (notifier#2171). A compaction keeps a
+ * row's time but not its id, so the nearest in time is it; a note kept
+ * before times were, or a row without one, goes by the nearest id.
+ */
+function nearestCopy(state: TranscriptState, copies: readonly number[] | undefined, note: ChatNote): number | undefined {
+  if (!copies || copies.length < 2) return copies?.[0]
+  const timed = note.afterAt !== undefined && copies.every(index => saidAt(state.items[index]!) !== undefined)
+  const from = timed ? note.afterAt! : rowNumber(note.after ?? '')
+  if (from === null) return copies.at(-1)
+  const away = (index: number) => Math.abs((timed ? saidAt(state.items[index]!)! : (rowNumber(state.items[index]!.key) ?? Infinity)) - from)
+  return copies.reduce((best, index) => (away(index) < away(best) ? index : best))
 }
 
 /** The index of the last drawn `row-` older than `anchor`; -1 when every drawn row is newer. */

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { REASONING_LEVELS, groupModels, listedProviderRow, offeredLevels, providersIncludingCurrent, reasoningLabel, reasoningTitle, typedModelId, steppedIndex, typedModelProviders } from '../src/renderer/src/state/models'
+import { REASONING_LEVELS, groupModels, modelName, listedProviderRow, offeredLevels, providersIncludingCurrent, reasoningLabel, reasoningTitle, typedModelId, steppedIndex, typedModelProviders } from '../src/renderer/src/state/models'
+import { chooserLines } from '../src/renderer/src/state/modelChooser'
+import { NOTHING_HIDDEN, editorMatches, modelHidden, modelKey, visibleProviders } from '../src/renderer/src/state/modelVisibility'
 import { chatSettings } from '../src/renderer/src/state/useChat'
 
 describe('the Model panel', () => {
@@ -16,6 +18,45 @@ describe('the Model panel', () => {
     ])
     expect(groupModels(providers, 'zai flash')).toEqual([{ slug: 'zai', name: 'Z.AI', models: ['glm-5.3-flash'] }])
     expect(groupModels(providers, 'nothing')).toEqual([])
+  })
+
+  it('shows the names Hermes sends for its models, and finds a model by its name or its id', () => {
+    const home = { slug: 'home', name: 'Home Models', models: ['cloud-gpt', 'plain'], model_displays: { 'cloud-gpt': 'GPT-6.1 Sol', plain: ' ' } }
+    expect(modelName(home, 'cloud-gpt')).toBe('GPT-6.1 Sol')
+    expect(modelName(home, 'plain')).toBe('plain')
+    expect(modelName(undefined, 'cloud-gpt')).toBe('cloud-gpt')
+    // What a match holds, and so what is picked, stays the id.
+    expect(groupModels([home], 'sol')).toEqual([{ slug: 'home', name: 'Home Models', models: ['cloud-gpt'] }])
+    expect(groupModels([home], 'cloud')).toEqual([{ slug: 'home', name: 'Home Models', models: ['cloud-gpt'] }])
+    expect(editorMatches([home], '6.1 sol')).toEqual([{ provider: home, models: ['cloud-gpt'] }])
+    expect(chooserLines('home\ncloud-gpt', [home], 'Default')).toEqual({ title: 'GPT-6.1 Sol', detail: 'Home Models' })
+  })
+
+  it('shows the ids of two models Hermes gives one name, and still finds both by it', () => {
+    const home = { slug: 'home', name: 'Home Models', models: ['cloud-gpt', 'cloud-gpt-fast', 'other'], model_displays: { 'cloud-gpt': 'GPT-6.1 Sol', 'cloud-gpt-fast': 'GPT-6.1 Sol ', other: 'Other' } }
+    expect(home.models.map(model => modelName(home, model))).toEqual(['cloud-gpt', 'cloud-gpt-fast', 'Other'])
+    // One the lists leave out takes no name from another.
+    expect(modelName({ ...home, unavailable_models: ['cloud-gpt-fast'] }, 'cloud-gpt')).toBe('GPT-6.1 Sol')
+    // Nor is a model called by another's id.
+    expect(modelName({ ...home, model_displays: { 'cloud-gpt': 'other' } }, 'cloud-gpt')).toBe('cloud-gpt')
+    expect(groupModels([home], 'sol')[0]?.models).toEqual(['cloud-gpt', 'cloud-gpt-fast'])
+    expect(editorMatches([home], 'sol')[0]?.models).toEqual(['cloud-gpt', 'cloud-gpt-fast'])
+  })
+
+  it('takes no name from a shown model for one hidden with Edit, whichever list is asked', () => {
+    const home = { slug: 'home', name: 'Home Models', models: ['cloud-gpt', 'cloud-gpt-fast'], model_displays: { 'cloud-gpt': 'GPT-6.1 Sol', 'cloud-gpt-fast': 'GPT-6.1 Sol' } }
+    const visibility = { ...NOTHING_HIDDEN, hiddenModels: [modelKey('home', 'cloud-gpt-fast')] }
+    const hidden = (model: string) => modelHidden(visibility, 'home', model)
+    expect(modelName(visibleProviders(visibility, [home])[0], 'cloud-gpt')).toBe('GPT-6.1 Sol')
+    expect(modelName(home, 'cloud-gpt', hidden)).toBe('GPT-6.1 Sol')
+    expect(chooserLines('home\ncloud-gpt', [home], 'Default', visibility).title).toBe('GPT-6.1 Sol')
+    // The hidden one, still found by a setting's search or held as a pick, shows its id.
+    expect(modelName(home, 'cloud-gpt-fast', hidden)).toBe('cloud-gpt-fast')
+    // Its id does take a name: it still shows as that where it's in use.
+    const idNamed = { ...home, model_displays: { 'cloud-gpt': 'cloud-gpt-fast' } }
+    expect(modelName(idNamed, 'cloud-gpt', hidden)).toBe('cloud-gpt')
+    // With the whole provider hidden, two of one name are still told apart.
+    expect(modelName(home, 'cloud-gpt', () => true)).toBe('cloud-gpt')
   })
 
   it('names reasoning levels, and a word it doesn’t know readably', () => {

@@ -16,8 +16,11 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Project } from './projects'
+import { isGuestPrivate } from './guests'
 import { installationId, PREFS_PATH } from './pinnedOrder'
 import { t } from '../../../shared/i18n'
+
+const NONE: ReadonlySet<string> = new Set()
 
 export const PROJECT_ORDER_SYNC_KEY = 'projects.order'
 
@@ -44,10 +47,14 @@ export function folderKey(path: string | undefined): string | undefined {
 /** A project's place in an order: its main folder, else its id. */
 export const projectKey = (project: Project) => folderKey(project.path) ?? project.id
 
-/** When a project last had a chat, in ms: Hermes' own time, else its newest preview's. */
-export function lastActivity(project: Project): number | undefined {
-  if (project.lastActive) return project.lastActive
-  const times = project.previews.flatMap(chat => (chat.lastActive ? [chat.lastActive] : []))
+/**
+ * When a project last had a chat, in ms: Hermes' own time, else its newest preview's. With one of `hidden` (Private
+ * guests' chats) among its newest, that time can be theirs: the newest other preview's.
+ */
+export function lastActivity(project: Project, hidden: ReadonlySet<string> = NONE): number | undefined {
+  const previews = hidden.size ? project.previews.filter(chat => !isGuestPrivate([chat.id, chat.lineageRoot], hidden)) : project.previews
+  if (project.lastActive && previews.length === project.previews.length) return project.lastActive
+  const times = previews.flatMap(chat => (chat.lastActive ? [chat.lastActive] : []))
   return times.length ? Math.max(...times) : undefined
 }
 
@@ -58,10 +65,10 @@ const byName = (a: Project, b: Project) => collator.compare(a.title, b.title) ||
  * Newest activity first; ones with none last, by name. A folder's activity is its newest row's, so under All one
  * folder's rows (one per profile) sit together, in their profiles' order (the sort is stable).
  */
-function byRecent(projects: readonly Project[]): Project[] {
+function byRecent(projects: readonly Project[], hidden: ReadonlySet<string>): Project[] {
   const newest = new Map<string, number>()
   for (const project of projects) {
-    const time = lastActivity(project)
+    const time = lastActivity(project, hidden)
     const key = projectKey(project)
     if (time !== undefined && time > (newest.get(key) ?? -Infinity)) newest.set(key, time)
   }
@@ -76,19 +83,19 @@ function byRecent(projects: readonly Project[]): Project[] {
 }
 
 /** `projects` as Projects shows them: the Homes first, then the rest in the order picked. */
-export function arrangedProjects(projects: readonly Project[], { sort, order }: ProjectOrder): Project[] {
+export function arrangedProjects(projects: readonly Project[], { sort, order }: ProjectOrder, hidden: ReadonlySet<string> = NONE): Project[] {
   const rest = projects.filter(p => !p.isHome)
   let ordered: Project[]
   if (sort === 'name') ordered = [...rest].sort(byName)
   else if (sort === 'custom' && order.length) {
     const place = new Map(order.map((key, i) => [key, i]))
-    const recent = byRecent(rest)
+    const recent = byRecent(rest, hidden)
     // Unnamed first, newest first, then the named in their order (the phone's BotOrder for rooms).
     ordered = recent
       .map((project, i) => ({ project, rank: place.get(projectKey(project)) ?? i - recent.length }))
       .sort((a, b) => a.rank - b.rank)
       .map(r => r.project)
-  } else ordered = byRecent(rest)
+  } else ordered = byRecent(rest, hidden)
   return [...projects.filter(p => p.isHome), ...ordered]
 }
 

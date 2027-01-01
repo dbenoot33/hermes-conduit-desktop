@@ -1337,6 +1337,82 @@ describe('editing an artifact from In This Chat and the Artifacts page (desktop 
   }
   const button = (host: HTMLElement, label: string) => [...host.querySelectorAll<HTMLButtonElement>('.ws-viewer-head button')].find(b => b.textContent === label)
 
+  it.each([false, true])('only offers a table for a complete artifact (truncated=%s)', async truncated => {
+    const text = 'Name,Amount\n"<img src=x>",=1+2'
+    const { host, root } = await draw([{ ...row('/r/data.csv', 5_000), kind: 'document' }], (_method, path) =>
+      path.includes('read-text') ? { text, truncated } : undefined
+    )
+    await openRow(host, 'data.csv')
+    if (truncated) {
+      expect(host.querySelector('table')).toBeNull()
+      expect(host.textContent).toContain('Only the start of this file is shown.')
+    } else {
+      expect(host.querySelector('tbody td')?.textContent).toBe('<img src=x>')
+      expect(host.querySelector('tbody img')).toBeNull()
+      expect(host.querySelector('tbody td:last-child')?.textContent).toBe('=1+2')
+      act(() => host.querySelector<HTMLButtonElement>('.dt-tools button')!.click())
+    }
+    expect(host.querySelector('pre.artifact-text')?.textContent).toBe(text)
+    act(() => root.unmount())
+  })
+
+  it('draws a table for an artifact on another dashboard too, read through that dashboard', async () => {
+    ;(window as unknown as { conduit: unknown }).conduit = {
+      keptHttp: async (_url: string, path: string) =>
+        path === '/api/profiles'
+          ? { ok: true, result: { profiles: [{ name: 'default' }] } }
+          : { ok: true, result: path.includes('read-text') ? { text: 'Name,Amount\nFar,2' } : { ok: true, items: [{ ...row('/far/data.csv', 1_000), kind: 'document' }], next_before: null } }
+    }
+    const { host, root } = await draw([], () => undefined, {
+      kept: [{ url: FAR, state: 'live' }],
+      dashboards: [
+        { url: 'https://here.example', name: 'Here', badge: null },
+        { url: FAR, name: 'Far', badge: null }
+      ]
+    })
+    await openRow(host, 'data.csv')
+    expect([...host.querySelectorAll('tbody td')].map(cell => cell.textContent)).toEqual(['Far', '2'])
+    act(() => root.unmount())
+  })
+
+  it('keeps a table’s filter and sort through an edit, and starts over when the file is opened again', async () => {
+    let text = 'Name,Cost\nA,3\nB,2'
+    const { host, root } = await draw([{ ...row('/r/data.csv', 5_000), kind: 'document' }], (_method, path, body) => {
+      if (path.includes('/workspace/list')) return { entries: [{ name: 'data.csv', path: '/r/data.csv', mtime: 100 }] }
+      if (path.includes('/workspace/save')) {
+        text = (body as { content: string }).content
+        return { ok: true, entry: { mtime: 200 } }
+      }
+      return path.includes('read-text') ? { text } : undefined
+    })
+    await openRow(host, 'data.csv')
+    const search = () => host.querySelector<HTMLInputElement>('.dt-tools input[type=search]')!
+    const names = () => [...host.querySelectorAll('tbody td:nth-child(2)')].map(cell => cell.textContent)
+    act(() => host.querySelectorAll<HTMLButtonElement>('.dt-scroll thead button')[1].click())
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search(), 'b')
+      search().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => button(host, 'Edit')!.click())
+    await settle()
+    expect(host.querySelector('.dt-tools')).toBeNull()
+    act(() => {
+      const field = host.querySelector<HTMLTextAreaElement>('textarea')!
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Name,Cost\nA,3\nB,2\nBee,1')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => button(host, 'Save')!.click())
+    await settle()
+    expect(search().value).toBe('b')
+    expect(names()).toEqual(['Bee', 'B'])
+    act(() => host.querySelector<HTMLButtonElement>('.ws-viewer-head [aria-label="Back"]')!.click())
+    await settle()
+    await openRow(host, 'data.csv')
+    expect(search().value).toBe('')
+    expect(names()).toEqual(['A', 'B', 'Bee'])
+    act(() => root.unmount())
+  })
+
   it('closes a file left open when the panel moves to another chat, so its Edit can’t save it there', async () => {
     const { host, root } = await draw([{ ...row('/r/notes.md', 5_000), kind: 'document' }], (_method, path) =>
       path.includes('read-text') ? { text: '# Notes' } : undefined

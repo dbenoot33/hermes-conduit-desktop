@@ -11,7 +11,7 @@ vi.mock('electron', () => ({
   shell: {}
 }))
 
-import { viewHostFile, viewStagedFile, serveViewedFiles, watched } from '../src/main/viewFiles'
+import { viewHostFile, viewStagedFile, serveViewedFiles, watched, releaseView } from '../src/main/viewFiles'
 import { KEPT_VIEWS, rangeTotal, streamsType } from '../src/shared/viewFileRules'
 
 const FILM = Buffer.from('0123456789abcdefghij')
@@ -112,6 +112,93 @@ describe('the copies kept at once (desktop#2532)', () => {
     await openOther(1)
     expect((await handler!(new Request(first))).status).toBe(200)
     expect((await handler!(new Request(second))).status).toBe(404)
+  })
+})
+
+describe('a copy a viewer still shows is kept (desktop#2546)', () => {
+  const stretch = (url: string) => handler!(new Request(url, { headers: { range: 'bytes=10-14' } })).then(answer => answer.status)
+  const openOther = async (count: number) => {
+    for (let i = 0; i < count; i++) await viewStagedFile(`other-${i}.png`, 'image/png', 'AAAA')
+  }
+
+  it('keeps an idle copied PDF a viewer has open, however many files open after it', async () => {
+    serveViewedFiles()
+    await openOther(KEPT_VIEWS)
+    // Every PDF is a copy, and a viewer scrolled to a page asks for nothing while the six later opens arrive.
+    const url = (await viewHostFile('/srv/out/report.pdf', rangedHost().download, async () => null, undefined, 'pdf-ticket'))!
+    await openOther(KEPT_VIEWS + 1)
+    expect(await stretch(url)).toBe(206)
+    releaseView('pdf-ticket')
+  })
+
+  it('keeps a copied video left idle inside its viewer past six later opens', async () => {
+    serveViewedFiles()
+    await openOther(KEPT_VIEWS)
+    // The host answers no ranges, so the clip is copied down, and a paused player asks for nothing.
+    const url = (await viewHostFile('/srv/out/clip.mp4', rangedHost(false).download, async () => null, undefined, 'clip-ticket'))!
+    await openOther(KEPT_VIEWS + 1)
+    expect(await stretch(url)).toBe(206)
+    releaseView('clip-ticket')
+  })
+
+  it('keeps a staged preview a viewer has open', async () => {
+    serveViewedFiles()
+    await openOther(KEPT_VIEWS)
+    const url = (await viewStagedFile('shot.png', 'image/png', 'AAAA', 'staged-ticket'))!
+    await openOther(KEPT_VIEWS + 1)
+    expect((await handler!(new Request(url))).status).toBe(200)
+    releaseView('staged-ticket')
+  })
+
+  it('lets a copy go when its viewer closes: the next opens remove it with the oldest', async () => {
+    serveViewedFiles()
+    await openOther(KEPT_VIEWS)
+    const url = (await viewHostFile('/srv/out/report.pdf', rangedHost().download, async () => null, undefined, 'closing-ticket'))!
+    await openOther(KEPT_VIEWS + 1)
+    expect(await stretch(url)).toBe(206)
+    releaseView('closing-ticket')
+    await openOther(KEPT_VIEWS)
+    expect(await stretch(url)).toBe(404)
+  })
+
+  it('removes a closed viewer’s copy at once when the open viewers held more than the six kept', async () => {
+    serveViewedFiles()
+    await openOther(KEPT_VIEWS)
+    const held: string[] = []
+    for (let i = 0; i < KEPT_VIEWS; i++) held.push((await viewStagedFile(`held-${i}.png`, 'image/png', 'AAAA', `held-${i}`))!)
+    const seventh = (await viewStagedFile('seventh.png', 'image/png', 'AAAA', 'seventh'))!
+    expect((await handler!(new Request(seventh))).status).toBe(200)
+    releaseView('seventh')
+    expect((await handler!(new Request(seventh))).status).toBe(404)
+    expect((await handler!(new Request(held[0]!))).status).toBe(200)
+    for (let i = 0; i < KEPT_VIEWS; i++) releaseView(`held-${i}`)
+  })
+
+  it('does not pin a staged copy whose viewer let go while its bytes were still being written', async () => {
+    serveViewedFiles()
+    // The viewer closes (or moves to another file) before the copy is done: no viewer will ever let this ticket go again.
+    const pending = viewStagedFile('late.png', 'image/png', 'AAAA', 'late-staged')
+    releaseView('late-staged')
+    const url = (await pending)!
+    await openOther(KEPT_VIEWS)
+    expect((await handler!(new Request(url))).status).toBe(404)
+  })
+
+  it('does not pin a host copy whose viewer let go while it was still copying down', async () => {
+    serveViewedFiles()
+    let copied!: () => void
+    const copy = new Promise<void>(resolve => (copied = resolve))
+    const download = async () => {
+      await copy
+      return new Response(FILM, { status: 200, headers: { 'content-type': 'application/pdf' } })
+    }
+    const pending = viewHostFile('/srv/out/late.pdf', download, async () => null, undefined, 'late-host')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    releaseView('late-host')
+    copied()
+    const url = (await pending)!
+    await openOther(KEPT_VIEWS)
+    expect(await stretch(url)).toBe(404)
   })
 })
 

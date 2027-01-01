@@ -23,6 +23,8 @@ import {
   setPetBubble,
   type PetInfo
 } from '../src/renderer/src/state/pets'
+import { keptLarge, memoryLargeStore, setLargeStore } from '../src/renderer/src/state/keptLarge'
+import { setKeptAnswersHost } from '../src/renderer/src/state/keptAnswers'
 import { PET_LINE_MAX, petText, pluginPet } from '../src/renderer/src/plugins/pet'
 
 describe('a pet’s pose', () => {
@@ -130,6 +132,54 @@ describe('reading a bot’s pet', () => {
     await readPet(key)
     expect(calls[0]).toBe('https://far.example pet.info.meta furina')
     expect(heldPet(key)).toMatchObject({ slug: 'moss' })
+  })
+
+  it('draws the sheet kept on disk at the next launch, and downloads it again only once it changed', async () => {
+    setLargeStore(memoryLargeStore())
+    setKeptAnswersHost('https://hermes.example')
+    const calls: Record<string, unknown>[] = []
+    let revision = 'r1'
+    let meta: () => Promise<void> = async () => {}
+    vi.stubGlobal('window', {
+      conduit: {
+        rpcOutcome: async (method: string, params: Record<string, unknown>) => {
+          calls.push({ method, ...params })
+          if (method === 'pet.info.meta') await meta()
+          return { ok: true, result: { enabled: true, slug: 'boba', spritesheetRevision: revision, ...(method === 'pet.info' ? { spritesheetBase64: `sheet ${revision}` } : {}) } }
+        }
+      }
+    })
+    const key = petKey(undefined, 'Raiden')
+    try {
+      await readPet(key)
+      expect(calls.map(c => c.method)).toEqual(['pet.info.meta', 'pet.info'])
+      // The next launch: nothing in memory, and the kept sheet shows before Hermes answers.
+      forgetPets()
+      calls.length = 0
+      let answer: () => void = () => {}
+      meta = () => new Promise(resolve => (answer = resolve))
+      const read = readPet(key)
+      await vi.waitFor(() => expect(calls).toHaveLength(1))
+      expect(heldPet(key)).toMatchObject({ spritesheetBase64: 'sheet r1' })
+      answer()
+      await read
+      expect(calls.map(c => c.method)).toEqual(['pet.info.meta'])
+      // Another pet picked meanwhile.
+      forgetPets()
+      meta = async () => {}
+      revision = 'r2'
+      calls.length = 0
+      await readPet(key)
+      expect(calls).toEqual([
+        { method: 'pet.info.meta', profile: 'raiden' },
+        { method: 'pet.info', profile: 'raiden', knownRevision: 'r1' }
+      ])
+      expect(heldPet(key)).toMatchObject({ spritesheetBase64: 'sheet r2' })
+      expect(await keptLarge('pet.info?profile=raiden')).toMatchObject({ spritesheetRevision: 'r2' })
+    } finally {
+      setKeptAnswersHost('')
+      setLargeStore(null)
+    }
   })
 
   it('drops an answer from before a dashboard switch, and the next look asks the new one', async () => {

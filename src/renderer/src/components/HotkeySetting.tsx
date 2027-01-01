@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { HotkeyName, HotkeyState } from '@shared/ipc'
-import { acceleratorFromEvent, defaultHotkey, acceleratorLabel } from '@shared/accelerator'
+import { acceleratorFromEvent, defaultHotkey, acceleratorLabel, voiceKeyClashes, VOICE_KEY_IDEA } from '@shared/accelerator'
 import { t } from '@shared/i18n'
 
 /** Each global shortcut's row: its name and what its keys do. */
@@ -15,6 +15,11 @@ const ROWS: Record<HotkeyName, { label: () => string; caption: () => string; set
     setting: 'keys.liveCallHere',
     label: () => t('Call in This Chat'),
     caption: () => t('Starts a live call in the chat open in CollaborativeIA, as its Call button does, or in a small window when no chat is open.')
+  },
+  voiceControl: {
+    setting: 'keys.voiceControl',
+    label: () => t('Talk key'),
+    caption: () => t('Press it in any app, speak, then press it again. “Scroll down” scrolls the app in front. Anything else can go to Hermes, and CollaborativeIA asks first.')
   }
 }
 
@@ -60,8 +65,16 @@ export function HotkeySetting({ which }: { which: HotkeyName }) {
       window.removeEventListener('focus', onFocus)
     }
   }, [which])
+  const [clashes, setClashes] = useState(false)
   const choose = async (accelerator: string | null) => {
     setRecording(false)
+    const clash = which === 'voiceControl' && !!accelerator && voiceKeyClashes(accelerator)
+    setClashes(clash)
+    if (clash) {
+      setRefused(accelerator)
+      setRefusedBy(null)
+      return
+    }
     const { changed, takenBy, ...next } = await window.conduit.setHotkey(which, accelerator)
     setShortcut(next)
     setRefused(changed || !accelerator ? null : accelerator)
@@ -139,6 +152,11 @@ export function HotkeySetting({ which }: { which: HotkeyName }) {
             >
               {t('Change')}
             </button>
+            {which === 'voiceControl' && !accelerator ? (
+              <button className="link" onClick={() => void choose(VOICE_KEY_IDEA)}>
+                {t('Use {shortcut}', { shortcut: acceleratorLabel(VOICE_KEY_IDEA, platform) })}
+              </button>
+            ) : null}
             {/* Also with the default keys another app had first: Reset asks for them again. A shortcut off
                 by default has Turn Off instead. */}
             {fallback && (accelerator !== fallback || !registered) ? (
@@ -155,7 +173,9 @@ export function HotkeySetting({ which }: { which: HotkeyName }) {
         <p className="meta">{row.caption()}</p>
         {taken ? (
           <p className="meta hotkey-taken" role="alert">
-            {refused && refusedBy
+            {refused && clashes
+              ? t('Screen readers or your keyboard layout use {shortcut}. Pick a different one.', { shortcut: acceleratorLabel(taken, platform) })
+              : refused && refusedBy
               ? t('{name} already uses {shortcut}. Pick a different one.', { name: ROWS[refusedBy].label(), shortcut: acceleratorLabel(taken, platform) })
               : t('Another app is using {shortcut}. Pick a different one.', { shortcut: acceleratorLabel(taken, platform) })}
           </p>

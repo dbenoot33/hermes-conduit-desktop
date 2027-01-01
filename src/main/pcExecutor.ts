@@ -192,6 +192,21 @@ export function pickWindow(windows: Window[], app: string): Window | null {
   return pool.find(w => name(w) === wanted) ?? pool.find(w => name(w).includes(wanted)) ?? pool.find(w => w.title.toLowerCase().includes(wanted)) ?? null
 }
 
+/** Which of the windows a capture with no app named means. Only this process can hand one over: a bot's request is JSON. */
+export type FrontWindow = (windows: Window[]) => Window | null
+
+/**
+ * The window the user is looking at, for Voice Control: Conduit's own floating windows (a pet, Quick Ask with an
+ * answer) lie over it without being it, so they count only while the keyboard is in one.
+ */
+export function frontWindow(pid: number, focusedTitle: string | null): FrontWindow {
+  return windows => {
+    const pool = windows.filter(w => !OWN_TITLES.includes(w.title) && !w.minimized)
+    if (focusedTitle !== null) return pool.find(w => w.pid === pid && w.title === focusedTitle) ?? null
+    return pool.find(w => w.pid !== pid) ?? null
+  }
+}
+
 const KEY_ALIASES: Record<string, string> = { enter: 'return', esc: 'escape', del: 'delete', pgup: 'pageup', pgdn: 'pagedown' }
 const MODIFIERS = new Set(['ctrl', 'control', 'shift', 'alt', 'option', 'cmd', 'command', 'win', 'windows', 'super', 'meta'])
 
@@ -313,7 +328,7 @@ export class Executor {
 
     switch (request.action) {
       case 'capture':
-        return this.capture(session, str(a.mode) || 'som', str(a.app))
+        return this.capture(session, str(a.mode) || 'som', str(a.app), typeof a.front === 'function' ? (a.front as FrontWindow) : undefined)
       case 'list_apps': {
         const result = await this.client.callTool('list_apps', {})
         const apps = ((result.structuredContent?.apps ?? []) as Record<string, unknown>[])
@@ -523,7 +538,7 @@ export class Executor {
     return { ...capture, message: [result.message, capture.message].filter(Boolean).join(' ') }
   }
 
-  private async capture(session: string, mode: string, app: string): Promise<PcResult> {
+  private async capture(session: string, mode: string, app: string, front?: FrontWindow): Promise<PcResult> {
     if (app.trim().toLowerCase() === 'screen') {
       const result = await this.aroundScreenCapture(() => this.client.callTool('get_desktop_state', { max_image_dimension: MAX_IMAGE }))
       if (result.isError) return done(result, '')
@@ -549,7 +564,7 @@ export class Executor {
       }
     }
     const windows = windowsOf(await this.client.callTool('list_windows', { on_screen_only: true }))
-    const window = pickWindow(windows, app)
+    const window = front && !app ? front(windows) : pickWindow(windows, app)
     if (!window) return fail(app ? `No window of ${app} is on screen. Use launch_app or focus_app.` : 'No window is on screen.', 'no_window')
     // Both: the Markdown rows the bot reads, and the elements' frames a point or a confirm outlines.
     const args: Record<string, unknown> = { pid: window.pid, window_id: window.windowId, max_image_dimension: MAX_IMAGE, ...(mode === 'vision' ? {} : { tree_format: 'both' }) }

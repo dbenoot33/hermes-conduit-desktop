@@ -201,6 +201,15 @@ export class HostFilms {
     return this.films.has(id)
   }
 
+  /** The dashboard a host film was read from, and its bots' profiles there as its record last named them. */
+  homeOf(id: string): { host: string; profiles: string[] } | null {
+    const f = this.films.get(id)
+    if (!f) return null
+    const agents = this.records.get(id)?.record.view?.agents
+    const bots = Array.isArray(agents) ? (agents as { kind?: string; profile?: string }[]).filter(a => a?.kind === 'hermes') : []
+    return { host: f.host, profiles: bots.map(a => (typeof a.profile === 'string' ? a.profile : '')) }
+  }
+
   list(): HostFilm[] {
     return [...this.films.values()].sort((a, b) => b.updated - a.updated)
   }
@@ -256,6 +265,17 @@ export class HostFilms {
     if (listChanged) this.deps.listChanged()
   }
 
+  /**
+   * Keeps a record just read as the film's state, unless a newer one is kept already: a read that began before the
+   * newer one answered must not put the older film back, and the answer handed on is the newer of the two.
+   */
+  private keepRecord(id: string, film: Record_, updated: number): Record_ {
+    const kept = this.records.get(id)
+    if (kept && kept.updated > updated) return kept.record
+    this.records.set(id, { updated, record: film })
+    return film
+  }
+
   private async record(id: string, fresh = false): Promise<Record_ | null> {
     const f = this.films.get(id)
     if (!f) return null
@@ -265,8 +285,7 @@ export class HostFilms {
     if (!link?.isOpen()) return had?.record ?? null
     const r = await link.http<{ film?: Record_ }>('GET', `${BASE}/studio/films/${encodeURIComponent(id)}`, undefined, 30_000)
     if (!r.film) return null
-    this.records.set(id, { updated: Number(r.film.updated) || f.updated, record: r.film })
-    return r.film
+    return this.keepRecord(id, r.film, Number(r.film.updated) || f.updated)
   }
 
   async view(id: string, files: string): Promise<StudioView | null> {
@@ -380,7 +399,7 @@ export class HostFilms {
       const r = await link.http<{ film?: Record_ }>('GET', `${BASE}/studio/films/${encodeURIComponent(f.id)}`, undefined, 30_000).catch(() => null)
       const e = r?.film?.inbox?.find(x => x.id === entry)
       if (!r?.film || !e || e.state === 'waiting') continue
-      this.records.set(f.id, { updated: Number(r.film.updated) || f.updated, record: r.film })
+      this.keepRecord(f.id, r.film, Number(r.film.updated) || f.updated)
       this.deps.changed(f.id)
       if (e.state === 'refused') throw new Error(e.why || t('Studio on your Hermes host couldn’t do that.'))
       return null

@@ -32,6 +32,7 @@ import {
   type PressProbe
 } from './sharedBrowserGuard'
 import { HIDE_SECRETS, SHOW_SECRETS, actOnPage, actionFrom, landed, reloaded, restScript, stopped, type HandsAction, type HandsGuard, type HandsResult, type StopReason } from './sharedBrowserHands'
+import { windowLives } from './windowLives'
 import { clearUploads, copyDown, uploadPaths, withoutPicker } from './sharedBrowserFiles'
 import { hostFilePath } from './hostFiles'
 import { MARKING_NOTE } from './sharedBrowserMarks'
@@ -181,7 +182,7 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
   const lastChats = new Map<number, BrowserChat>()
   const windows = new Map<string, BrowserWindow>()
   const pageOf = (contentsId: number): WebContents | null => {
-    for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed() && window.webContents.id === contentsId) return window.webContents
+    for (const window of BrowserWindow.getAllWindows()) if (windowLives(window) && window.webContents.id === contentsId) return window.webContents
     return null
   }
   /** To one of the app's pages: a window's own, or a chat docked in one (a frame of the app's page). */
@@ -199,7 +200,7 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
   /** The pages whose chat entry goes with them; watched once, however often a page reloads. */
   const chatsWatched = new Set<number>()
   const broadcast = (channel: string, payload: unknown) => {
-    for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send(channel, payload)
+    for (const window of BrowserWindow.getAllWindows()) if (windowLives(window)) window.webContents.send(channel, payload)
   }
   /** The windows whose chat is with this browser's bot. */
   const chatWindows = (key: string): number[] => [...chats].filter(([, chat]) => chat.key === key).map(([id]) => id)
@@ -259,7 +260,8 @@ export function installSharedBrowser(deps: SharedBrowserAppDeps = {}): SharedBro
    */
   const goesOn = (key: string, host: string, sessionId: string, open: BrowserChat['open'], from: number): boolean => {
     const window = shells.get(from)
-    if (!window || window.isDestroyed()) return false
+    // A window closing (Quit) has nowhere for it to go on: its page went first.
+    if (!window || !windowLives(window)) return false
     const asked = [...pending].some(ticket => ticket.host === host && ticket.sessionId === sessionId && !ticket.cancelled)
     if (!asked && !line.uses(host, sessionId, key)) return false
     const task: AwayTask = { key, host, sessionId, window, ...(open ? { open } : {}) }

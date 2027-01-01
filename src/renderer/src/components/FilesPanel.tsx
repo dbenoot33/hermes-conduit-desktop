@@ -17,6 +17,7 @@ import {
   parseListing,
   parsePreview,
   parseSearch,
+  partialNote,
   readTextPath,
   relativePath,
   searchPath,
@@ -30,6 +31,7 @@ import {
 import { Icon } from './icons'
 import { Markdown } from './Markdown'
 import { DocumentEditor } from './DocumentEditor'
+import { DelimitedPreview, type KeptTable } from './DelimitedPreview'
 import { viewerKind } from './FileViewer'
 import { useMouseBack } from '../state/mouseBack'
 import { saveHostFile, sayIfFailed } from '../state/saveMedia'
@@ -69,6 +71,8 @@ type OpenFile = {
   draft?: string
   /** A Markdown file shown as its source rather than formatted, as the phone's Show Source (issue 1043). */
   source?: boolean
+  /** A CSV or TSV table's filter, sort and page: they go with the tab. */
+  table?: KeptTable
   saving?: boolean
   /** Last save begun on this tab, even if the response carried no date. */
   saveID?: symbol
@@ -358,7 +362,7 @@ export function FilesPanel({ root, profile, refreshKey, reveal, onInsertPath, on
     const kept = files.files.find(f => f.entry.path === entry.path && !f.entry.isDirectory)
     if (kept && (!kept.stale || kept.draft !== undefined) && !kept.error) return setFiles(current => ({ ...current, active: entry.path }))
     // A stale tab read again keeps the folders it was walked through.
-    setFiles(current => showTab(current, { entry, preview: null, back: kept && !inPlace ? (kept.back ?? []) : back }, inPlace && !kept))
+    setFiles(current => showTab(current, { entry, preview: null, back: kept && !inPlace ? (kept.back ?? []) : back, table: kept?.table ?? { current: null } }, inPlace && !kept))
     try {
       if (isImage(entry.name)) {
         const raw = (await gateway.http('GET', dataUrlPath(entry.path, profile))) as { data_url?: unknown; dataUrl?: unknown } | null
@@ -742,15 +746,9 @@ export function FilesPanel({ root, profile, refreshKey, reveal, onInsertPath, on
             {open.preview.truncated ? <div className="meta">{t('Only the start of this file is shown.')}</div> : null}
           </div>
         ) : (
-          <pre className="ws-code">
-            {open.preview.text.split('\n').map((line, index) => (
-              <div key={index} className="ws-line">
-                <span className="ws-num">{index + 1}</span>
-                <span>{line || ' '}</span>
-              </div>
-            ))}
-            {open.preview.truncated ? <div className="meta">{t('Only the start of this file is shown.')}</div> : null}
-          </pre>
+          <DelimitedPreview path={open.entry.path} text={open.preview.text} truncated={open.preview.truncated} kept={open.table}>
+            <SourceLines preview={open.preview} />
+          </DelimitedPreview>
         )
       ) : !open.error ? (
         <p className="meta">{t('Loading…')}</p>
@@ -758,33 +756,36 @@ export function FilesPanel({ root, profile, refreshKey, reveal, onInsertPath, on
     </div>
   ) : null
 
+  const partial = search && search !== 'loading' && !('error' in search) ? partialNote(search) : null
   const searchResults =
     search === 'loading' ? (
       <div className="ws-note">{t('Searching…')}</div>
     ) : search && 'error' in search ? (
       <div className="ws-note error-text">{search.error}</div>
     ) : search ? (
-      search.names.length || search.matches.length ? (
-        <>
-          {search.names.map(entry => (
-            <button key={`n:${entry.path}`} className="ws-row" title={entry.path} onClick={() => (entry.isDirectory ? undefined : void openFile(entry))}>
-              <Icon name={entry.isDirectory ? 'folder' : 'file'} />
-              <span className="ws-name">{relativePath(root, entry.path)}</span>
-            </button>
-          ))}
-          {search.matches.map((hit, index) => (
-            <button key={`m:${hit.path}:${hit.line ?? index}`} className="ws-row ws-hit" title={hit.path} onClick={() => void openFile({ name: baseName(hit.path), path: hit.path, isDirectory: false })}>
-              <span className="ws-name">
-                {relativePath(root, hit.path)}
-                {hit.line ? `:${hit.line}` : ''}
-              </span>
-              <span className="ws-snippet">{hit.text}</span>
-            </button>
-          ))}
-        </>
-      ) : (
-        <div className="ws-note">{t('No Results')}</div>
-      )
+      <>
+        {search.names.length || search.matches.length ? null : <div className="ws-note">{t('No Results')}</div>}
+        {search.names.map(entry => (
+          <button key={`n:${entry.path}`} className="ws-row" title={entry.path} onClick={() => (entry.isDirectory ? undefined : void openFile(entry))}>
+            <Icon name={entry.isDirectory ? 'folder' : 'file'} />
+            <span className="ws-name">{relativePath(root, entry.path)}</span>
+          </button>
+        ))}
+        {search.matches.map((hit, index) => (
+          <button key={`m:${hit.path}:${hit.line ?? index}`} className="ws-row ws-hit" title={hit.path} onClick={() => void openFile({ name: baseName(hit.path), path: hit.path, isDirectory: false })}>
+            <span className="ws-name">
+              {relativePath(root, hit.path)}
+              {hit.line ? `:${hit.line}` : ''}
+            </span>
+            <span className="ws-snippet">{hit.text}</span>
+          </button>
+        ))}
+        {partial ? (
+          <div className="ws-note" role="status">
+            {partial}
+          </div>
+        ) : null}
+      </>
     ) : null
 
   return (
@@ -929,5 +930,20 @@ export function FilesPanel({ root, profile, refreshKey, reveal, onInsertPath, on
         </div>
       ) : null}
     </aside>
+  )
+}
+
+// Defer building the numbered lines until the source is actually visible.
+function SourceLines({ preview }: { preview: FilePreview }) {
+  return (
+    <pre className="ws-code">
+      {preview.text.split('\n').map((line, index) => (
+        <div key={index} className="ws-line">
+          <span className="ws-num">{index + 1}</span>
+          <span>{line || ' '}</span>
+        </div>
+      ))}
+      {preview.truncated ? <div className="meta">{t('Only the start of this file is shown.')}</div> : null}
+    </pre>
   )
 }

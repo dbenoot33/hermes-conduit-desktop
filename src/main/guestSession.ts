@@ -7,17 +7,18 @@
  * snapshots. Conduit on iPhone's twin is Conduit/Services/Guests/GuestSession.swift.
  */
 import { GuestTranscript, guestReplyAfter, PAGE_CLOCK_GRACE_S, isClosed, type GuestTurnSnapshot } from '../shared/guestTranscript'
-import type { GuestAccess, GuestAccessStore } from './guestAccess'
+import type { GuestAccess, GuestAccessStore, GuestOpenTurn } from './guestAccess'
 import { GuestMailboxError, MAX_WAIT_S, type Delivered, type GuestMailboxing } from './guestMailbox'
 import { botsOf, openFromOwner, randomId, sealToOwner } from './guestJoin'
 import { isUsableBot, type GuestBot } from './guestInvite'
-import { CHUNK_BYTES, FILE_WINDOW, cardsRow, featuresOf, fileRows, isOfferId, type GuestCardsRow, type GuestFileRow, type GuestUploadRef, type GuestVoiceRef } from '../shared/guestFiles'
+import { CHUNK_BYTES, FILE_WINDOW, cardsRow, featuresOf, fileRows, fitsMessage, isOfferId, type GuestCardsRow, type GuestFileRow, type GuestUploadRef, type GuestVoiceRef } from '../shared/guestFiles'
+import { MAX_REMINDER_CARDS, MAX_REMINDER_SEEN, REMINDER_ID, decodeReminderCard, decodeRemindersReply, decodeRing, deviceZone, isRingId,
+  type GuestReminderAction, type GuestReminderCard, type GuestRemindersData } from '../shared/guestReminders'
 import type { GuestTurnMeta } from '../shared/guestTypes'
 
 export const REQUEST_WAIT_S = 15
 export const LEAVE_WAIT_S = 5
 export const SYNC_EVERY_S = 20
-export const MAX_TEXT = 32_000
 
 /** A refusal from the owner's lane, with its code (`not_yours`, `busy`, `cap_reached`, …), or one of this computer's own: `unreachable`, `revoked`, `slash_refused`, `too_large`. */
 export class GuestRequestError extends Error {
@@ -49,8 +50,16 @@ export interface GuestSessionOptions {
   requestWait?: number
   /** A turn's reply changed. */
   onTurn?: (ownerInbox: string, snapshot: GuestTurnSnapshot, meta: GuestTurnMeta) => void
+  /** A new `guest.reminder` arrived (redelivery already seen does not call it). */
+  onReminder?: (ownerInbox: string, reminder: GuestReminderCard, ring: number | null) => void
+  /** A reminder that calls was settled on another device, or by nobody. */
+  onRingOver?: (ownerInbox: string, id: string, outcome: string) => void
   /** The owner revoked this guest (not on Leave). */
   onRevoked?: (access: GuestAccess) => void
+  /** The owner's Hermes ended a Live call. */
+  onLiveOver?: (ownerInbox: string, call: string, reason: string) => void
+  /** The device's current IANA zone, read at each request; defaults to reading Intl now. */
+  zone?: () => string
 }
 
 const seconds = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
@@ -74,6 +83,7 @@ export class GuestSession {
 
   private readonly now: () => number
   private readonly requestWait: number
+  private readonly zone: () => string
   private reader: AbortController | null = null
   private watchdog: ReturnType<typeof setInterval> | null = null
   private waiting = new Map<string, (reply: Json | null) => void>()
@@ -100,6 +110,7 @@ export class GuestSession {
     this.access = structuredClone(access)
     this.now = options.now ?? (() => Date.now() / 1000)
     this.requestWait = options.requestWait ?? REQUEST_WAIT_S
+    this.zone = options.zone ?? deviceZone
     for (const open of access.openTurns) {
       this.transcripts.set(open.turn, new GuestTranscript(open.turn))
       this.sentTurns.set(open.turn, { chat: open.chat, bot: open.bot, text: open.text, sentAt: open.sentAt, retryOf: open.retryOf,
@@ -234,6 +245,19 @@ export class GuestSession {
         if (waiter.want && [...waiter.want].every((i) => waiter.chunks.has(i))) waiter.wake?.()
         return
       }
+      case 'guest.live.over':
+        if (typeof body.call === 'string') this.options.onLiveOver?.(this.ownerInbox, body.call, typeof body.reason === 'string' ? body.reason : 'lost')
+        return
+      case 'guest.reminder': {
+        this.reminderArrived(body)
+        return
+      }
+      case 'guest.ring_over':
+        if (this.leaving || !isRingId(body.id) || typeof body.outcome !== 'string') return
+        // Taken back while it rang: its card goes too.
+        if (body.outcome === 'withdrawn') this.dismissReminder(body.id)
+        this.options.onRingOver?.(this.ownerInbox, body.id, body.outcome)
+        return
       case 'guest.revoked':
         this.revokedNow()
     }
@@ -276,6 +300,21 @@ export class GuestSession {
     return classic
   }
 
+  /** Starts a Live call: the answer to this computer's WebRTC offer, never a key. A repeat is the same call. */
+  async liveStart(call: string, bot: string, marker: string, offer: string): Promise<string> {
+    const { sdp } = await this.request('guest.live', { call, bot, classic: marker, sdp: offer })
+    if (typeof sdp !== 'string' || !sdp.startsWith('v=0')) throw new GuestRequestError('live_failed')
+    return sdp
+  }
+
+  async liveOn(call: string): Promise<void> {
+    await this.request('guest.live.on', { call })
+  }
+
+  async liveEnd(call: string): Promise<void> {
+    await this.request('guest.live.end', { call })
+  }
+
   private async botsReply(bot?: string): Promise<{ bots: GuestBot[]; features: string[]; classic: unknown }> {
     const data = await this.request('guest.bots', bot ? { classic_bot: bot } : {})
     // A malformed/partial answer must not read as "all bots gone"; keep what was known.
@@ -296,10 +335,67 @@ export class GuestSession {
     const { bots, features } = await this.botsReply()
     if (JSON.stringify(bots) === JSON.stringify(this.access.bots)
       && JSON.stringify(features) === JSON.stringify(this.access.features ?? [])) return false
+    // A bot taken away takes its reminders along, so they aren't there if it's shared again.
+    if (this.access.reminders) this.access.reminders = this.access.reminders.filter((card) => bots.some((b) => b.id === card.bot))
+    const old = new Set(this.access.bots.map((b) => b.id))
+    this.access.botShares = Object.fromEntries(bots.flatMap(({ id }) => {
+      const share = old.has(id) ? this.access.botShares?.[id] : randomId(12)
+      return share ? [[id, share]] : []
+    }))
     this.access.bots = bots
     this.access.features = features
     this.persist()
     return true
+  }
+
+  /** Reminder actions never leave this computer without the feature; every success answers with the whole list. */
+  async reminders(action: GuestReminderAction = 'list', id?: string): Promise<GuestRemindersData> {
+    if (!(this.access.features ?? []).includes('reminders')) throw new GuestRequestError('unavailable')
+    if (action !== 'list' && action !== 'pause' && action !== 'resume' && action !== 'delete') throw new GuestRequestError('unavailable')
+    if (action !== 'list' && !(typeof id === 'string' && REMINDER_ID.test(id))) throw new GuestRequestError('unavailable')
+    const fields: Json = { zone: this.zone(), rings: true, do: action, ...(action !== 'list' ? { id } : {}) }
+    const data = await this.request('guest.reminders', fields)
+    const decoded = decodeRemindersReply(data)
+    // A malformed list is an error, never an empty list.
+    if (!decoded) throw new GuestRequestError('unavailable')
+    return decoded
+  }
+
+  /** Dismisses one arrived reminder card on the saved record; its id stays seen so redelivery never shows it again. */
+  dismissReminder(id: string): boolean {
+    if (this.stopped || this.revoked) return false
+    const current = this.access.reminders ?? []
+    const next = current.filter((row) => row.id !== id)
+    if (next.length === current.length) return false
+    this.access.reminders = next
+    this.persist()
+    return true
+  }
+
+  private reminderArrived(body: Json): void {
+    if (this.stopped || this.revoked || this.leaving) return
+    const reminder = decodeReminderCard(body)
+    // One of a bot that's no longer shared came round too late.
+    if (!reminder || !this.access.bots.some((b) => b.id === reminder.bot)) return
+    const seen = this.access.reminderSeen ?? []
+    if (seen.includes(reminder.id)) return
+    const before = { reminders: this.access.reminders, reminderSeen: this.access.reminderSeen }
+    this.access.reminderSeen = [...seen, reminder.id].slice(-MAX_REMINDER_SEEN)
+    this.access.reminders = [...(this.access.reminders ?? []), reminder].slice(-MAX_REMINDER_CARDS)
+    if (!this.persist()) {
+      // Nothing else holds its words: the page stays in the inbox and is read again (readLoop).
+      this.access.reminders = before.reminders
+      this.access.reminderSeen = before.reminderSeen
+      throw new Error('a reminder could not be saved')
+    }
+    this.options.onReminder?.(this.access.ownerInbox, reminder, decodeRing(body))
+  }
+
+  /** Answers or declines a reminder that calls. Only the first device's answer gets the words to read. */
+  async settleRing(id: string, did: 'answer' | 'decline'): Promise<string> {
+    if (!isRingId(id)) throw new GuestRequestError('gone')
+    const data = await this.request('guest.ring', { id, did })
+    return typeof data.text === 'string' ? data.text : ''
   }
 
   async chats(bot: string): Promise<GuestChatRow[]> {
@@ -359,7 +455,7 @@ export class GuestSession {
    * turn stays open and is asked after, so this returns "new" then).
    */
   async send(chat: string, bot: string | null, text: string, retryOf: string | null = null,
-    files: GuestUploadRef[] = [], voice: GuestVoiceRef | null = null, classic?: string): Promise<{ turn: string; chat: string }> {
+    files: GuestUploadRef[] = [], voice: GuestVoiceRef | null = null, classic?: string, live?: GuestOpenTurn['live']): Promise<{ turn: string; chat: string }> {
     if (text.startsWith('/')) throw new GuestRequestError('slash_refused')
     // A retry names the files and recording its message sent: they're still with the owner, so the same refs go again.
     const retried = retryOf && !files.length && !voice ? this.sentTurns.get(retryOf) : undefined
@@ -367,15 +463,15 @@ export class GuestSession {
       files = retried.files ?? []
       voice = retried.voice ?? null
     }
-    if ((!text && !files.length && !voice) || [...text].length > MAX_TEXT) throw new GuestRequestError('too_large')
+    if ((!text && !files.length && !voice) || !fitsMessage(text)) throw new GuestRequestError('too_large')
     const turn = 't' + randomId(21)
-    this.access.openTurns.push({ turn, chat, bot: bot ?? '', text, lastContiguous: -1, sentAt: this.now(), retryOf, files, voice, ...(classic ? { classic } : {}) })
+    this.access.openTurns.push({ turn, chat, bot: bot ?? '', text, lastContiguous: -1, sentAt: this.now(), retryOf, files, voice, ...(classic ? { classic } : {}), ...(live ? { live } : {}) })
     this.transcripts.set(turn, new GuestTranscript(turn))
     this.sentTurns.set(turn, { chat, bot: bot ?? '', text, sentAt: this.now(), retryOf, files, voice, ...(classic ? { classic: true } : {}) })
     this.persist()
     this.changed(turn)
     try {
-      const data = await this.sendTurn(turn, chat, bot, text, retryOf, files, voice, classic)
+      const data = await this.sendTurn(turn, chat, bot, text, retryOf, files, voice, classic, live)
       const accepted = typeof data.chat === 'string' ? data.chat : chat
       this.accept(turn, accepted)
       return { turn, chat: accepted }
@@ -491,15 +587,21 @@ export class GuestSession {
     return { ...sent, chat: this.chatOfTurn.get(turn) ?? sent.chat, gone: false, snapshot: transcript.snapshot() }
   }
 
+  /** The uploads named by turns still on their way: sent already, or sent again as the same turn. */
+  uploadsOnTheirWay(): string[] {
+    return this.access.openTurns.flatMap((open) => [...(open.files ?? []).map((file) => file.upload), ...(open.voice ? [open.voice.upload] : [])])
+  }
+
   /** Every turn this session is placing or placed, with what it sent, for a window that opens late. */
   turnRows(): (GuestTurnMeta & { snapshot: GuestTurnSnapshot })[] {
     return [...this.transcripts.keys()].flatMap((turn) => this.row(turn) ?? [])
   }
 
   private sendTurn(turn: string, chat: string, bot: string | null, text: string, retryOf: string | null,
-    files: GuestUploadRef[] = [], voice: GuestVoiceRef | null = null, classic?: string): Promise<Json> {
-    return this.request(classic ? 'guest.classic' : 'guest.send', {
-      ...(classic ? { classic } : {}),
+    files: GuestUploadRef[] = [], voice: GuestVoiceRef | null = null, classic?: string, live?: GuestOpenTurn['live']): Promise<Json> {
+    return this.request(live ? 'guest.live.turn' : classic ? 'guest.classic' : 'guest.send', {
+      zone: this.zone(), rings: true,
+      ...(classic ? { classic } : {}), ...(live ?? {}),
       turn, chat, text, ...(bot ? { bot } : {}), ...(retryOf ? { retry_of: retryOf } : {}),
       ...(files.length ? { files: files.map((f) => ({ upload: f.upload, name: f.name })) } : {}),
       ...(voice ? { voice: { upload: voice.upload, name: voice.name, ...(voice.words ? { words: voice.words } : {}) } } : {}),
@@ -573,7 +675,7 @@ export class GuestSession {
       }
       if (error instanceof GuestMailboxError) {
         // Even an oversized success receipt can mean the turn went through. Keep its id for sync.
-        const uncertainSend = (kind === 'guest.send' || kind === 'guest.classic') && error.status !== null && error.status >= 200 && error.status < 300
+        const uncertainSend = ['guest.send', 'guest.classic', 'guest.live.turn'].includes(kind) && error.status !== null && error.status >= 200 && error.status < 300
         throw new GuestRequestError(error.retryable || uncertainSend ? 'unreachable' : 'unavailable')
       }
       throw error
@@ -682,9 +784,15 @@ export class GuestSession {
         return
       }
       this.resentUnknown.add(turn)
-      this.sendTurn(turn, open.chat, open.bot || null, open.text, open.retryOf, open.files ?? [], open.voice ?? null, open.classic)
+      this.sendTurn(turn, open.chat, open.bot || null, open.text, open.retryOf, open.files ?? [], open.voice ?? null, open.classic, open.live)
         .then((data) => this.accept(turn, typeof data.chat === 'string' ? data.chat : open.chat))
-        .catch(() => undefined)
+        .catch((error: unknown) => {
+          // A call's request goes only while that call is on: it won't run.
+          if (!(error instanceof GuestRequestError) || error.code !== 'call_ended') return
+          this.transcripts.get(turn)?.fail('call_ended')
+          this.changed(turn)
+          this.closed(turn)
+        })
     } else if (code === 'not_yours' || code === 'revoked') {
       this.transcripts.get(turn)?.fail(code)
       this.changed(turn)
@@ -703,8 +811,9 @@ export class GuestSession {
     if (!this.leaving) this.options.onRevoked?.(this.access)
   }
 
-  private persist() {
-    if (this.revoked || this.stopped) return
-    this.store.save(this.access)
+  /** False when the record couldn't be saved. */
+  private persist(): boolean {
+    if (this.revoked || this.stopped) return false
+    return this.store.save(this.access)
   }
 }

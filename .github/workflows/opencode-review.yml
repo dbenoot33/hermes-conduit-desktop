@@ -603,13 +603,15 @@ jobs:
           path: .feature-map
           sparse-checkout: |
             docs/FEATURE_MAP.md
+            docs/guides
             scripts/affected-features.py
             scripts/check-feature-map.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
       # The feature map's entries the PR's paths point at, by main's map and
       # script: their Must preserve lines and the start of their rulings, at
-      # most 5 KB, after the prompt. The excerpt holds the map's text only,
+      # most 5 KB, after the prompt. The excerpt holds the map's and
+      # its guides' text only,
       # nothing the PR's author wrote. A failure here leaves it out, and the
       # review runs as before.
       - name: Pick the likely affected features
@@ -934,6 +936,20 @@ jobs:
               systems, platform-only APIs without a fallback
             - Security: credential handling, input validation, injection
               vectors, secrets in logs
+            - Keyboard and screen reader (CONTRIBUTING.md has the rules): for
+              a change to what's on screen, ask what a screen reader hears and
+              where the keyboard is after each action. Each of these is a
+              major finding when ordinary use meets it: something only the
+              mouse can do, a control with no name, focus left nowhere after
+              a close, a submit or a refusal, focus taken out of a draft,
+              something that waits on the user or fails without being
+              announced, or text that streams, ticks or comes from history
+              inside a live region. A secret or a tool's raw output that is
+              announced is major too. Menus (role="menu") and sheets
+              (aria-modal) get their keys from state/overlayKeys.ts: don't
+              ask for handlers of their own. Never say it works with NVDA,
+              JAWS, Narrator or VoiceOver: a review reads code, and only
+              hearing it shows that.
             - Connected features: this app follows the iPhone app
               (hermes-conduit) and draws what the plugin
               (hermes-conduit-notifier) sends; logic both apps need goes in
@@ -951,6 +967,23 @@ jobs:
               linking the hermes-conduit PR that updates the entry's Desktop
               app line, is a minor finding. Packaging, CI and desktop-only
               fixes have no siblings.
+            - Discovery: a PR that adds something people can do, or changes how
+              they start it, says in its Discovery section None and why, or
+              Hint, Showcase or Guided and the guide that covers it
+              (hermes-conduit's docs/guides/<id>.json, with the benefit, where people meet it,
+              what it needs, the setup and the first success). Each of these
+              is a minor finding: such a PR with no answer; None for
+              something people won't come across, or can't use before setting
+              it up; a guide that calls available what the code doesn't have.
+              An introduction that itself does wrong (repeats steps already
+              done, changes a setting or spends money without asking, puts
+              its demo in the chat's history) is judged by the severities
+              above. Name what's missing and the lightest level that would
+              do. Fixes, refactors, internal work, CI, docs and a feature
+              whose guide still holds need nothing: never ask one of those
+              for a guide or a tutorial. The guides aren't in this checkout:
+              don't call a cited one missing or wrong because you can't read
+              it, only for what the excerpt or the PR itself shows.
 
             If you find no issues, say so explicitly. Don't summarize what you did
             or describe your process. Output only the review.

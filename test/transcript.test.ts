@@ -309,6 +309,50 @@ describe('a live turn', () => {
     expect(state.items[4]).toMatchObject({ text: 'It said hi.', streaming: false })
   })
 
+  it('starts no Thinking block for a reasoning chunk of only whitespace between tool steps (desktop#2583)', () => {
+    const state = play(
+      [
+        { type: 'message.start' },
+        { type: 'reasoning.delta', payload: { text: '\n\n' } },
+        { type: 'tool.start', payload: { tool_id: 't1', name: 'terminal', context: 'echo hi' } },
+        { type: 'tool.complete', payload: { tool_id: 't1', name: 'terminal', duration_s: 0.4 } },
+        { type: 'reasoning.delta', payload: { text: ' \n' } },
+        { type: 'tool.start', payload: { tool_id: 't2', name: 'terminal', context: 'echo bye' } },
+        { type: 'tool.complete', payload: { tool_id: 't2', name: 'terminal', duration_s: 0.2 } },
+        { type: 'message.delta', payload: { text: 'Done.' } },
+        { type: 'message.complete', payload: { text: 'Done.', status: 'complete' } }
+      ],
+      addPendingUser(emptyTranscript, 'run echo')
+    )
+    expect(kinds(state)).toEqual(['user', 'tool', 'tool', 'assistant'])
+  })
+
+  it('shows no Thinking block while the only reasoning yet is whitespace (desktop#2583)', () => {
+    const state = play([{ type: 'message.start' }, { type: 'reasoning.delta', payload: { text: ' \n' } }])
+    expect(state.items).toEqual([])
+  })
+
+  it('keeps a whitespace chunk inside a thought already being written (desktop#2583)', () => {
+    const state = play([
+      { type: 'message.start' },
+      { type: 'reasoning.delta', payload: { text: 'Plan:' } },
+      { type: 'reasoning.delta', payload: { text: '\n' } },
+      { type: 'reasoning.delta', payload: { text: 'run it' } },
+      { type: 'tool.start', payload: { tool_id: 't1', name: 'terminal' } }
+    ])
+    expect(state.items[0]).toMatchObject({ kind: 'thinking', text: 'Plan:\nrun it', streaming: false })
+  })
+
+  it('drops a streaming thought that never held more than whitespace when it settles (desktop#2583)', () => {
+    const started: TranscriptState = {
+      ...emptyTranscript,
+      running: true,
+      items: [{ kind: 'thinking', key: 'thought-1', text: ' ', streaming: true, at: Date.now() }]
+    }
+    const sealed = applyEvent(started, { type: 'tool.start', payload: { tool_id: 't1', name: 'terminal' } })
+    expect(kinds(sealed)).toEqual(['tool'])
+  })
+
   it('ignores the terminal spinner and shows the status line while running', () => {
     const state = play([
       { type: 'message.start' },

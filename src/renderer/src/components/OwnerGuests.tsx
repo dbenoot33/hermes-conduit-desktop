@@ -12,8 +12,8 @@ import { locale, t } from '@shared/i18n'
 import { useGuestReadiness, type OwnerClient } from '../state/guestReadiness'
 import { RoomSetupSection } from './RoomSetupSection'
 import {
-  commandsCaption, DAILY_LIMITS, dailyLimitName, guestBotStatus, GuestsError, guestsCode, guestsMessage, lastSeen, MAX_GUEST_NAME, modeName, modeText,
-  permissionsNote, shareRiskNote, usageLine, type GuestBotStatus, type GuestInviteMade, type GuestMode, type OwnerGuest,
+  commandsCaption, DAILY_LIMITS, dailyLimitName, guestBotStatus, GuestsError, guestsCode, guestsMessage, lastSeen, MAX_GUEST_NAME, modeName, modeText, refreshGuestChats,
+  liveProblem, permissionsNote, shareRiskNote, usageLine, type GuestBotStatus, type GuestInviteMade, type GuestLiveSetting, type GuestMode, type OwnerGuest,
 } from '../state/guests'
 import { ask } from '../state/dialogs'
 import { keepLinkName, MAX_NAME_LENGTH, readLinkName } from '../state/roomLinks'
@@ -239,7 +239,7 @@ export function useOwnerGuests(client: OwnerClient) {
     setName: (id: string, name: string) => {
       const trimmed = name.trim().slice(0, MAX_GUEST_NAME)
       if (!trimmed || guests.find((g) => g.id === id)?.name === trimmed) return Promise.resolve()
-      return change(id, (g) => ({ ...g, name: trimmed }), () => client.update(id, { name: trimmed }))
+      return change(id, (g) => ({ ...g, name: trimmed }), () => client.update(id, { name: trimmed })).then(refreshGuestChats)
     },
     setMode: (id: string, mode: GuestMode) => guests.find(g => g.id === id)?.mode === mode
       ? Promise.resolve() : change(id, (g) => ({ ...g, mode }), () => client.update(id, { mode })),
@@ -285,6 +285,7 @@ export function useOwnerGuests(client: OwnerClient) {
         updateGuests((all) => all.filter((g) => g.id !== id))
         // Revoked for good, so nothing kept for them is needed again.
         for (const kept of [sending, generation, epochs, confirmed]) kept.current.delete(id)
+        refreshGuestChats()
       }),
     /** Try again on a "still stopping" notice. */
     stopAgain: (id: string) => again.current.get(id)?.() ?? Promise.resolve(false),
@@ -340,6 +341,47 @@ export function GuestsSection({ bots, owner, client, model }: { bots: OwnBot[]; 
       {inviting ? <ShareWithGuestSheet bots={bots} owner={owner} client={guests.client} onClose={() => { setInviting(false); void guests.load() }} /> : null}
       {openGuest ? <GuestSheet guest={openGuest} bots={bots} owner={owner} model={guests} onClose={() => setOpened(null)} /> : null}
     </section>
+  )
+}
+
+/** Whether guests can make Live calls with a bot: its own API billing switch, turned on only after the cost is read. */
+export function GuestLiveSwitch({ bot, client, disabled }: { bot: OwnBot; client: OwnerClient; disabled: boolean }) {
+  const [setting, setSetting] = useState<GuestLiveSetting | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [working, setWorking] = useState(false)
+  const { id } = bot
+  useEffect(() => {
+    let current = true
+    setSetting(null)
+    void client.live?.([id]).then((all) => { if (current) setSetting(all?.get(id) ?? null) }, () => undefined)
+    return () => { current = false }
+  }, [client, id])
+  if (!setting) return null
+  const change = async (on: boolean) => {
+    if (on && !(await ask(`${t('Let guests make Live calls with {bot}?', { bot: bot.name })}\n\n${t("OpenAI bills this Hermes' API key about $0.05 a minute, and the agent's own work costs extra. CollaborativeIA sets no time limit; you can set a spending limit in your OpenAI account. This also allows your own calls on the API key.")}\n\n${t("Guests talk to OpenAI. Its terms ask for a parent's or guardian's OK for anyone under 18, and don't allow personal data of children under 13 without its zero data retention.")}`,
+      { confirm: t('Turn on') }))) return
+    setWorking(true)
+    setError(null)
+    try {
+      setSetting(await client.setLive(id, on))
+    } catch (e) {
+      setError(guestsMessage(e))
+      // A lost answer may still have changed it: the switch shows what the host has now.
+      const now = await client.live([id]).catch(() => null)
+      if (now?.get(id)) setSetting(now.get(id)!)
+      else if (guestsCode(e) === null) setError(t("We don't know if this changed. Check your connection, then set it again."))
+    } finally {
+      setWorking(false)
+    }
+  }
+  const problem = liveProblem(setting)
+  return (
+    <div className="guest-live-setting">
+      <SwitchRow label={t('Live calls')} checked={setting.enabled} disabled={disabled || working || (!setting.enabled && !setting.available)}
+        onChange={(on) => void change(on)} />
+      <p className={problem ? 'warning-text' : 'meta'}>{problem ?? t('For every guest of this agent. Calls run on your OpenAI API key.')}</p>
+      {error ? <p className="error-text">{error}</p> : null}
+    </div>
   )
 }
 
@@ -465,6 +507,7 @@ export function GuestSheet({ guest, bots, owner, model, onClose }: {
                 void model.setBot(id, bot.id, on, readiness).finally(() => setSavingBots(false))
               }} />
             <ReadinessRow bot={bot} client={model.client} readiness={readiness} disabled={working} state={state} />
+            {granted && state === 'present' ? <GuestLiveSwitch bot={bot} client={model.client} disabled={working} /> : null}
           </div>
         )
       })}
@@ -677,6 +720,7 @@ export function ShareWithGuestSheet({ bots, owner, client, bot, guest, reload, o
                   ) : null}
                 </div>
                 <ReadinessRow bot={each} client={client} readiness={readiness} disabled={working} state={state} />
+                {state === 'present' && readiness.status(each.id) === 'ready' ? <GuestLiveSwitch bot={each} client={client} disabled={working} /> : null}
               </div>
             )
           })}

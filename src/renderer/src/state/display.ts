@@ -16,7 +16,9 @@
  * Proactive boards is Conduit's own `display.conduit_proactive_boards`,
  * which the plugin reads each turn: on, Hermes draws a board or a diagram
  * without being asked when it makes an answer clearly easier to understand;
- * unset or anything else is off.
+ * unset or anything else is off. Read finished replies in full is Conduit's
+ * own `display.conduit_read_whole_replies`, for screen readers: off, they
+ * hear only that a reply is ready; unset or anything else is on.
  */
 import { useEffect, useState } from 'react'
 import { gateway } from '../gateway'
@@ -40,6 +42,9 @@ export const FOLD_NOTES_KEY = 'display.conduit_fold_progress_notes'
 /** The settings row's key, the config value itself. */
 export const PROACTIVE_BOARDS_KEY = 'display.conduit_proactive_boards'
 
+/** The settings row's key, the config value itself. */
+export const WHOLE_REPLIES_KEY = 'display.conduit_read_whole_replies'
+
 export interface ChatDisplay {
   thinking: ThinkingMode
   /** `display.tool_progress` other than "off". */
@@ -54,12 +59,14 @@ export interface ChatDisplay {
   foldNotes: boolean
   /** `display.memory_notifications` other than off: self-improvement reviews show in chats. */
   showReviews: boolean
+  /** Settings > Chat's Read finished replies in full: what a screen reader hears as a reply ends (replyAnnouncer.ts). */
+  readWholeReplies: boolean
 }
 
 type Row = Record<string, unknown>
 const object = (v: unknown): Row | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Row) : null)
 
-export const DEFAULT_DISPLAY: ChatDisplay = { thinking: 'show', toolCards: true, expandTools: false, openRunningSteps: true, openThinking: 'never', foldNotes: false, showReviews: true }
+export const DEFAULT_DISPLAY: ChatDisplay = { thinking: 'show', toolCards: true, expandTools: false, openRunningSteps: true, openThinking: 'never', foldNotes: false, showReviews: true, readWholeReplies: true }
 
 export function thinkingMode(config: unknown): ThinkingMode {
   const display = object(object(config)?.display) ?? {}
@@ -105,7 +112,8 @@ export function chatDisplay(config: unknown): ChatDisplay {
     openRunningSteps: toolCardsOpen(config) !== 'never',
     openThinking: thinkingOpen(config),
     foldNotes: display.conduit_fold_progress_notes === true,
-    showReviews: showsReviews(display.memory_notifications)
+    showReviews: showsReviews(display.memory_notifications),
+    readWholeReplies: display.conduit_read_whole_replies !== false
   }
 }
 

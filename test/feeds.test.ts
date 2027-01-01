@@ -4,6 +4,7 @@ import {
   feedCurl,
   feedRows,
   feedsBackoffTicks,
+  feedsBadge,
   feedsPath,
   feedSections,
   feedsUnread,
@@ -21,6 +22,7 @@ import {
   pulseReportTarget,
   feedStoreKey,
   reportLinkOpens,
+  shownBody,
   reportPrompt,
   rereadReports,
   markedReports,
@@ -50,6 +52,9 @@ const feed = (id: string, name: string, more: Partial<FeedSummary> = {}): FeedSu
   reports: 0,
   unread: 0,
   criticalUnread: 0,
+  inboxDot: 'all',
+  dotUnread: more.unread ?? 0,
+  hermesReports: false,
   latest: null,
   path: '/p/default/feeds/' + id,
   ...more
@@ -125,6 +130,19 @@ describe('A Pulse card about a report', () => {
   })
 })
 
+describe("A feed's Inbox badge setting", () => {
+  const read = (more: Record<string, unknown>) => parseFeeds({ ok: true, feeds: [{ id: 'f_0123456789ab', name: 'Backups', unread: 6, critical_unread: 3, ...more }] })!.feeds[0]
+
+  it('reads each choice and the count the host keeps for it', () => {
+    for (const choice of ['all', 'warning', 'critical', 'never']) expect(read({ inbox_dot: choice, dot_unread: 2 })).toMatchObject({ inboxDot: choice, dotUnread: 2, unread: 6 })
+  })
+
+  it('shows no choice for an older plugin, whose every unread report counts, nor for one this build has no name for', () => {
+    expect(read({})).toMatchObject({ inboxDot: null, dotUnread: 6 })
+    expect(read({ inbox_dot: 'weekdays', dot_unread: 1 })).toMatchObject({ inboxDot: null, dotUnread: 1 })
+  })
+})
+
 describe('Feeds of several stores', () => {
   const here: FeedStore = { host: null, profile: 'default' }
   const far: FeedStore = { host: 'https://nas.example', profile: 'default', label: 'NAS' }
@@ -156,6 +174,22 @@ describe('Feeds of several stores', () => {
     ])
     expect(orderedFeeds(rows).map(r => r.feed.name)).toEqual(['Pinned', 'Beta', 'Alpha', 'zeta', 'Quiet'])
     expect(feedsUnread(rows)).toBe(1)
+  })
+
+  it("counts on the badge what each feed's setting lets it, a muted feed's left out, while All unread keeps every report", () => {
+    const rows = feedRows([
+      {
+        store: here,
+        feeds: [
+          feed('f_000000000001', 'Backups', { unread: 6, dotUnread: 0, inboxDot: 'never' }),
+          feed('f_000000000002', 'Server', { unread: 4, dotUnread: 1, inboxDot: 'critical' }),
+          feed('f_000000000003', 'Quiet', { unread: 7, dotUnread: 7, muted: true })
+        ]
+      },
+      { store: far, feeds: [feed('f_000000000001', 'Old host', { unread: 2, inboxDot: null })] }
+    ])
+    expect(feedsBadge(rows)).toBe(3)
+    expect(feedsUnread(rows)).toBe(12)
   })
 
   it('lists feeds sharing a group under one folder, across stores and casings; pinned on top and muted outside', () => {
@@ -332,6 +366,35 @@ describe('Sending a report', () => {
     expect(reportPrompt(report, 'About this report from my Backups feed:', 'Critical')).toBe(
       'About this report from my Backups feed:\n\nNightly failed (Critical)\n\ndisk full\nhttps://example.com/a\nLogs: https://example.com/logs\n'
     )
+  })
+})
+
+describe('Reports Hermes files itself', () => {
+  const read = (more: Record<string, unknown>) => parseReport({ id: 'r_0123456789abcdef', feed: 'f_0123456789ab', feed_name: 'Papers', title: 'Three new', ...more })!
+
+  it('reads the permission only from a plugin that keeps it', () => {
+    const one = (more: Record<string, unknown>) => parseFeeds({ ok: true, feeds: [{ id: 'f_0123456789ab', name: 'Papers', ...more }] })!.feeds[0].hermesReports
+    expect([one({ hermes_reports: true }), one({ hermes_reports: false }), one({}), one({ hermes_reports: 'yes' })]).toEqual([true, false, null, null])
+  })
+
+  it("goes by the host's mark, never by the text, and draws the signature once", () => {
+    const signed = '- One\n- Two\n\n*Filed by Hermes*'
+    const hers = read({ by: 'hermes', body: signed })
+    expect([hers.byHermes, shownBody(hers)]).toEqual([true, '- One\n- Two'])
+    expect(shownBody(read({ by: 'hermes', body: '*Filed by Hermes*' }))).toBe('')
+    // Only the host's own last line goes, never words of the report's.
+    for (const body of ['No signature', 'Status: *Filed by Hermes*', '    code\n\nmore']) expect(shownBody(read({ by: 'hermes', body }))).toBe(body)
+    expect(shownBody(read({ by: 'hermes', body: 'Status: *Filed by Hermes*\n\n*Filed by Hermes*' }))).toBe('Status: *Filed by Hermes*')
+    // A script that writes the words is still a script, and its text stays as sent.
+    for (const by of [undefined, null, 'someone']) {
+      const script = read({ by, body: signed })
+      expect([script.byHermes, shownBody(script)]).toEqual([false, signed])
+    }
+  })
+
+  it('says who filed it in Ask Hermes, however long the report is', () => {
+    const long = read({ by: 'hermes', body: 'x'.repeat(5000) + '\n\n*Filed by Hermes*' })
+    expect(reportPrompt(long, 'Intro', 'Info', 'Filed by Hermes')).toBe(`Intro\n\nThree new (Info)\nFiled by Hermes\n\n${'x'.repeat(4000)}\n`)
   })
 })
 

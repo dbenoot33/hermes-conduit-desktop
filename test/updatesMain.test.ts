@@ -11,8 +11,14 @@ const updater = Object.assign(new EventEmitter(), {
   quitAndInstall: vi.fn()
 })
 
+/** The drive each path is on, by the path app.getPath gives. */
+const drives: Record<string, number> = {}
+vi.mock('node:fs', async original => {
+  const fs = await original<typeof import('node:fs')>()
+  return { ...fs, statSync: (path: string) => (path in drives ? { dev: drives[path] } : fs.statSync(path)) }
+})
 vi.mock('electron', () => ({
-  app: { isPackaged: true, getVersion: () => '1.1.4', getPath: () => '/nonexistent' },
+  app: { isPackaged: true, getVersion: () => '1.1.4', getPath: (name: string) => `/nonexistent/${name}` },
   autoUpdater: native
 }))
 vi.mock('electron-updater', () => ({ autoUpdater: updater }))
@@ -75,5 +81,28 @@ describe('Restart to Update on the Mac (desktop#930)', () => {
     updater.emit('error', new Error('staging failed'))
     vi.advanceTimersByTime(4 * 60_000)
     expect(updates.updateState().phase).not.toBe('ready')
+  })
+
+  it('never hands an update to the Mac updater for a copy on another drive', async () => {
+    const updates = await import('../src/main/updates')
+    updater.downloadUpdate.mockClear()
+    drives['/nonexistent/exe'] = 2
+    drives['/nonexistent/temp'] = 1
+    try {
+      updates.startUpdates(() => undefined)
+      expect(updater).toMatchObject({ autoDownload: false, autoInstallOnAppQuit: false })
+      updates.setAutoUpdate(true)
+      expect(updater.autoDownload).toBe(false)
+      updater.emit('update-available', { version: '1.1.5' })
+      expect(updates.updateState()).toMatchObject({ byHand: true, phase: 'available', version: '1.1.5' })
+      updates.setAutoUpdate(true)
+      await updates.downloadUpdate()
+      expect(updater.downloadUpdate).not.toHaveBeenCalled()
+      drives['/nonexistent/exe'] = 1
+      updates.startUpdates(() => undefined)
+      expect(updater).toMatchObject({ autoDownload: true, autoInstallOnAppQuit: true })
+    } finally {
+      for (const path of Object.keys(drives)) delete drives[path]
+    }
   })
 })

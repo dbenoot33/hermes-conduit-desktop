@@ -76,6 +76,41 @@ export function inputMatchesAccelerator(input: KeyPress, accelerator: string): b
   return code ? input.code === code : input.key === key
 }
 
+/** The longest wait before a held key starts repeating (Windows' slowest setting is a second), and a gap repeats never leave. */
+const REPEAT_STARTS_MS = 1100
+const REPEAT_GAP_MS = 130
+
+/**
+ * Tells one press held down from a second press. Windows and X11 report a held shortcut again and again and never say
+ * it was let go, so a report soon after another waits a moment: more behind it means the key is being held.
+ */
+export class PressesOnly {
+  private last = -Infinity
+  private held = false
+  private pending: ReturnType<typeof setTimeout> | undefined
+
+  constructor(private readonly action: () => void, private readonly now: () => number = () => performance.now()) {}
+
+  report(): void {
+    const at = this.now()
+    const gap = at - this.last
+    this.last = at
+    if (this.pending) {
+      clearTimeout(this.pending)
+      this.pending = undefined
+      this.held = true
+      return
+    }
+    if (this.held && gap <= REPEAT_GAP_MS) return
+    this.held = false
+    if (gap > REPEAT_STARTS_MS) return this.action()
+    this.pending = setTimeout(() => {
+      this.pending = undefined
+      this.action()
+    }, REPEAT_GAP_MS)
+  }
+}
+
 export class GlobalHotkey {
   /** The keys picked, null when the shortcut is off. */
   accelerator: string | null = null
@@ -84,7 +119,11 @@ export class GlobalHotkey {
   /** The last press that ran the action, so the global and focused-window paths never run it twice for one press. */
   private firedAt = 0
 
-  constructor(private readonly action: () => void) {}
+  /** `onlyPresses`: for keys that start and stop something, where a held key's repeats mustn't count (Windows, X11). */
+  constructor(private readonly action: () => void, onlyPresses = false) {
+    this.presses = onlyPresses ? new PressesOnly(() => this.fire()) : null
+  }
+  private readonly presses: PressesOnly | null
 
   /** The action, once for a press even when both the system and the window report it. */
   private fire(): void {
@@ -106,7 +145,7 @@ export class GlobalHotkey {
     this.accelerator = accelerator
     if (!accelerator) return true
     try {
-      this.registered = globalShortcut.register(accelerator, () => this.fire())
+      this.registered = globalShortcut.register(accelerator, () => (this.presses ? this.presses.report() : this.fire()))
     } catch {
       this.registered = false
     }

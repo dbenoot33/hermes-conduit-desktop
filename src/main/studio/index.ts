@@ -17,7 +17,7 @@ import { chooseStudioEncoder, resolvedLanguage, studioEncoderChoice } from '../s
 import { keepWindowPlace, openingPlace } from '../windowPlaces'
 import { pcControlState } from '../pcControl'
 import { ChatTurns, HermesRelay, reachWith, type HermesLink } from './hermes'
-import { FILMS_CAPABILITY, FilmMirror, type MirrorFilm } from './mirror'
+import { FILMS_CAPABILITY, FilmMirror, readMirror, type MirrorFilm } from './mirror'
 import { resolveVideoEncoding, toolVersion, type Tools } from './media'
 import { DATA_DIR, POSTER, Production, forgetGlance, glanceOf, type CommandTrust } from './production'
 import { fileTrust } from './trust'
@@ -31,6 +31,7 @@ import { Films } from './films'
 import { actOn, NOT_HERE, type Act, type ActHooks } from './acts'
 import { requestCutExport } from './exportSelection'
 import { saveCutCopy } from './saveCutCopy'
+import { RoomsKept } from './roomKept'
 import { LooksCache, type HostLooks } from './looks'
 import { bridgeEntry, findNode } from './bridgeLaunch'
 import { localReach } from './reach'
@@ -446,7 +447,24 @@ const hooks: ActHooks = {
   }
 }
 
+/** How the person keeps each film's Room, here and on the film's Hermes host with their phone's. */
+const rooms = new RoomsKept({
+  file: () => join(dataDir(), 'rooms.json'),
+  where: id => {
+    const home = hostFilms?.homeOf(id)
+    // a host film's bots are its own host's, and the main profile's copy is there whichever they are
+    if (home) return { host: home.host, profiles: home.profiles }
+    const p = films.byId(id)
+    const host = p && readMirror(p.data).host
+    return p && host ? { host, profiles: p.agentList().filter(a => a.kind === 'hermes' && a.host === host).map(a => a.profile ?? '') } : null
+  },
+  link: host => hermesHosts.link(host),
+  computer: () => pcControlState().id,
+  changed: id => studioWindow?.webContents.send(STUDIO_IPC.changed, id)
+})
+
 async function act(id: string, a: Act): Promise<unknown> {
+  if (a.op === 'room') return rooms.set(id, a.room)
   if (hostFilms?.has(id)) return hostAct(hostFilms, id, a)
   const p = films.byId(id)
   if (!p) throw new Error('That production is no longer open.')
@@ -899,14 +917,19 @@ function registerStudioIpc(): void {
       void mirror?.forget(id, join(r.folder, DATA_DIR)).catch(() => {})
     }
   })
-  ipcMain.handle(STUDIO_IPC.view, (e, id: string) => {
+  const withRoom = (id: string, v: StudioView | null) => {
+    if (!v) return v
+    rooms.seen(id)
+    return { ...v, room: rooms.of(id) }
+  }
+  ipcMain.handle(STUDIO_IPC.view, async (e, id: string) => {
     if (!live(e)) return null
     if (hostFilms?.has(id) && server) {
       hostFilms.show(id)
-      return hostFilms.view(id, server.hostFilesBase(id))
+      return withRoom(id, await hostFilms.view(id, server.hostFilesBase(id)))
     }
     hostFilms?.show(null)
-    return view(id)
+    return withRoom(id, view(id))
   })
   ipcMain.handle(STUDIO_IPC.act, async (e, id: string, a: Act) => {
     if (!live(e)) return { error: 'no' }

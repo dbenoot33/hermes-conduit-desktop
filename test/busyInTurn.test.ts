@@ -25,6 +25,11 @@ let busy = 'interrupt'
 let running = true
 let answers: Record<string, unknown> = {}
 let reads: string[] = []
+// The chat's queue and open prompts as Hermes' snapshot lists them: the running turn is the row it calls started.
+const RUNNING = { admission_id: 'adm-running', input_id: 'i-1', text: 'first', status: 'started', steering: false }
+let rows: unknown[] = []
+let prompts: unknown[] = []
+let asked: unknown[] = []
 
 const refusal = (reason: string) => ({ ok: false, error: reason, code: 4001, reason })
 
@@ -37,6 +42,9 @@ beforeEach(() => {
   running = true
   answers = {}
   reads = []
+  rows = [RUNNING]
+  prompts = []
+  asked = []
   ;(window as unknown as { conduit: unknown }).conduit = {
     rpcOutcome: async (method: string, params: Record<string, unknown>) => {
       calls.push({ method, params: { ...params } })
@@ -45,7 +53,7 @@ beforeEach(() => {
         return typeof answer === 'function' ? (answer as (p: Record<string, unknown>) => unknown)(params) : answer
       }
       if (method === 'session.resume') {
-        if (params.omit_messages) return { ok: true, result: { session_id: String(params.session_id), running, execution_generation: 7 } }
+        if (params.omit_messages) return { ok: true, result: { session_id: String(params.session_id), running, execution_generation: 7, pending: rows, prompts, open_requests: asked } }
         return { ok: true, result: { session_id: 'live-a', stored_session_id: 'a', messages: [] } }
       }
       if (method === 'session.redirect') return params.execution_generation === 7 ? { ok: true, result: { status: 'redirected', text: params.text } } : refusal('invalid_params')
@@ -284,13 +292,188 @@ describe('a message into a running turn on the Webapp', () => {
     expect(sent('prompt.submit')).toEqual([])
   })
 
-  it('a message with files always waits its turn', async () => {
-    const hook = await runningChat()
+})
+
+describe('a message with files into a running turn', () => {
+  const picture = [{ kind: 'image', name: 'a.png', mime: 'image/png', base64: 'eA==' }] as never[]
+  const file = [{ kind: 'file', name: 'a.txt', mime: 'text/plain', base64: 'eA==' }] as never[]
+  const held = (hook: Awaited<ReturnType<typeof runningChat>>) => (hook.result().transcript.held ?? []).map(h => h.item.text)
+  const drawn = (hook: Awaited<ReturnType<typeof runningChat>>, text: string) => hook.result().transcript.items.filter(i => i.kind === 'user' && i.text === text)
+  const say = async (hook: Awaited<ReturnType<typeof runningChat>>, files = picture, options = {}) => {
+    let went: unknown
     await act(async () => {
-      await hook.result().send('see this', [{ kind: 'file', name: 'a.txt', path: '/tmp/a.txt' } as never])
+      went = await hook.result().send('see this', files, undefined, options)
     })
-    expect(reads).toEqual([])
+    return went
+  }
+
+  beforeEach(() => {
+    answers['image.attach_bytes'] = { ok: true, result: { path: '/up/a.png', mime: 'image/png' } }
+    answers['file.attach'] = { ok: true, result: { path: '/up/a.txt', ref_text: '@file:/up/a.txt' } }
+  })
+
+  it.each([['a picture', picture], ['a file', file]])('Interrupt stops the reply and sends %s next, in one request', async (_, files) => {
+    const hook = await runningChat('yelan')
+    await say(hook, files)
+    expect(sent('prompt.submit')).toHaveLength(1)
+    expect(sent('prompt.submit')[0]?.params).toMatchObject({ session_id: 'live-a', interrupt_admission_id: 'adm-running', profile: 'yelan' })
+    expect(sent('prompt.submit')[0]?.params).not.toHaveProperty('queued')
+    // Hermes stops the turn itself, once it has the message: nothing here stops it first.
+    expect(sent('session.interrupt')).toEqual([])
     expect(sent('session.redirect')).toEqual([])
+    expect(held(hook)).toEqual([])
+    expect(drawn(hook, 'see this')).toHaveLength(1)
+    // Its turn starts after the stopped one ends, and it's still drawn once.
+    act(() => {
+      listeners.forEach(l => l({ type: 'message.complete', session_id: 'live-a', payload: { status: 'interrupted' } }))
+      listeners.forEach(l => l({ type: 'message.start', session_id: 'live-a', payload: { admission_id: 'adm-1' } }))
+    })
+    await settle()
+    expect(drawn(hook, 'see this')).toMatchObject([{ pending: false }])
+  })
+
+  it('is not shown as queued while Hermes ends the reply it stopped', async () => {
+    const hook = await runningChat()
+    const push = (list: unknown[]) => act(() => listeners.forEach(l => l({ type: 'session.info', session_id: 'live-a', payload: { running: true, pending: list } })))
+    const waiting = { admission_id: 'adm-0', input_id: 'i-0', text: 'an older one', status: 'queued', sequence: 1 }
+    answers['prompt.submit'] = (params: Record<string, unknown>) => {
+      push([RUNNING, waiting, { admission_id: 'adm-1', input_id: params.submission_id, text: 'see this', status: 'queued', sequence: 2 }])
+      return { ok: true, result: { status: 'queued', admission_id: 'adm-1' } }
+    }
+    await say(hook)
+    // `starting` is what the dock holds back for a moment; a message that really waits keeps showing.
+    expect(hook.result().queue.filter(row => row.status === 'queued').map(row => [row.text, row.starting === true])).toEqual([['an older one', false], ['see this', true]])
+    // A Stop that holds the queue: no turn is ending any more, so it waits like any other.
+    const [, , mine] = [RUNNING, waiting, hook.result().queue.find(row => row.text === 'see this')!]
+    act(() => listeners.forEach(l => l({ type: 'session.info', session_id: 'live-a', payload: { running: false, queue_held: true, pending: [{ admission_id: 'adm-1', input_id: mine.inputId, text: 'see this', status: 'queued', sequence: 2 }] } })))
+    expect(hook.result().queue.map(row => [row.text, row.starting === true])).toEqual([['see this', false]])
+  })
+
+  it('one whose answer was lost shows as waiting when Hermes has it after all, its words being back in the composer', async () => {
+    const hook = await runningChat()
+    answers['prompt.submit'] = { ok: false, error: 'request timed out: prompt.submit' }
+    expect(await say(hook)).toBe(false)
+    const input_id = sent('prompt.submit')[0]?.params.submission_id
+    act(() => listeners.forEach(l => l({ type: 'session.info', session_id: 'live-a', payload: { running: true, pending: [RUNNING, { admission_id: 'adm-1', input_id, text: 'see this', status: 'queued', sequence: 2 }] } })))
+    expect(hook.result().queue.filter(row => row.status === 'queued').map(row => [row.text, row.starting === true])).toEqual([['see this', false]])
+  })
+
+  it('two sent quickly are both held back while Hermes ends the reply, the first not shown as queued', async () => {
+    const hook = await runningChat()
+    const inputs: unknown[] = []
+    const row = (i: number) => ({ admission_id: `adm-${i + 1}`, input_id: inputs[i], text: `picture ${i + 1}`, status: 'queued', sequence: i + 2 })
+    const push = (list: unknown[]) => act(() => listeners.forEach(l => l({ type: 'session.info', session_id: 'live-a', payload: { running: true, pending: list } })))
+    answers['prompt.submit'] = (params: Record<string, unknown>) => {
+      inputs.push(params.submission_id)
+      return { ok: true, result: { status: 'queued', admission_id: `adm-${inputs.length}` } }
+    }
+    await say(hook)
+    await say(hook)
+    const waiting = () => hook.result().queue.filter(r => r.status === 'queued').map(r => [r.text, r.starting === true])
+    push([RUNNING, row(0), row(1), { admission_id: 'adm-0', input_id: 'i-0', text: 'an older one', status: 'queued', sequence: 1 }])
+    expect(waiting()).toEqual([['an older one', false], ['picture 1', true], ['picture 2', true]])
+  })
+
+  it('sent again on a reopened chat, it still names the first turn, never a later one', async () => {
+    const hook = await runningChat()
+    let refused = false
+    answers['prompt.submit'] = () => {
+      if (refused) return { ok: true, result: { status: 'queued', admission_id: 'adm-1' } }
+      refused = true
+      rows = [{ ...RUNNING, admission_id: 'adm-later' }]
+      return { ok: false, error: 'permission_denied', code: 4001, reason: 'permission_denied', detail: 'resume required' }
+    }
+    await say(hook)
+    expect(sent('prompt.submit').map(c => c.params.interrupt_admission_id)).toEqual(['adm-running', 'adm-running'])
+    expect(sent('prompt.submit')[1]?.params.submission_id).toBe(sent('prompt.submit')[0]?.params.submission_id)
+  })
+
+  it('names the turn before the upload, so a slow one never stops a turn that began meanwhile', async () => {
+    const hook = await runningChat()
+    answers['image.attach_bytes'] = () => {
+      rows = [{ ...RUNNING, admission_id: 'adm-later' }]
+      act(() => listeners.forEach(l => l({ type: 'message.start', session_id: 'live-a', payload: { admission_id: 'adm-later' } })))
+      return { ok: true, result: { path: '/up/a.png', mime: 'image/png' } }
+    }
+    await say(hook)
+    expect(sent('prompt.submit')[0]?.params.interrupt_admission_id).toBe('adm-running')
+    // Hermes left the later turn running, so the message is shown waiting behind it.
+    expect(held(hook)).toEqual(['see this'])
+  })
+
+  it.each(['queue', 'steer'])('%s lets it wait its turn', async mode => {
+    busy = mode
+    const hook = await runningChat()
+    await say(hook)
+    expect(sent('prompt.submit')).toHaveLength(1)
+    expect(sent('prompt.submit')[0]?.params).not.toHaveProperty('interrupt_admission_id')
+    expect(sent('session.steer')).toEqual([])
+    expect(held(hook)).toEqual(['see this'])
+  })
+
+  it('the choice made for one message wins over the setting, both ways', async () => {
+    const hook = await runningChat()
+    await say(hook, picture, { busyMode: 'queue' })
+    expect(reads).toEqual([])
+    expect(sent('prompt.submit')[0]?.params).not.toHaveProperty('interrupt_admission_id')
+    busy = 'queue'
+    calls = []
+    await say(hook, picture, { busyMode: 'interrupt' })
+    expect(sent('prompt.submit')[0]?.params.interrupt_admission_id).toBe('adm-running')
+  })
+
+  it.each([
+    ['an approval or question is open', () => void (prompts = [{ kind: 'approval', prompt_id: 'p' }])],
+    ['a password is asked for', () => void (asked = [{ id: 'srq-1', method: 'sudo', params: {} }])],
+    ['Hermes names no running turn', () => void (rows = [{ ...RUNNING, status: 'queued' }])],
+    ['only a message being steered in is listed', () => void (rows = [{ ...RUNNING, steering: true }])],
+    ['the snapshot is refused', () => void (answers['session.resume'] = refusal('not_found'))]
+  ])('waits its turn when %s', async (_, arrange) => {
+    const hook = await runningChat()
+    arrange()
+    await say(hook)
+    expect(sent('prompt.submit')).toHaveLength(1)
+    expect(sent('prompt.submit')[0]?.params).not.toHaveProperty('interrupt_admission_id')
+    expect(held(hook)).toEqual(['see this'])
+  })
+
+  it('a Hermes that refuses the key gets the same message once more without it, and it waits', async () => {
+    answers['prompt.submit'] = (params: Record<string, unknown>) => ('interrupt_admission_id' in params ? refusal('invalid_params') : { ok: true, result: { status: 'queued', admission_id: 'adm-1' } })
+    const hook = await runningChat()
+    await say(hook)
+    const [first, second, ...more] = sent('prompt.submit')
+    expect(more).toEqual([])
+    expect(second?.params.submission_id).toBe(first?.params.submission_id)
+    expect(held(hook)).toEqual(['see this'])
+  })
+
+  it('an answer that never came is not sent again: the words go back', async () => {
+    answers['prompt.submit'] = { ok: false, error: 'Connection lost' }
+    const hook = await runningChat()
+    expect(await say(hook)).toBe(false)
+    expect(sent('prompt.submit')).toHaveLength(1)
+    expect(sent('session.interrupt')).toEqual([])
+  })
+
+  it("a call's photo waits its turn, as its spoken request does", async () => {
+    const hook = await runningChat()
+    await say(hook, picture, { spoken: true })
+    expect(sent('prompt.submit')[0]?.params).not.toHaveProperty('interrupt_admission_id')
+  })
+
+  it('`hermes dashboard` queues it, as it holds the files itself', async () => {
+    const hook = renderHook(() => {
+      const chat = useChat('a', undefined, false, true, false, undefined, 'h1')
+      return { ...chat, transcript: useTranscript(chat.transcriptStore) }
+    }, {})
+    mounted.push(hook)
+    await settle()
+    act(() => listeners.forEach(l => l({ type: 'message.start', session_id: 'live-a', payload: {} })))
+    calls = []
+    await act(async () => void (await hook.result().send('see this', picture)))
+    expect(sent('prompt.submit')).toHaveLength(1)
+    expect(sent('prompt.submit')[0]?.params).not.toHaveProperty('interrupt_admission_id')
+    expect(sent('session.interrupt')).toEqual([])
   })
 })
 
@@ -814,6 +997,21 @@ describe("the profile's busy mode for a surface (the queue dock's alternate acti
     await settle()
     expect(hook.result()).toBe('interrupt')
     await act(async () => noteBusyModeSaved('yelan'))
+    await settle()
+    expect(hook.result()).toBe('queue')
+    expect(reads).toEqual(['/api/config?profile=yelan', '/api/config?profile=yelan'])
+  })
+
+  it('reads again when the window comes back to the front, as another device may have changed it', async () => {
+    busy = 'interrupt'
+    const hook = renderHook((p: { profile?: string; refresh: number }) => useBusyMode(p.profile, true, p.refresh), { profile: 'yelan', refresh: 0 })
+    mounted.push(hook)
+    await settle()
+    expect(hook.result()).toBe('interrupt')
+    busy = 'queue'
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+    })
     await settle()
     expect(hook.result()).toBe('queue')
     expect(reads).toEqual(['/api/config?profile=yelan', '/api/config?profile=yelan'])

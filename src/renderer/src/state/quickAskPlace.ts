@@ -53,6 +53,15 @@ export function placeStillThere(
 }
 
 /**
+ * What Quick Ask does with a question said to Voice Control: `pick` its bot and project once, `send` it when they're the
+ * ones picked, else `keep` it in the field, so a bot gone meanwhile never sends it to another one.
+ */
+export function handedNext(words: QuickAskPlace, place: QuickAskPlace, aimed: boolean): 'pick' | 'send' | 'keep' {
+  if ((words.profile ?? '') === (place.profile ?? '') && (words.folder ?? '') === (place.folder ?? '')) return 'send'
+  return aimed ? 'keep' : 'pick'
+}
+
+/**
  * Quick Ask opened from a popped-out pet (pets stage 2): the place that asks its bot, with no project, or null when the
  * place already does. The main bot (Hermes' `default`, or the bot listed as the main one) is the place with no profile.
  */

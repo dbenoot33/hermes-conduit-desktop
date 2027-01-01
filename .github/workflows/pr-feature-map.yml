@@ -24,10 +24,10 @@ jobs:
     # Room for the hint at the end to stall without failing the check.
     timeout-minutes: 10
     steps:
+      # All of it: a guide can name any file here.
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: scripts/check-pr-feature-map.mjs
-          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -45,8 +45,11 @@ jobs:
           path: .feature-map
           sparse-checkout: |
             docs/FEATURE_MAP.md
+            docs/guides
             scripts/affected-features.py
             scripts/check-feature-map.py
+            scripts/check-guides.py
+            scripts/check-pr-desktop.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
       # A hint for the author, in this run's summary and as a notice: the map's
@@ -64,3 +67,20 @@ jobs:
             --jq '.[] | .filename, (.previous_filename // empty)') \
             && env -u GH_TOKEN python3 .feature-map/scripts/affected-features.py --prefix desktop/ <<<"$files" \
             || echo "Couldn't list them. Nothing depends on it."
+      # Another hint: whether the Discovery section says how people find a new
+      # feature. A fix needs none, and it never fails the job.
+      - name: Look at the Discovery section
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 -I .feature-map/scripts/check-guides.py --pr-section
+      # hermes-conduit's guides (docs/guides) name this app's tips, screens and
+      # texts. A PR that moves one is told which guide to follow up there. A
+      # warning only: the guide can't change before this merges.
+      - name: Guides that name this app
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        run: python3 -I .feature-map/scripts/check-guides.py --repo-root .feature-map --app desktop --desktop-root .

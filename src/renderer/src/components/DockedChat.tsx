@@ -74,6 +74,7 @@ export function DockedChatPane({
   frame,
   shown,
   onMoved,
+  onPalette,
   onCall
 }: {
   chat: DockedChat
@@ -81,6 +82,8 @@ export function DockedChatPane({
   shown: MutableRefObject<boolean>
   /** The chat opened in a window of its own from the pane's header. */
   onMoved: () => void
+  /** Ctrl+K pressed in the docked chat: the main window's palette opens. */
+  onPalette: () => void
   /** A call started (true) or ended (false) in the docked chat, which runs it on its own dashboard. */
   onCall: (calling: boolean) => void
 }) {
@@ -93,6 +96,7 @@ export function DockedChatPane({
       if (channel !== IPC.dockedToPane) return
       if (args?.[0] === 'moved') onMoved()
       else if (args?.[0] === 'ask') tell()
+      else if (args?.[0] === 'palette') onPalette()
       else if (args?.[0] === 'calling') onCall(true)
       else if (args?.[0] === 'call-ended') onCall(false)
       else if (args?.[0] === 'gone') {
@@ -105,7 +109,7 @@ export function DockedChatPane({
       el.removeEventListener('dom-ready', tell)
       el.removeEventListener('ipc-message', heard)
     }
-  }, [frame, shown, onMoved, onCall, chat.id, chat.host])
+  }, [frame, shown, onMoved, onPalette, onCall, chat.id, chat.host])
   // The frame goes with its call: the main window hears it ended.
   useEffect(() => () => onCall(false), [onCall])
   useFrameAt(frame, tellMain)

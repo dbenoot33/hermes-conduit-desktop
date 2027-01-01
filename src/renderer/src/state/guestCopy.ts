@@ -69,6 +69,7 @@ export function refusal(code: string, bot: string): string | null {
     case 'slash_refused': return t("Commands aren't available to guests.")
     case 'too_large': return t('This message is too long to send.')
     case 'already_retried': return t('This reply was already retried.')
+    case 'call_ended': return t("The call ended before this could be sent, so it didn't run.")
     case 'not_sent': return t("This message didn't reach the agent. Retry to send it again.")
     case 'upload_budget': return t("You've sent a lot of files today. Try again tomorrow.")
     case 'bad_upload': return t("A file didn't arrive whole. Try sending it again.")
@@ -86,10 +87,14 @@ export function refusal(code: string, bot: string): string | null {
 
 /** Why a file couldn't be added to a message. */
 export const stageErrorMessage = (code: string, bot: string, owner: string | null) =>
-  code === 'too_large' ? t('This file is over 16 MB.') : requestErrorMessage(code, bot, owner)
+  code === 'too_large' ? t('This file is over 16 MB.') : code === 'too_many_files' ? tooManyFilesMessage() : requestErrorMessage(code, bot, owner)
 
 /** At most this many files go with one message (guest_protocol.MAX_FILES_PER_SEND). */
 export const tooManyFilesMessage = () => t('You can send up to 10 files at a time.')
+
+/** A paste or drop too long for a message, where this owner takes no files. */
+export const pasteLeftOutMessage = () =>
+  t("This text is too long for the message box and can't be attached as a file right now, so it wasn't added.")
 
 /** Settings > Notifications' caption for one owner's bots. */
 export const notifyCaption = (bots: readonly string[]) =>

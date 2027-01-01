@@ -7,6 +7,7 @@
  */
 import { useEffect, useRef } from 'react'
 import { gateway } from '../gateway'
+import { chatsOpened } from './chatOpens'
 import {
   closeTrackedNotifications,
   completionClearedBy,
@@ -188,6 +189,8 @@ export function useNotificationClears(connected: boolean, host: string, options:
     const names = profileNamesKey ? profileNames : ['']
     const inFlight = new Set<string>()
     const read = async () => {
+      await chatsOpened()
+      if (!current()) return
       const now = Date.now()
       await Promise.all(
         names.map(async name => {

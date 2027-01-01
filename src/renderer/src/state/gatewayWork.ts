@@ -11,6 +11,7 @@
  */
 import { useSyncExternalStore } from 'react'
 import { locale, t } from '../../../shared/i18n'
+import { durationWords } from './runs'
 import { turnControl } from './turnControl'
 
 export const GATEWAY_WORK = 'gateway-work'
@@ -78,14 +79,8 @@ export function parseGatewayWork(raw: unknown, now = Date.now()): GatewayWork | 
 export function runningTime(ms: number): string {
   const minutes = Math.min(Math.max(Math.round(ms / 60_000), 1), 1_000_000)
   const parts = minutes >= 60 ? { hours: Math.floor(minutes / 60), minutes: minutes % 60 } : { minutes }
-  const Format = (Intl as unknown as { DurationFormat?: new (locale?: string, options?: object) => { format(d: object): string } }).DurationFormat
-  if (Format) {
-    try {
-      return new Format(locale(), { style: 'short' }).format(parts)
-    } catch {
-      // The plain form below.
-    }
-  }
+  const words = durationWords(parts, 'short', locale())
+  if (words) return words
   return 'hours' in parts ? `${parts.hours} hr, ${parts.minutes} min` : `${minutes} min`
 }
 

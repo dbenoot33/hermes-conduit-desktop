@@ -46,6 +46,33 @@ export type SettingsPage =
  */
 export type SettingNeed = 'connected' | 'links' | 'directory' | 'host' | 'mac' | 'dashboards'
 
+/** What a setting needs to be offered right now: Hermes signed in, its plugin's Links or bot directory, two dashboards, a Mac. */
+export interface SettingAvailability {
+  url: boolean
+  hosts: number
+  links: boolean
+  directory: boolean
+  mac: boolean
+}
+
+/** Whether Settings offers a setting with this `needs` right now (a row on Settings home is drawn, not judged here). */
+export function settingAvailable(entry: IndexedSetting, at: SettingAvailability): boolean {
+  switch (entry.needs) {
+    case 'links':
+      return at.links && at.url
+    case 'directory':
+      return at.directory
+    case 'host':
+      return at.url
+    case 'mac':
+      return at.mac
+    case 'dashboards':
+      return at.hosts > 1
+    default:
+      return true
+  }
+}
+
 export interface IndexedSetting {
   /** The `data-setting` anchor on its row; a page's own entry is `page.<page>`. */
   id: string
@@ -163,6 +190,9 @@ function drawnSettings(): IndexedSetting[] {
     { id: 'keys.quickAsk', label: t('Quick Ask'), page: 'keys', terms: [t('Opens a small window to ask Hermes from anywhere.')] },
     { id: 'keys.liveCall', label: t('Live Call'), page: 'keys' },
     { id: 'keys.liveCallHere', label: t('Call in This Chat'), page: 'keys' },
+    { id: 'keys.voiceControl', label: t('Talk key'), page: 'keys', section: t('Voice Control'), terms: [t('Scrolling')] },
+    { id: 'keys.voiceSpeech', label: t('Speech recognition'), page: 'keys', section: t('Voice Control'), terms: [t('Hermes dictation'), t('Only on this computer')] },
+    { id: 'keys.voiceAnswers', label: t('Spoken answers'), page: 'keys', section: t('Voice Control'), terms: [t('When a screen reader is on'), t('Sounds only')] },
     { id: 'keys.enterSends', label: t('Enter sends'), page: 'keys', terms: [t('Return key'), t('New line'), t('Send')] },
     { id: 'keys.keyboard', label: t('Keyboard'), page: 'keys', terms: [t('Keyboard Shortcuts')] },
     // Browser & this computer: Control from Hermes, then each bot's guard in the browser it shares with the user.
@@ -302,7 +332,7 @@ function drawnSettings(): IndexedSetting[] {
     { id: 'voice.webLookups', label: t('Web lookups'), page: 'voice', section: voiceMode, terms: [t('Google Search'), t('Hermes web search')], fallback: 'voice.mode' },
     { id: 'voice.liveMemory', label: t('Use Hermes memory'), page: 'voice', section: voiceMode, fallback: 'voice.mode' },
     { id: 'voice.livePersonality', label: t('Use Hermes personality'), page: 'voice', section: voiceMode, fallback: 'voice.mode' },
-    { id: 'voice.gptBilling', label: t('Billing'), page: 'voice', section: t('GPT-Live'), terms: [t('ChatGPT plan')], fallback: 'voice.mode' },
+    { id: 'voice.gptBilling', label: t('Billing'), page: 'voice', section: t('GPT-Live'), terms: [t('ChatGPT plan'), t('API key · billed per minute'), t('Nous credits · billed per second')], fallback: 'voice.mode' },
     { id: 'voice.gptLimit', label: t('Time limit per call'), page: 'voice', section: t('GPT-Live'), fallback: 'voice.mode' },
     { id: 'voice.pushToTalk', label: t('Push to talk'), page: 'voice', section: t('Classic'), fallback: 'voice.mode' },
     { id: 'voice.turnPause', label: t('Pause before sending'), page: 'voice', section: t('Classic'), fallback: 'voice.mode', terms: [t('Longer'), t('Longest')] },
@@ -414,6 +444,7 @@ function drawnSettings(): IndexedSetting[] {
     // Appearance.
     { id: 'appearance.openOn', label: t('Open on'), page: 'appearance' },
     { id: 'appearance.theme', label: t('Theme'), page: 'appearance' },
+    { id: 'appearance.interfaceSize', label: t('Interface size'), page: 'appearance', terms: [t('Chat text size'), t('Zoom')], fallback: 'appearance.theme' },
     {
       id: 'appearance.pluginTheme',
       label: t('Theme from a plugin'),
@@ -442,6 +473,7 @@ function drawnSettings(): IndexedSetting[] {
       terms: [t('Plain@@pet bubble'), t('Comic@@pet bubble'), t('Cloud@@pet bubble'), t('Pixel@@pet bubble'), t('Candy@@pet bubble')],
       fallback: 'appearance.showPets'
     },
+    { id: 'appearance.groupChats', label: t('Group chats'), page: 'appearance', terms: [t('Show in Chats')] },
     { id: 'appearance.profileSwitch', label: t('Profiles in Chats'), page: 'appearance', terms: [t('Column'), t('Menu')] },
     { id: 'appearance.textStyle', label: t('Chat text style'), page: 'appearance' }
   ]
