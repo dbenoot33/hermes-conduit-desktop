@@ -19448,6 +19448,17 @@ button.rail-brand-button:hover {
   padding: 0 10px 0 14px;
 }
 
+.code-bot {
+  flex: none;
+  max-width: 220px;
+  display: flex;
+}
+
+.code-bot .language-select {
+  min-width: 0;
+  font-size: 13px;
+}
+
 .bench-head > svg {
   width: 16px;
   height: 16px;

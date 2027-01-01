@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import { t } from '@shared/i18n'
 import { shownHostHttp } from '../gateway'
@@ -24,13 +24,15 @@ type ResumeScreen =
  * Keyed by dashboard and profile by Code; neither its selections nor its sockets
  * survive switching to another workspace.
  */
-export function CodeTerminalResume({ host, hostLabel, profile, account, connected, windowChoices, onBack, backLabel }: {
+export function CodeTerminalResume({ host, hostLabel, profile, account, connected, windowChoices, botPicker, onBack, backLabel }: {
   host: string
   hostLabel: string
   profile?: string
   account?: string
   connected: boolean
   windowChoices: Map<string, string> | undefined
+  /** Picks whose terminals show, in place of the bot's name. */
+  botPicker?: ReactNode
   onBack: () => void
   backLabel: string
 }) {
@@ -228,7 +230,8 @@ export function CodeTerminalResume({ host, hostLabel, profile, account, connecte
         setChoosing(false)
         if (connected) void read()
       }}>{t('Running terminals')}</button>
-      <span className="meta">{hostLabel} · {profile || 'default'}</span>
+      <span className="meta">{botPicker ? hostLabel : `${hostLabel} · ${profile || 'default'}`}</span>
+      {botPicker}
       <strong className="bench-title" title={folder}>{folder}</strong>
     </div>
     <TerminalDrawer key={folder} root={folder} hostKey={host} profile={profile} code shells
@@ -240,7 +243,8 @@ export function CodeTerminalResume({ host, hostLabel, profile, account, connecte
     <main ref={page} className="bench code-resume-page" aria-label={t('Resume terminal')}>
       <div className="bench-head">
         <button className="secondary small" onClick={onBack}>{backLabel}</button>
-        <span className="meta">{hostLabel} · {profile || 'default'}</span>
+        <span className="meta">{botPicker ? hostLabel : `${hostLabel} · ${profile || 'default'}`}</span>
+        {botPicker}
         <span className="spacer" />
         <button className="secondary small" onClick={() => { setFailed(null); void read() }} disabled={!terminal && (!connected || screen.kind === 'loading')}>
           {terminal ? t('Running terminals') : t('Refresh')}

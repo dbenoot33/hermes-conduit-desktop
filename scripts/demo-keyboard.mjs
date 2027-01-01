@@ -391,6 +391,25 @@ await check('a file opened over the window takes the keyboard, keeps Tab in it w
   }
 })
 
+await check("Code's bot picker shows another bot's terminals and keeps the keyboard, there and back", async () => {
+  await page.locator('nav button[aria-label^="Code"]').first().focus()
+  await press('Enter')
+  const field = page.locator('.code-bot button')
+  await field.waitFor()
+  const own = (await field.innerText()).trim()
+  await field.focus()
+  for (const [key, back] of [['ArrowDown', false], ['ArrowUp', true]]) {
+    await press('Enter')
+    await page.locator('[role="listbox"][aria-label="Bot"]').waitFor()
+    await press(key)
+    await press('Enter')
+    await page.waitForTimeout(300)
+    const shown = (await field.innerText()).trim()
+    expect((shown === own) === back, `the picker shows ${shown}`)
+    expect(await field.evaluate(el => el === document.activeElement), `after the pick the keyboard is on ${await focus()}`)
+  }
+})
+
 await browser.close()
 demo.close()
 if (problems.length) {

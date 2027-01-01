@@ -91,7 +91,9 @@ import { useLinkOpener } from './state/linkOpener'
 import { terminalMenuRoute } from './state/terminalMenu'
 import { HeaderMenu, useHeaderMenu, type HeaderMenuItem } from './components/HeaderMenu'
 import { Workbench } from './components/Workbench'
+import { CodeBotPicker } from './components/CodeBotPicker'
 import { CodeTerminalResume } from './components/CodeTerminalResume'
+import { codeBotOver, otherCodeBot, type CodeBotChoice } from './state/codeBot'
 import { BENCH_COLUMN, benchHold, benchPlace, chatBelongs, codeFolder, readBenchOpen, shownBenchWidth, writeBenchOpen } from './state/workbench'
 import { botPanelKey, readBotPanelTab, writeBotPanelTab } from './state/botPanelTab'
 import { BROWSER_COLUMN, askedDraft, browserBounds, readBrowserOpen, shownBrowserWidth, awayLine, useAwayBrowsers, useChatBrowser, writeBrowserOpen } from './state/sharedBrowser'
@@ -1455,10 +1457,32 @@ function Shell({
   // Code shares the drawer, but never the faded placeholder from a previous chat or a docked host: it shows the
   // chat's own folder, or the one kept from its last open, at once while the resume is still out.
   const [resumeCode, setResumeCode] = useState(false)
+  // Another bot picked in Code: its running terminals show there, and the open chat stays as it is.
+  const [codeBotChoice, setCodeBotChoice] = useState<CodeBotChoice | null>(null)
+  const codeOver = codeBotOver(status.url, status.username, status.method, selected.profile)
+  const codeBot = otherCodeBot(codeBotChoice, codeOver, selected.profile, rosterAll)
+  const codeOwnBot = selectedProfile ?? 'default'
+  const codeBotPicked = useRef(false)
+  // The picker a pick draws takes the focus; one drawn by coming to Code later doesn't.
+  useEffect(() => { codeBotPicked.current = false }, [codeBot, section])
+  const codeBotPicker = section === 'code' && (codeBot || (roster.bots?.length ?? 0) > 1) ? (
+    <CodeBotPicker
+      bots={roster.bots ?? []}
+      hidden={roster.hidden}
+      profile={codeBot ?? codeOwnBot}
+      own={codeOwnBot}
+      focused={codeBotPicked.current}
+      onPick={profile => {
+        codeBotPicked.current = true
+        setResumeCode(false)
+        setCodeBotChoice(profile === codeOwnBot ? null : { over: codeOver, profile })
+      }}
+    />
+  ) : undefined
   // The plugin's terminal socket can outlive a temporary gateway reconnect.
   const resumeHost = !dockedChat && (connected || status.phase === 'connecting' || status.phase === 'reconnecting') ? status.url : null
   useEffect(() => { setResumeCode(false) }, [section, status.url, status.username, selected.profile, dockedChat])
-  const codeRoot = workbenchOn && section === 'code' && !dockedChat && !resumeCode ? (chatFolder ?? null) : null
+  const codeRoot = workbenchOn && section === 'code' && !dockedChat && !resumeCode && !codeBot ? (chatFolder ?? null) : null
   // Turned off with Code open (or reopened on it), the window goes to Chats rather than an empty Code.
   useEffect(() => {
     if (!workbenchOn && section === 'code') setSection('chats')
@@ -5932,6 +5956,7 @@ function Shell({
                   account={status.username}
                   windowChoices={windowChoices}
                   codeHost={codeRoot ? hostName(status.url ?? '') : undefined}
+                  codeBotPicker={codeRoot ? codeBotPicker : undefined}
                   onResumeTerminal={codeRoot && resumeHost ? () => setResumeCode(true) : undefined}
                   waiting={benchWaiting}
                   profile={selected.profile}
@@ -6099,13 +6124,14 @@ function Shell({
         {section === 'code' ? (
           codeRoot ? null : workbenchOn && resumeHost ? (
             <CodeTerminalResume
-              key={JSON.stringify([resumeHost, status.username, selected.profile ?? 'default'])}
+              key={JSON.stringify([resumeHost, status.username, codeBot ?? selected.profile ?? 'default'])}
               connected={connected}
               account={status.username}
               windowChoices={windowChoices}
               host={resumeHost}
               hostLabel={hostName(resumeHost)}
-              profile={selected.profile}
+              profile={codeBot ?? selected.profile}
+              botPicker={codeBotPicker}
               onBack={resumeCode && chatFolder ? () => setResumeCode(false) : () => selectRailSection('chats')}
               backLabel={resumeCode && chatFolder ? t('Code') : t('Chats')}
             />
