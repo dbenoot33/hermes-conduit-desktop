@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderHook } from './hookHarness'
 import { ChatCheck, CHECK_BRIDGE_MS, CHECK_DELAY_MS } from '../src/renderer/src/state/chatCheck'
+import { memoryLargeStore } from '../src/renderer/src/state/keptLarge'
+import { savedTranscript, saveTranscript, setSavedChatStore } from '../src/renderer/src/state/savedTranscripts'
 import { forgetTranscripts } from '../src/renderer/src/state/transcriptCache'
 import { TranscriptStore } from '../src/renderer/src/state/transcriptStore'
 import type { TranscriptItem } from '../src/renderer/src/state/transcript'
@@ -135,6 +137,7 @@ describe('the reads of an open chat', () => {
   const lost: Answer = { ok: false, error: 'socket hang up' }
 
   beforeEach(() => {
+    setSavedChatStore(memoryLargeStore())
     forgetTranscripts('https://h')
     listeners = []
     sent = []
@@ -233,9 +236,9 @@ describe('the reads of an open chat', () => {
     hook.unmount()
   })
 
-  it('keeps a chat whose open failed for now on screen, with a Retry that opens it', async () => {
+  it.each([503, 5000, 5001])('keeps the right chat with a read-only Retry after error %i', async code => {
     const hook = await open()
-    resume = async () => ({ ok: false, error: 'busy', code: 503 })
+    resume = async () => ({ ok: false, error: 'busy', code })
     hook.rerender({ id: 's2', connected: true })
     await wait(300)
     // Never read here: nothing to keep, so the error line speaks alone.
@@ -245,13 +248,120 @@ describe('the reads of an open chat', () => {
     await wait(300)
     expect(texts(hook)).toEqual(['Write the report'])
     expect(hook.result().check.get()).toBe('failed')
+    expect(hook.result().error).toBe('busy')
+    sent = []
     resume = async () => chat([first, second])
-    act(() => hook.result().checkAgain())
+    act(() => {
+      hook.result().checkAgain()
+      hook.result().checkAgain()
+    })
     await wait(300)
     expect(hook.result().check.get()).toBe('hidden')
     expect(hook.result().error).toBeNull()
+    expect(sent).toEqual(['session.resume'])
     expect(hook.result().chat.liveId).toBe('live-1')
     expect(texts(hook)).toEqual(['Write the report', 'Written elsewhere'])
+    hook.unmount()
+  })
+
+  it('accepts a saved copy that arrives after a storage error, but not after access is withdrawn on Retry', async () => {
+    const store = memoryLargeStore()
+    let release!: () => void
+    const gate = new Promise<void>(resolve => (release = resolve))
+    setSavedChatStore({ ...store, get: async key => { await gate; return store.get(key) } })
+    await saveTranscript('s1', undefined, { running: false, items: [{ kind: 'user', key: '1', text: 'saved' } as TranscriptItem] }, 'https://h')
+    resume = async () => ({ ok: false, code: 5001, reason: 'storage_unavailable', error: 'storage_unavailable' })
+    const hook = await open()
+    expect(hook.result().error).toBe('storage_unavailable')
+    release()
+    await wait(300)
+    expect(texts(hook)).toEqual(['saved'])
+    expect(hook.result().check.get()).toBe('failed')
+    resume = async () => ({ ok: false, code: 4001, reason: 'permission_denied', error: 'permission_denied' })
+    act(() => hook.result().checkAgain())
+    await wait(300)
+    expect(texts(hook)).toEqual([])
+    expect(hook.result().error).toBe('permission_denied')
+    expect(hook.result().check.get()).toBe('hidden')
+    expect(await savedTranscript('s1', undefined, 'https://h')).toBeNull()
+    hook.rerender({ id: 's1', connected: false })
+    await wait(300)
+    expect(texts(hook)).toEqual([])
+    hook.unmount()
+  })
+
+  it.each(['host', 'profile'])('never borrows a dropped chat across a %s change with the same id', async field => {
+    const here = { host: 'https://h', profile: 'default', connected: true }
+    const hook = renderHook(({ host, profile, connected }: typeof here) => useChat('s1', profile, false, connected, false, undefined, host), here)
+    await wait(300)
+    expect(hook.result().transcriptStore.get().items).toHaveLength(1)
+    hook.rerender({ ...here, connected: false })
+    resume = async () => ({ ok: false, code: 5000, error: 'storage busy' })
+    hook.rerender({ ...here, [field]: field === 'host' ? 'https://other' : 'other' })
+    expect(hook.result().transcriptStore.get().items).toHaveLength(0)
+    await wait(300)
+    expect(hook.result().transcriptStore.get().items).toHaveLength(0)
+    expect(hook.result().error).toBe('storage busy')
+    hook.unmount()
+  })
+
+  it.each([
+    { code: 4001, reason: 'permission_denied' },
+    { code: 403, reason: 'forbidden' },
+    { code: 4064, reason: 'profile_mismatch' },
+    { code: 4132, reason: 'kanban' },
+    { code: 5000, reason: 'permission_denied' }
+  ])('a refusal beats the copy: $code $reason', async ({ code, reason }) => {
+    const hook = await open()
+    hook.rerender({ id: 's1', connected: false })
+    expect(texts(hook)).toEqual(['Write the report'])
+    resume = async () => ({ ok: false, code, reason, error: reason })
+    hook.rerender({ id: 's1', connected: true })
+    await wait(300)
+    expect(texts(hook)).toEqual([])
+    expect(hook.result().error).toBeTruthy()
+    expect(hook.result().check.failed()).toBe(false)
+    hook.rerender({ id: 's1', connected: false })
+    await wait(300)
+    expect(texts(hook)).toEqual([])
+    hook.unmount()
+  })
+
+  it.each(['before', 'after', 'accepted'])('keeps a send across a failed reconnect: %s the read', async order => {
+    const hook = await open()
+    const bridge = (window as unknown as { conduit: { rpcOutcome: (method: string) => Promise<Answer> } }).conduit
+    const rpc = bridge.rpcOutcome
+    let answer!: (result: Answer) => void
+    bridge.rpcOutcome = method => {
+      if (method !== 'prompt.submit') return rpc(method)
+      sent.push(method)
+      return new Promise(resolve => (answer = resolve))
+    }
+    act(() => void hook.result().send('Still here'))
+    await wait(10)
+    expect(texts(hook)).toEqual(['Write the report', 'Still here'])
+    hook.rerender({ id: 's1', connected: false })
+    let failOpen!: (result: Answer) => void
+    resume = () => new Promise(resolve => (failOpen = resolve))
+    hook.rerender({ id: 's1', connected: true })
+    await wait(10)
+    if (order === 'before') {
+      answer(lost)
+      await wait(10)
+    }
+    failOpen({ ok: false, code: 5001, error: 'storage_unavailable' })
+    await wait(300)
+    if (order !== 'before') {
+      answer(order === 'accepted' ? { ok: true, result: { status: 'queued' } } : lost)
+      await wait(10)
+    }
+    expect(texts(hook)).toEqual(['Write the report', 'Still here', ...(order === 'accepted' ? [] : ['Not sent: socket hang up'])])
+    expect(hook.result().check.get()).toBe('failed')
+    resume = async () => chat([first, second])
+    act(() => hook.result().checkAgain())
+    await wait(300)
+    expect(hook.result().chat.liveId).toBe('live-1')
+    expect(sent.filter(method => method === 'prompt.submit')).toHaveLength(1)
     hook.unmount()
   })
 
